@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "NodeLink Rider",
+    "slug": "nodelink-rider",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "nodelink-rider",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "ng.nodelink.rider",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "NodeLink Rider uses your location to clock into a service node and navigate jobs.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider needs background location while you are on a job."
+      }
+    },
+    "android": {
+      "package": "ng.nodelink.rider",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ]
+  }
+}

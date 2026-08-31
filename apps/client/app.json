@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "NodeLink",
+    "slug": "nodelink-client",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "nodelink-client",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "ng.nodelink.client",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "NodeLink uses your location to find the nearest service node for pickup."
+      }
+    },
+    "android": {
+      "package": "ng.nodelink.client",
+      "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ]
+  }
+}

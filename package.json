@@ -1,0 +1,21 @@
+{
+  "name": "nodelink",
+  "private": true,
+  "version": "0.1.0",
+  "description": "NodeLink monorepo — client app, rider app, shared package, Supabase",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "client": "npm run start --workspace=@nodelink/client",
+    "rider": "npm run start --workspace=@nodelink/rider",
+    "client:android": "npm run android --workspace=@nodelink/client",
+    "rider:android": "npm run android --workspace=@nodelink/rider",
+    "client:ios": "npm run ios --workspace=@nodelink/client",
+    "rider:ios": "npm run ios --workspace=@nodelink/rider"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  }
+}
