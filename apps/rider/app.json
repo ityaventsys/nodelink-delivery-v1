@@ -25,6 +25,13 @@
     "plugins": [
       "expo-router",
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "84267a22-c400-4bbf-a561-e8eb6655c65c"
+      }
+    },
+    "owner": "nodelink-global-service"
   }
 }
