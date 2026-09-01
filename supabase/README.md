@@ -6,7 +6,11 @@ Same project for webhook, client, and rider.
 
 ## Must exist
 
-1. SMS OTP (Termii / Vonage / Twilio) in the Auth dashboard.
+1. Phone provider enabled under Authentication -> Providers, plus the
+   **Send SMS Hook** pointed at `functions/send-sms-hook` (delivers via
+   Termii — see below). Termii isn't one of Supabase's built-in SMS
+   providers, so delivery has to go through this hook rather than a
+   dashboard provider dropdown.
 2. RLS on every table the apps touch. Today those tables are service-role-only.
 3. RPCs:
    - `find_service_node(lat double precision, lng double precision)`
@@ -23,3 +27,31 @@ Rider identity is a separate table keyed by `auth.uid()`, not the webhook `clien
 ## Migrations
 
 Append-only files in `migrations/`. Never edit a file that already ran on shared staging.
+
+## OTP delivery (Termii via Send SMS Hook)
+
+Supabase generates and verifies the OTP itself; the hook only delivers it.
+Client stays on plain `supabase.auth.signInWithOtp({ phone })` /
+`verifyOtp({ phone, token, type: 'sms' })` — no custom session logic, no
+Termii key anywhere in the app.
+
+```bash
+npx supabase functions deploy send-sms-hook --no-verify-jwt
+npx supabase secrets set TERMII_API_KEY=... TERMII_SENDER_ID=NodeLink
+```
+
+Then in the dashboard: Authentication -> Hooks -> Send SMS hook -> HTTPS,
+point it at the deployed function URL, click "Generate secret", and:
+
+```bash
+npx supabase secrets set SEND_SMS_HOOK_SECRET=v1,whsec_<generated>
+```
+
+Local dev needs the same hook wired in `supabase/config.toml`:
+
+```toml
+[auth.hook.send_sms]
+enabled = true
+uri = "http://host.docker.internal:54321/functions/v1/send-sms-hook"
+secret = "env(SEND_SMS_HOOK_SECRET)"
+```
