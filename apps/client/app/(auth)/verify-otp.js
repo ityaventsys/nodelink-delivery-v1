@@ -1,15 +1,55 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors } from '@nodelink/shared';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import { sendOtp, verifyOtp } from '../../lib/otpAuth';
+
+const RESEND_COOLDOWN_SECONDS = 30;
 
 export default function VerifyOtpScreen() {
   const { phone } = useLocalSearchParams();
   const router = useRouter();
   const [code, setCode] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [error, setError] = useState(null);
+  const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = setInterval(() => setCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearInterval(id);
+  }, [cooldown]);
+
+  async function handleVerify() {
+    if (code.length < 6 || verifying) return;
+    setVerifying(true);
+    setError(null);
+    const { error: verifyError } = await verifyOtp(phone, code);
+    setVerifying(false);
+    if (verifyError) {
+      setError(verifyError);
+      return;
+    }
+    router.replace('/(main)');
+  }
+
+  async function handleResend() {
+    if (cooldown > 0 || resending) return;
+    setResending(true);
+    setError(null);
+    const { error: resendError } = await sendOtp(phone);
+    setResending(false);
+    if (resendError) {
+      setError(resendError);
+      return;
+    }
+    setCode('');
+    setCooldown(RESEND_COOLDOWN_SECONDS);
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -26,16 +66,28 @@ export default function VerifyOtpScreen() {
             keyboardType="number-pad"
             maxLength={6}
             value={code}
-            onChangeText={setCode}
+            onChangeText={(v) => {
+              setCode(v);
+              if (error) setError(null);
+            }}
+            editable={!verifying}
           />
+          {error ? <Text style={styles.error}>{error}</Text> : null}
         </View>
         <View>
           <Button
             label="Verify"
             disabled={code.length < 6}
-            onPress={() => router.replace('/(main)')}
+            loading={verifying}
+            onPress={handleVerify}
           />
-          <Text style={styles.resend}>Resend code in 0:24</Text>
+          <Button
+            label={cooldown > 0 ? `Resend code in 0:${String(cooldown).padStart(2, '0')}` : 'Resend code'}
+            variant="ghost"
+            disabled={cooldown > 0}
+            loading={resending}
+            onPress={handleResend}
+          />
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -48,5 +100,5 @@ const styles = StyleSheet.create({
   kicker: { color: colors.green, fontWeight: '700', letterSpacing: 0.6, marginBottom: 8 },
   title: { color: colors.charcoal, fontSize: 32, fontWeight: '700' },
   sub: { color: colors.muted, fontSize: 16, marginTop: 8, marginBottom: 28 },
-  resend: { textAlign: 'center', color: colors.blue, marginTop: 16, fontWeight: '600' },
+  error: { color: colors.orange, marginTop: 12, fontSize: 14 },
 });

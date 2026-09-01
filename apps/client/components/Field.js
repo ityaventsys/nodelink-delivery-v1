@@ -9,12 +9,13 @@ export default function Field({
   keyboardType = 'default',
   autoCapitalize = 'none',
   maxLength,
+  editable = true,
 }) {
   return (
     <View style={styles.wrap}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
-        style={styles.input}
+        style={[styles.input, !editable && styles.inputDisabled]}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
@@ -22,6 +23,7 @@ export default function Field({
         keyboardType={keyboardType}
         autoCapitalize={autoCapitalize}
         maxLength={maxLength}
+        editable={editable}
       />
     </View>
   );
@@ -44,5 +46,8 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     fontSize: 16,
     color: colors.charcoal,
+  },
+  inputDisabled: {
+    opacity: 0.5,
   },
 });
