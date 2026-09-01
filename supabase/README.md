@@ -2,7 +2,7 @@
 
 Do this before wiring real auth or maps.
 
-Same project for webhook, client, and rider.
+Same project for client and rider.
 
 ## Must exist
 
@@ -22,7 +22,7 @@ Same project for webhook, client, and rider.
 
 After phone OTP, upsert `clients` by E.164 phone and set `orders.customer_id` to `auth.uid()`.
 
-Rider identity is a separate table keyed by `auth.uid()`, not the webhook `clients` row.
+Rider identity is a separate table keyed by `auth.uid()`, not the `clients` row used for order identity.
 
 ## Migrations
 

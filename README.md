@@ -8,7 +8,6 @@ nodelink/
   apps/rider      Expo — rider jobs & node presence
   packages/shared theme, phone helpers, order statuses
   supabase        RLS + RPCs (phase 1 — do this first)
-  webhook         existing WhatsApp service (service-role)
 ```
 
 ## Setup

@@ -9,18 +9,18 @@ This matches what is running as of 1 September 2026: client send-flow UI on a de
 
 ## What we are building
 
-WhatsApp webhook flows, as a native app:
+Native client + rider apps talking directly to Supabase:
 
 - **Client** (`apps/client`) — send a package, track an order.
 - **Rider** (`apps/rider`) — clock in at a node, accept / run jobs.
 
-Shared tokens and helpers live in `packages/shared`. The webhook under `webhook/` stays the source of truth for the order state machine until the mobile apps call the same RPCs.
+Shared tokens and helpers live in `packages/shared`. There is no WhatsApp webhook anymore — mobile apps are the only client, and they talk to Supabase through RPCs directly (see `supabase/README.md`).
 
 Security model (do not weaken it):
 
 - Mobile uses the **anon** key + user JWT only.
 - Order create / node match / “riders online” go through **RPCs**, not raw table writes.
-- Service-role key stays on the server (webhook / Edge). Never in the app.
+- Service-role key stays on the server (Edge Functions only). Never in the app.
 - Same rule for the Termii key: it lives only in the `send-sms-hook` Edge Function's secrets, never in either Expo app.
 
 ---
@@ -36,7 +36,6 @@ nodelink-delivery-v1/
   apps/rider/               Expo Router rider
   packages/shared/          theme, phone, order statuses
   supabase/                 migrations (RLS + RPCs) — not wired yet; functions/send-sms-hook is wired
-  webhook/                  existing Node webhook
 ```
 
 Workspaces: `apps/*`, `packages/*`. Use **npm** only. Do not mix pnpm/yarn.
