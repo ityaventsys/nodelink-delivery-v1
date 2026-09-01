@@ -2,37 +2,65 @@ import { View, Text, StyleSheet } from 'react-native';
 import { Stack } from 'expo-router';
 import { colors, radius, ORDER_STATUSES, ORDER_STATUS_LABELS } from '@nodelink/shared';
 
+const CURRENT = 'created';
+
 export default function TrackOrderScreen() {
-  const current = 'created';
+  const currentIndex = ORDER_STATUSES.indexOf(CURRENT);
 
   return (
     <View style={styles.wrap}>
-      <Stack.Screen options={{ title: 'Track order' }} />
-      <Text style={styles.id}>Subscribe with Supabase Realtime on the order row</Text>
-      {ORDER_STATUSES.map((status) => (
-        <View key={status} style={styles.step}>
-          <View style={[styles.dot, status === current && styles.dotOn]} />
-          <Text style={[styles.label, status === current && styles.labelOn]}>
-            {ORDER_STATUS_LABELS[status]}
-          </Text>
-        </View>
-      ))}
+      <Stack.Screen options={{ title: 'Track' }} />
+      <View style={styles.banner}>
+        <View style={styles.live} />
+        <Text style={styles.liveText}>Realtime · waiting for order row</Text>
+      </View>
+      {ORDER_STATUSES.map((status, i) => {
+        const done = i <= currentIndex;
+        const on = status === CURRENT;
+        return (
+          <View key={status} style={styles.step}>
+            <View style={[styles.rail, done && styles.railOn]} />
+            <View style={[styles.dot, done && styles.dotOn, on && styles.dotCurrent]} />
+            <Text style={[styles.label, on && styles.labelOn]}>{ORDER_STATUS_LABELS[status]}</Text>
+          </View>
+        );
+      })}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.surface, padding: 24 },
-  id: { color: colors.muted, marginBottom: 24 },
-  step: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
+  wrap: { flex: 1, backgroundColor: colors.white, padding: 24 },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.lightGray,
+    borderRadius: radius.md,
+    padding: 12,
+    marginBottom: 28,
+  },
+  live: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.blue },
+  liveText: { color: colors.blue, fontWeight: '600' },
+  step: { flexDirection: 'row', alignItems: 'center', marginBottom: 20 },
+  rail: {
+    position: 'absolute',
+    left: 6,
+    top: 18,
+    width: 2,
+    height: 28,
+    backgroundColor: colors.border,
+  },
+  railOn: { backgroundColor: colors.green },
   dot: {
     width: 14,
     height: 14,
     borderRadius: 7,
-    backgroundColor: '#D1D5DB',
+    backgroundColor: colors.border,
     marginRight: 12,
   },
-  dotOn: { backgroundColor: colors.teal },
+  dotOn: { backgroundColor: colors.green },
+  dotCurrent: { backgroundColor: colors.orange },
   label: { color: colors.muted, fontSize: 16 },
-  labelOn: { color: colors.navy, fontWeight: '700' },
+  labelOn: { color: colors.charcoal, fontWeight: '700' },
 });

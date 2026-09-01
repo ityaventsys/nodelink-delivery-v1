@@ -1,39 +1,62 @@
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { colors, radius } from '@nodelink/shared';
+import Button from '../../components/Button';
+import { useOrderDraft } from '../../lib/orderDraft';
+
+function naira(kobo) {
+  if (kobo == null) return '₦ —';
+  return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
+}
 
 export default function ConfirmPriceScreen() {
   const router = useRouter();
-
-  function onConfirm() {
-    // TODO: supabase.rpc('create_order', { ... })
-    router.replace('/(main)/track-order');
-  }
+  const { draft } = useOrderDraft();
 
   return (
     <View style={styles.wrap}>
-      <Stack.Screen options={{ title: 'Confirm order' }} />
-      <Text style={styles.row}>Pickup · service node from RPC</Text>
-      <Text style={styles.row}>Dropoff · address from previous screen</Text>
-      <Text style={styles.price}>₦ —</Text>
-      <Text style={styles.note}>Price is calculated in Postgres. Do not trust a client figure.</Text>
-      <Pressable style={styles.cta} onPress={onConfirm}>
-        <Text style={styles.ctaText}>Confirm and create order</Text>
-      </Pressable>
-      <Pressable style={styles.ghost} onPress={() => router.back()}>
-        <Text style={styles.ghostText}>Cancel</Text>
-      </Pressable>
+      <Stack.Screen options={{ title: 'Confirm' }} />
+      <View style={styles.card}>
+        <Row k="Pickup" v={draft.nodeName || draft.pickupLabel || '—'} />
+        <Row k="Dropoff" v={draft.dropoffAddress || '—'} />
+        <Row k="Receiver" v={draft.receiverPhone || '—'} />
+      </View>
+      <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
+      <Text style={styles.note}>
+        Shown figure is a stub. Live price comes from create_order on the server and cannot be
+        edited here.
+      </Text>
+      <Button
+        label="Confirm and create order"
+        variant="accent"
+        onPress={() => router.replace('/(main)/track-order')}
+      />
+      <View style={{ height: 12 }} />
+      <Button label="Cancel" variant="ghost" onPress={() => router.back()} />
+    </View>
+  );
+}
+
+function Row({ k, v }) {
+  return (
+    <View style={styles.row}>
+      <Text style={styles.k}>{k}</Text>
+      <Text style={styles.v}>{v}</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.surface, padding: 24 },
-  row: { color: colors.navy, fontSize: 16, marginBottom: 8 },
-  price: { color: colors.navy, fontSize: 40, fontWeight: '700', marginVertical: 24 },
-  note: { color: colors.muted, marginBottom: 24 },
-  cta: { backgroundColor: colors.amber, borderRadius: radius.md, padding: 16, alignItems: 'center' },
-  ctaText: { color: colors.navy, fontWeight: '700' },
-  ghost: { padding: 16, alignItems: 'center' },
-  ghostText: { color: colors.navy },
+  wrap: { flex: 1, backgroundColor: colors.white, padding: 24 },
+  card: {
+    backgroundColor: colors.lightGray,
+    borderRadius: radius.lg,
+    padding: 16,
+    marginBottom: 24,
+  },
+  row: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
+  k: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  v: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
+  price: { color: colors.charcoal, fontSize: 40, fontWeight: '700' },
+  note: { color: colors.muted, marginTop: 8, marginBottom: 28, lineHeight: 20 },
 });
