@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # NodeLink
 
 Monorepo for the NodeLink last-mile product.
@@ -46,7 +45,3 @@ App screens will not work correctly until RLS + these RPCs exist:
 - `create_order(...)`
 
 See `supabase/README.md`.
-=======
-# nodelink-delivery-v1
-NodeLink Order Delivery App
->>>>>>> fc1d4459448cdd179d002158363ecf4d2d65d5ad
