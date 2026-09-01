@@ -13,9 +13,19 @@
     "client:android": "npm run android --workspace=@nodelink/client",
     "rider:android": "npm run android --workspace=@nodelink/rider",
     "client:ios": "npm run ios --workspace=@nodelink/client",
-    "rider:ios": "npm run ios --workspace=@nodelink/rider"
+    "rider:ios": "npm run ios --workspace=@nodelink/rider",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
   },
   "engines": {
     "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@react-native/js-polyfills": "^0.79.6",
+    "@react-native/normalize-colors": "^0.79.6",
+    "@react-native/virtualized-lists": "^0.79.6",
+    "expo": "~53.0.27",
+    "react": "^19.0.0",
+    "react-native": "^0.79.6"
   }
 }
