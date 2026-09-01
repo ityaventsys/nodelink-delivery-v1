@@ -1,27 +1,21 @@
-/** Visual tokens from the NodeLink client prototype. Keep JS-only. */
-
 export const colors = {
-  navy: '#0B1F33',
-  teal: '#0E7C7B',
-  amber: '#F4A261',
-  surface: '#F6F7F9',
+  green: '#008751',
+  blue: '#0066FF',
+  orange: '#FF6B00',
+  charcoal: '#1A1A1A',
   white: '#FFFFFF',
-  success: '#2A9D8F',
-  danger: '#E76F51',
+  lightGray: '#F5F5F5',
+  border: '#E0E0E0',
+  text: '#1A1A1A',
   muted: '#6B7280',
-  text: '#0B1F33',
+  success: '#008751',
+  danger: '#FF6B00',
+  surface: '#F5F5F5',
+  navy: '#1A1A1A',
+  teal: '#008751',
+  amber: '#FF6B00',
 };
 
-export const spacing = {
-  xs: 4,
-  sm: 8,
-  md: 16,
-  lg: 24,
-  xl: 32,
-};
-
-export const radius = {
-  sm: 8,
-  md: 16,
-  lg: 24,
-};
+export const spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 };
+export const radius = { sm: 8, md: 16, lg: 24 };
+export const fonts = { heading: 'Inter', body: 'Inter' };
