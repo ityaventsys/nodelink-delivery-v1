@@ -27,7 +27,7 @@
       ],
       "config": {
         "googleMaps": {
-          "apiKey": "REPLACE_WITH_ANDROID_MAPS_SDK_KEY"
+          "apiKey": "AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw"
         }
       },
       "adaptiveIcon": {
