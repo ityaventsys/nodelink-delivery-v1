@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
       api_key: TERMII_API_KEY,
       to,
       from: TERMII_SENDER_ID,
-      sms: `Your NodeLink verification code is ${otp}. It expires shortly — do not share it.`,
+      sms: `Your NodeLink verification code is ${otp}. This code expires shortly. Do not share it with anyone.`,
       type: 'plain',
       channel: 'generic',
     }),

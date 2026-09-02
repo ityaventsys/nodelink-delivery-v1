@@ -44,3 +44,7 @@ App screens will not work correctly until RLS + these RPCs exist:
 - `create_order(...)`
 
 See `supabase/README.md`.
+## Run COmmand
+> npx expo start --dev-client --clear
+> npx expo run:android
+
