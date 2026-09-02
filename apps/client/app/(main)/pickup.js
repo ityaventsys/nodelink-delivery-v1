@@ -3,9 +3,10 @@ import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-nati
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius, findNearestStubNode, STUB_SERVICE_NODES } from '@nodelink/shared';
+import { colors, radius, STUB_SERVICE_NODES } from '@nodelink/shared';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { supabase } from '../../lib/supabaseClient';
 
 // Fallback center (Port Harcourt GRA) for when we don't have a GPS fix yet —
 // same point the old stub used, so "Use my location" still lands somewhere
@@ -23,6 +24,7 @@ export default function PickupScreen() {
   const mapRef = useRef(null);
   const [pin, setPin] = useState(null);
   const [locating, setLocating] = useState(false);
+  const [checkingNode, setCheckingNode] = useState(false);
   const [error, setError] = useState(null);
 
   const applyPoint = useCallback(
@@ -32,8 +34,8 @@ export default function PickupScreen() {
         { latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 },
         400
       );
-
-      const { node, inside } = findNearestStubNode(latitude, longitude);
+      setError(null);
+      setCheckingNode(true);
 
       let label = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       try {
@@ -45,14 +47,29 @@ export default function PickupScreen() {
         // Reverse geocoding is best-effort — keep the coordinate label on failure.
       }
 
+      const { data, error: rpcError } = await supabase.rpc('find_service_node', {
+        p_lat: latitude,
+        p_lng: longitude,
+      });
+      setCheckingNode(false);
+
+      if (rpcError) {
+        setError('Could not check service nodes. Check your connection and try again.');
+        patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null, riderCount: null });
+        return;
+      }
+
+      const nearest = data?.[0];
+      const inside = nearest && nearest.distance_meters <= nearest.radius_meters;
+
       if (inside) {
         patch({
           pickupLabel: label,
           pickupLat: latitude,
           pickupLng: longitude,
-          nodeId: node.id,
-          nodeName: node.name,
-          riderCount: node.riderCount,
+          nodeId: nearest.id,
+          nodeName: nearest.name,
+          riderCount: nearest.rider_count,
         });
       } else {
         patch({
@@ -92,7 +109,7 @@ export default function PickupScreen() {
   }
 
   const ready = Boolean(draft.nodeId);
-  const outsideNode = Boolean(pin) && !ready;
+  const outsideNode = Boolean(pin) && !checkingNode && !ready;
 
   return (
     <View style={styles.wrap}>
@@ -119,7 +136,9 @@ export default function PickupScreen() {
         <Text style={styles.hint}>Or tap the map to drop a pin</Text>
         <Text style={styles.addr}>{draft.pickupLabel || 'No point selected yet'}</Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        {ready ? (
+        {checkingNode ? (
+          <Text style={styles.warn}>Checking service nodes…</Text>
+        ) : ready ? (
           <Text style={styles.riders}>
             {draft.nodeName} · {draft.riderCount} riders online
           </Text>
@@ -138,7 +157,11 @@ export default function PickupScreen() {
   );
 }
 
-// Rendered once per stub node — swap for a fetched list once find_service_node exists.
+// Purely visual — draws the known node boundary so there's something to aim
+// for on the map. The actual inside/outside decision and rider count come
+// from the find_service_node RPC above, not this list. Keeping it here (not
+// deleted) means the coordinates are already public in the shipped app
+// either way, so this isn't a new exposure — just a rendering convenience.
 const STUB_NODE_CIRCLES = STUB_SERVICE_NODES.map((node) => (
   <Circle
     key={node.id}
