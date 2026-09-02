@@ -4,6 +4,21 @@ Do this before wiring real auth or maps.
 
 Same project for client and rider.
 
+**Status:** `clients` (order/account identity) is the only table mobile
+migrations create. `service_nodes` and `riders` are real, portal-owned
+tables with live data — mobile never creates, alters, or drops either.
+An earlier version of `migrations/` wrongly guessed minimal versions of
+both and dropped the real ones twice in the process; that's retired via
+`20260902110000_retire_guessed_schema.sql`, along with `orders`,
+`node_riders`, and the RPCs that depended on them (`find_service_node`,
+`node_has_riders`, `create_order`, `clock_into_node`, `clock_out`) — all
+built against either guessed columns or a wrong model of rider presence
+(the portal already has `rider_self_check_in(lat, lng)` /
+`rider_location_ping(lat, lng)`, which mobile has no business duplicating).
+See DEVELOPMENT.md → "Service nodes / rider presence" for the full story
+and current state (client-side mock, pending a real read path from the
+portal side).
+
 ## Must exist
 
 1. Phone provider enabled under Authentication -> Providers, plus the
@@ -11,22 +26,33 @@ Same project for client and rider.
    Termii — see below). Termii isn't one of Supabase's built-in SMS
    providers, so delivery has to go through this hook rather than a
    dashboard provider dropdown.
-2. RLS on every table the apps touch. Today those tables are service-role-only.
-3. RPCs:
-   - `find_service_node(lat double precision, lng double precision)`
-   - `node_has_riders(node_id uuid)` — returns boolean / count only
-   - `create_order(...)` — validates + prices + inserts. Client must not raw-insert `orders`.
-   - rider: `clock_into_node(node_id uuid)` / `clock_out()` — writes presence as the rider, not the client.
+2. RLS on every table mobile touches. Today that's just `clients`, scoped
+   to the caller's own row.
+3. Not mobile's to build — ask the portal side for either a read path or
+   explicit instructions before writing anything against these:
+   - Real node lookup / geofence check (replaces the current client-side
+     `STUB_SERVICE_NODES` mock)
+   - Rider presence (`rider_self_check_in` / `rider_location_ping` already
+     exist on the portal side)
+   - `orders` — ownership undecided; do not build against it
 
 ## Identity
 
-After phone OTP, upsert `clients` by E.164 phone and set `orders.customer_id` to `auth.uid()`.
+`clients` is order/account identity for the customer side only, one row
+per `auth.uid()`, RLS-scoped to the caller's own row.
 
-Rider identity is a separate table keyed by `auth.uid()`, not the `clients` row used for order identity.
+Rider identity (`riders`, linked via a separate `auth_user_id` column —
+NOT its primary key) is portal-owned. A `riders` row is only ever created
+by `approve_rider_application()` after full human-reviewed onboarding —
+never by any mobile code, never keyed by `auth.uid()` directly. See
+DEVELOPMENT.md for the incident that made this distinction load-bearing.
 
 ## Migrations
 
-Append-only files in `migrations/`. Never edit a file that already ran on shared staging.
+Append-only files in `migrations/`. Never edit a file that already ran on
+shared staging — retire something by adding a new migration that undoes
+it (see `20260902110000_retire_guessed_schema.sql`), not by editing the
+original.
 
 ## OTP delivery (Termii via Send SMS Hook)
 
