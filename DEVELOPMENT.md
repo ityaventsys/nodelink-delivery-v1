@@ -261,12 +261,22 @@ Flow:
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
-4. Pickup — stub map + **Use my location** (fakes GRA Node)
+4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, geofence check against a stub node list (real distance math, fake node data — see "Not implemented yet")
 5. Dropoff — address + receiver phone
 6. Confirm — stub `₦2,400`
 7. Track — status stepper, current = `created`
 
 State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
+
+### Maps (`apps/client/app/(main)/pickup.js`)
+
+Real `react-native-maps` + `expo-location`, not a stub. Still needs, before it actually renders tiles on a device:
+
+- A real Maps SDK for Android key in `apps/client/app.json` → `android.config.googleMaps.apiKey` (currently a placeholder). Get one from Google Cloud Console, restrict it to this app's package name + release/debug SHA-1 fingerprints.
+- `npx expo install expo-location` — not yet run against a real registry from this environment, so it's imported in code but not pinned in `package.json` yet. Run this before building; it'll add the correct SDK-53-compatible version automatically.
+- A native rebuild (`npx expo run:android` or an EAS dev build) — this is a native config change, same as the icon/splash rule above.
+
+The geofence math itself (`distanceMeters`, `findNearestStubNode` in `packages/shared`) is real and will keep working unchanged once `STUB_SERVICE_NODES` is replaced by a `find_service_node` RPC call.
 
 ### OTP auth (`apps/client/lib/otpAuth.js`)
 
@@ -285,9 +295,7 @@ Remove both buttons before preview/store.
 
 ## Not implemented yet
 
-- `MapView` (package is installed; pickup is a stub)
-- Google Maps API key in `app.json`
-- RLS policies + RPCs (`find_service_node`, `node_has_riders`, `create_order`)
+- RLS policies + RPCs (`find_service_node`, `node_has_riders`, `create_order`) — pickup screen uses a client-side stub node list (`packages/shared/src/serviceNodes.js`) until this lands
 - Live price from the server
 - Realtime track
 - Rider product UI
@@ -326,7 +334,7 @@ Not wired. See above.
 1. ~~Commit the running client UI + lockfile on `client/send-flow-ui`, PR into `development`.~~ Done.
 2. ~~`client/otp-auth` — real OTP via Supabase + Termii Send SMS Hook.~~ Done — keep Skip OTP for UI work, dashboard email login now works via `EXPO_PUBLIC_DEV_EMAIL`.
 3. Together: `supabase/migrations` for RLS + three RPCs.
-4. Pickup `MapView` after a Maps key exists.
+4. Get a real Google Maps API key into `apps/client/app.json`, rebuild, confirm the pickup map actually renders on a device.
 5. Rider home on `rider/…` with the same RN 0.79.6 pin.
 6. Preview builds last.
 
