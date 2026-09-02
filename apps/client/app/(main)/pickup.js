@@ -1,29 +1,72 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius, findNearestStubNode, STUB_SERVICE_NODES } from '@nodelink/shared';
+import { colors, radius } from '@nodelink/shared';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { supabase } from '../../lib/supabaseClient';
 
-// Fallback center (Port Harcourt GRA) for when we don't have a GPS fix yet —
-// same point the old stub used, so "Use my location" still lands somewhere
-// sensible on a simulator with no location provider.
-const DEFAULT_REGION = {
-  latitude: 4.8156,
-  longitude: 7.0498,
-  latitudeDelta: 0.02,
-  longitudeDelta: 0.02,
+// Nigeria-wide fallback for the very first paint, before we know where the
+// user actually is (permission not yet granted/resolved, or GPS still
+// acquiring). Deliberately NOT a specific city — an earlier version of this
+// hardcoded Port Harcourt, which meant anyone outside PH saw the map open
+// hundreds of km from them until they tapped "Use my location". This is
+// replaced by a real animateToRegion the moment we get an actual fix (see
+// the mount effect below), so it's only ever visible for a brief flash.
+const NIGERIA_WIDE_REGION = {
+  latitude: 9.082,
+  longitude: 8.6753,
+  latitudeDelta: 8,
+  longitudeDelta: 8,
 };
 
 export default function PickupScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
   const mapRef = useRef(null);
+  const [mapReady, setMapReady] = useState(false);
   const [pin, setPin] = useState(null);
+  const [node, setNode] = useState(null); // last nearby_service_node() result, for drawing the circle
   const [locating, setLocating] = useState(false);
+  const [checkingNode, setCheckingNode] = useState(false);
   const [error, setError] = useState(null);
+
+  // Center the map on the user's real position as soon as it's available —
+  // this only moves the camera, it does NOT drop a pin or call
+  // nearby_service_node. Picking an actual pickup point still requires an
+  // explicit tap or "Use my location" press. Silently gives up on any
+  // failure (permission denied, no fix, etc.) — the Nigeria-wide fallback
+  // stays up and the user can still use the explicit button/tap.
+  useEffect(() => {
+    if (!mapReady) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const { status } = await Location.getForegroundPermissionsAsync();
+        if (status !== 'granted') return;
+        const position = await Location.getCurrentPositionAsync({});
+        if (cancelled) return;
+        mapRef.current?.animateToRegion(
+          {
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            latitudeDelta: 0.05,
+            longitudeDelta: 0.05,
+          },
+          400
+        );
+      } catch {
+        // Best-effort only — leave the Nigeria-wide view up.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapReady]);
 
   const applyPoint = useCallback(
     async (latitude, longitude) => {
@@ -32,12 +75,8 @@ export default function PickupScreen() {
         { latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 },
         400
       );
-
-      // Client-side mock, deliberately not a DB call — see DEVELOPMENT.md →
-      // "Service nodes / rider presence" for why. STUB_SERVICE_NODES is the
-      // same file the map circle below reads from, so what you see drawn
-      // and what this check tests against are always the same data.
-      const { node, inside } = findNearestStubNode(latitude, longitude);
+      setError(null);
+      setCheckingNode(true);
 
       let label = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       try {
@@ -49,14 +88,37 @@ export default function PickupScreen() {
         // Reverse geocoding is best-effort — keep the coordinate label on failure.
       }
 
+      // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md. Read-only,
+      // doesn't check anyone in; just tells us the nearest node and whether
+      // this point falls inside its geofence.
+      const { data: found, error: rpcError } = await supabase.rpc('nearby_service_node', {
+        p_lat: latitude,
+        p_lng: longitude,
+      });
+      setCheckingNode(false);
+
+      if (rpcError) {
+        setError('Could not check service nodes. Check your connection and try again.');
+        setNode(null);
+        patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null });
+        return;
+      }
+
+      setNode(found ?? null);
+
+      // service_nodes.latitude/longitude are nullable on the portal side
+      // (a node can exist before its geofence is set) — within_geofence
+      // can only be meaningfully true if the node actually has coordinates.
+      const hasGeofence = found && found.latitude != null && found.longitude != null;
+      const inside = hasGeofence && found.within_geofence;
+
       if (inside) {
         patch({
           pickupLabel: label,
           pickupLat: latitude,
           pickupLng: longitude,
-          nodeId: node.id,
-          nodeName: node.name,
-          riderCount: node.riderCount,
+          nodeId: found.node_id,
+          nodeName: found.node_name,
         });
       } else {
         patch({
@@ -65,7 +127,6 @@ export default function PickupScreen() {
           pickupLng: longitude,
           nodeId: null,
           nodeName: null,
-          riderCount: null,
         });
       }
     },
@@ -96,7 +157,8 @@ export default function PickupScreen() {
   }
 
   const ready = Boolean(draft.nodeId);
-  const outsideNode = Boolean(pin) && !ready;
+  const outsideNode = Boolean(pin) && !checkingNode && !ready;
+  const nodeHasGeofence = node && node.latitude != null && node.longitude != null;
 
   return (
     <View style={styles.wrap}>
@@ -105,11 +167,26 @@ export default function PickupScreen() {
         ref={mapRef}
         style={styles.map}
         provider={PROVIDER_GOOGLE}
-        initialRegion={DEFAULT_REGION}
+        initialRegion={NIGERIA_WIDE_REGION}
+        onMapReady={() => setMapReady(true)}
         onPress={handleMapPress}
       >
-        {STUB_NODE_CIRCLES}
-        {pin ? <Marker coordinate={pin} pinColor={ready ? colors.green : colors.orange} /> : null}
+        {nodeHasGeofence ? (
+          <Circle
+            center={{ latitude: node.latitude, longitude: node.longitude }}
+            radius={node.geofence_radius_meters}
+            strokeColor={colors.green}
+            fillColor="rgba(0,135,81,0.18)"
+            strokeWidth={2}
+          />
+        ) : null}
+        {nodeHasGeofence ? (
+          <Marker
+            coordinate={{ latitude: node.latitude, longitude: node.longitude }}
+            title={node.node_name}
+          />
+        ) : null}
+        {pin ? <Marker coordinate={pin} pinColor={colors.blue} title="You" /> : null}
       </MapView>
       <View style={styles.sheet}>
         <Text style={styles.title}>Pickup</Text>
@@ -123,12 +200,17 @@ export default function PickupScreen() {
         <Text style={styles.hint}>Or tap the map to drop a pin</Text>
         <Text style={styles.addr}>{draft.pickupLabel || 'No point selected yet'}</Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        {ready ? (
-          <Text style={styles.riders}>
-            {draft.nodeName} · {draft.riderCount} riders online
+        {checkingNode ? (
+          <Text style={styles.warn}>Checking service nodes…</Text>
+        ) : node && !nodeHasGeofence ? (
+          <Text style={styles.warn}>Nearest node ({node.node_name}) has no geofence set yet.</Text>
+        ) : node && nodeHasGeofence ? (
+          <Text style={ready ? styles.riders : styles.warn}>
+            You are {Math.round(node.distance_meters)}m from {node.node_name}
+            {ready ? ' — inside the geofence' : ' — outside the geofence'}
           </Text>
         ) : outsideNode ? (
-          <Text style={styles.warn}>That point is outside any service node. Try somewhere closer to GRA.</Text>
+          <Text style={styles.warn}>No active service node found near this point.</Text>
         ) : (
           <Text style={styles.warn}>Must be inside a service node to continue</Text>
         )}
@@ -141,22 +223,6 @@ export default function PickupScreen() {
     </View>
   );
 }
-
-// Rendered once per stub node — the map circle and the geofence check in
-// applyPoint above both read from this same list, so what's drawn always
-// matches what's tested against. Swap for real service_nodes data once the
-// portal side confirms it's stable and gives mobile a read path (RPC or
-// otherwise) — see DEVELOPMENT.md.
-const STUB_NODE_CIRCLES = STUB_SERVICE_NODES.map((node) => (
-  <Circle
-    key={node.id}
-    center={{ latitude: node.lat, longitude: node.lng }}
-    radius={node.radiusMeters}
-    strokeColor={colors.green}
-    fillColor="rgba(0,135,81,0.18)"
-    strokeWidth={2}
-  />
-));
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },

@@ -261,7 +261,7 @@ Flow:
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
-4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, geofence check against a client-side stub node list (see "Service nodes / rider presence" below for why)
+4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — address + receiver phone (no map/coordinates yet — see "Not implemented yet")
 6. Confirm — stub `₦2,400`, no order is actually created (see "Not implemented yet")
 7. Track — static status stepper, always shows `created`
@@ -274,11 +274,16 @@ Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo
 
 ### Service nodes / rider presence — mobile does NOT own this data
 
-`service_nodes` and `riders` are real, **portal-owned** tables — not mobile's to create, alter, or drop. An earlier version of this repo's migrations wrongly guessed minimal versions of both and dropped the real ones in the process, twice. That's fixed, but the lesson stays: mobile migrations never touch either table again, not even as a `create table if not exists`.
+`service_nodes` and `riders` are real, **portal-owned** tables — not mobile's to create, alter, or drop. An earlier version of this repo's migrations wrongly guessed minimal versions of both and dropped the real ones in the process, twice. That's fixed structurally: mobile migrations only ever create/alter `clients`.
 
-Rider presence/check-in already exists on the portal side: `rider_self_check_in(lat, lng)` (a rider checking themselves in, only succeeds if they're actually within the node) and `rider_location_ping(lat, lng)`, plus node-agent-assisted check-in (an agent can check a rider in, but only while the agent is themselves within the node). Mobile does not have read access to this data yet and does not run its own competing presence system anymore — an earlier `node_riders` table + `clock_into_node`/`clock_out` RPCs did exactly that, including inserting directly into `riders`, which the portal has stated must never happen from any code. Both were retired via `supabase/migrations/20260902110000_retire_guessed_schema.sql`.
+**Service node lookup — real as of `MOBILE_GEOFENCE_DISPLAY_GUIDE.md` / portal migration `0016_mobile_geofence_display.sql`.** Two read-only, `SECURITY DEFINER` RPCs, `authenticated`-only:
 
-**Current state:** the pickup screen's "inside a node" + rider-count check is a pure client-side mock against `STUB_SERVICE_NODES` (`packages/shared/src/serviceNodes.js`) — no DB call at all. This stays until the portal side provides either a read path (an RPC, most likely) for real node/presence data, or explicit instructions for what mobile should call. Do not write new migrations against `service_nodes` or rider presence without that — see the retirement migration's comment for the full incident writeup.
+- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters` and `within_geofence` already computed server-side. This is what `pickup.js` calls on every point pick (GPS fix or map tap). Returns a single row or none — read-only, does not check anyone in.
+- `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data). Not used by the client app yet — no screen needs it until rider presence is wired.
+
+Both expose columns that already existed on `service_nodes` (`latitude`, `longitude`, `geofence_radius_meters`) — no schema changes were needed on the portal side, just a safe read path around the project's zero-RLS-policy default-deny.
+
+**Rider presence is still not available to mobile.** `rider_self_check_in(lat, lng)` and `rider_location_ping(lat, lng)` exist on the portal side (a rider checking themselves in only succeeds if actually within the node; node-agent-assisted check-in requires the agent themselves be within the node too) — but mobile has no read path for presence data yet, and does not run its own presence system. An earlier `node_riders` table + `clock_into_node`/`clock_out` RPCs attempted exactly that, including inserting directly into `riders`, which the portal has stated must never happen from any code. Both were retired via `supabase/migrations/20260902110000_retire_guessed_schema.sql`. Until there's a read path (equivalent to the geofence guide above, but for presence), the pickup screen has no rider-count figure at all — it shows real distance-to-node instead.
 
 ### OTP auth (`apps/client/lib/otpAuth.js`)
 
@@ -297,12 +302,12 @@ Remove both buttons before preview/store.
 
 ## Not implemented yet
 
-- Real service node / rider presence data on the client — currently a client-side mock; blocked on a read path from the portal side (see "Service nodes / rider presence" above)
+- Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
 - `orders` — deliberately set aside, not built against right now. May end up mobile-owned, may become part of a future portal Orders/Billing module — undecided. `create_order`, the order-creation call on the confirm screen, and the real-status fetch on the track screen were all retired along with it (`supabase/migrations/20260902110000_retire_guessed_schema.sql`); those screens are stubs again until there's a real answer.
 - Dropoff coordinates — `dropoff.js` is still address-text-only, no map/geocoding
 - Realtime track
 - Order status transitions (assign / picked up / in transit / delivered)
-- Rider product UI — and note this is now blocked on the portal's real check-in RPCs, not on mobile writing its own
+- Rider product UI — blocked on a presence read path, same as above
 - Push / notification icon
 
 Maps on Android stay blank without a Maps SDK key **and** a rebuild — resolved for local `expo run:android` builds; add the EAS keystore's SHA-1 too if you switch to cloud builds.
@@ -333,7 +338,7 @@ Not wired. See above.
 
 ### Migrating against tables that don't belong to this repo
 
-Twice: a mobile migration did `create table if not exists` / `drop table` on `clients` (correctly, after checking `information_schema` first), then wrongly did the same on `riders` and `service_nodes` — real, portal-owned tables with 30+ columns and live data, not empty shells. `if not exists` silently no-ops if the table's already there in some other shape, which is how the first symptom (`column "id" does not exist` on a policy) showed up — it doesn't protect you from schema mismatch, only from an error on the `create table` line itself. Rule going forward: mobile migrations only create/alter tables listed as mobile-owned in this file (`clients`, and `node_riders`/`orders` if either ever comes back). Everything else is a foreign key reference at most, never a `create table` or `drop table`, and never assumed empty without checking a row count first.
+Twice: a mobile migration did `create table if not exists` / `drop table` on `clients` (correctly, after checking `information_schema` first), then wrongly did the same on `riders` and `service_nodes` — real, portal-owned tables with 30+ columns and live data, not empty shells. `if not exists` silently no-ops if the table's already there in some other shape, which is how the first symptom (`column "id" does not exist` on a policy) showed up — it doesn't protect you from schema mismatch, only from an error on the `create table` line itself. Rule going forward: mobile migrations only create/alter tables listed as mobile-owned in this file (`clients`). Everything else — `service_nodes`, `riders`, and anything else portal-owned — is read only through an RPC the portal side provides, never a foreign key, `create table`, or `drop table` from mobile's migrations.
 
 ---
 
@@ -342,11 +347,12 @@ Twice: a mobile migration did `create table if not exists` / `drop table` on `cl
 1. ~~Commit the running client UI + lockfile on `client/send-flow-ui`, PR into `development`.~~ Done.
 2. ~~`client/otp-auth` — real OTP via Supabase + Termii Send SMS Hook.~~ Done — keep Skip OTP for UI work, dashboard email login now works via `EXPO_PUBLIC_DEV_EMAIL`.
 3. ~~Get a real Google Maps API key into `apps/client/app.json`, rebuild.~~ Done, confirmed rendering on-device.
-4. Get a read path for real service node + rider presence data from the portal side (RPC, most likely) — this unblocks the pickup screen's mock and is the actual next step.
-5. Settle whether `orders` is mobile-owned or portal-owned before building anything against it again.
-6. Dropoff map/geocoding, to eventually backfill dropoff coordinates.
-7. Rider home on `rider/…` — blocked on the same portal read path as #4.
-8. Preview builds last.
+4. ~~Get a read path for real service node data from the portal side.~~ Done — `nearby_service_node()` / `get_service_node_geofence()`, pickup screen wired to the former.
+5. Get a read path for rider presence data from the portal side, the same way — this is what unblocks rider counts on pickup and any rider-facing screen.
+6. Settle whether `orders` is mobile-owned or portal-owned before building anything against it again.
+7. Dropoff map/geocoding, to eventually backfill dropoff coordinates.
+8. Rider home on `rider/…` — blocked on the same presence read path as #5.
+9. Preview builds last.
 
 ---
 
