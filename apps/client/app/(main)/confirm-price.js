@@ -33,7 +33,8 @@ export default function ConfirmPriceScreen() {
       </View>
       <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
       <Text style={styles.note}>
-        Stub quote — no order is created yet. See DEVELOPMENT.md → "orders" for status.
+        Distance-based estimate — not server-verified yet. See DEVELOPMENT.md → "orders" for
+        status; no order is created yet either way.
       </Text>
       <Button label="Confirm and create order" variant="accent" onPress={handleConfirm} />
       <View style={{ height: 12 }} />

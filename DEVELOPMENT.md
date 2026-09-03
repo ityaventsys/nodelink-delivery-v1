@@ -96,6 +96,7 @@ cp apps/rider/.env.example apps/rider/.env
 ```
 EXPO_PUBLIC_SUPABASE_URL=
 EXPO_PUBLIC_SUPABASE_ANON_KEY=
+EXPO_PUBLIC_GOOGLE_PLACES_API_KEY=
 # optional, __DEV__ only
 EXPO_PUBLIC_DEV_EMAIL=
 EXPO_PUBLIC_DEV_PASSWORD=
@@ -277,7 +278,7 @@ Flow:
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
 4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
-5. Dropoff — address + receiver phone (no map/coordinates yet — see "Not implemented yet")
+5. Dropoff — real Google Places search (Nigeria-wide) with a state-selection fallback for when the sender doesn't know the exact address, live distance-based price estimate
 6. Confirm — stub `₦2,400`, no order is actually created (see "Not implemented yet")
 7. Track — static status stepper, always shows `created`
 
@@ -286,6 +287,15 @@ State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
 ### Maps (`apps/client/app/(main)/pickup.js`)
 
 Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo-location` is pinned in `apps/client/package.json`, and a real Maps SDK for Android key is set in `apps/client/app.json` → `android.config.googleMaps.apiKey` (restricted to this app's package name + SHA-1 fingerprint in Google Cloud Console — add the EAS build's fingerprint too if you switch off local `expo run:android` builds).
+
+### Dropoff + pricing (`apps/client/app/(main)/dropoff.js`)
+
+Two ways to set the dropoff point, same underlying model either way — interstate is NOT a different fulfillment type here (a NodeLink rider does the whole trip regardless of distance, per product decision), just a longer instance of the same trip:
+
+- **Address search** (default) — `react-native-google-places-textinput`, hits the Places API (New) directly over HTTPS (no native module/config plugin, unlike `react-native-maps`). Restricted to Nigeria via `includedRegionCodes={['ng']}`. Needs `EXPO_PUBLIC_GOOGLE_PLACES_API_KEY` in `.env` (and later, EAS env vars for builds) — **not** the same code path as the Maps SDK key in `app.json`, even though it can be the same underlying Google Cloud key if you enable "Places API (New)" on it. Unverified: whether an Android-app-restricted key (package + SHA-1) works for this library's plain HTTPS calls the same way it does for native Maps SDK calls — if search fails with a request-denied error, try loosening that key's restriction (or a separate key) before assuming the code is wrong.
+- **State selection** (`packages/shared/src/nigeriaStates.js`) — fallback for when the sender doesn't know the exact address, which comes up more with distant recipients but isn't exclusive to interstate. Resolves to a state centroid, clearly labeled "(approximate — no exact address)" so it's never confused with a real pin.
+
+Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
 
 ### Service nodes / rider presence — mobile does NOT own this data
 
@@ -319,7 +329,7 @@ Remove both buttons before preview/store.
 
 - Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
 - `orders` — deliberately set aside, not built against right now. May end up mobile-owned, may become part of a future portal Orders/Billing module — undecided. `create_order`, the order-creation call on the confirm screen, and the real-status fetch on the track screen were all retired along with it (`supabase/migrations/20260902110000_retire_guessed_schema.sql`); those screens are stubs again until there's a real answer.
-- Dropoff coordinates — `dropoff.js` is still address-text-only, no map/geocoding
+- Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track
 - Order status transitions (assign / picked up / in transit / delivered)
 - Rider product UI — blocked on a presence read path, same as above
@@ -350,6 +360,25 @@ Screens use `colors.green`. Old `theme.js` only had `teal` / `navy`. Replace the
 ### Maps missing
 
 Not wired. See above.
+
+### `Error requesting API token. StatusCode=INVALID_ARGUMENT` (Maps tiles blank, everything else works)
+
+Map wouldn't render — blank tan background, just the Google attribution logo, no error banner — while the geofence RPC, distance, and node name all worked fine (this is server-data logic, unrelated to the Maps *tiles* key). Confirmed via `adb logcat | grep -i "google maps"`.
+
+Ruled out, in order, each with actual evidence, not assumption: the key in `app.json` wasn't the placeholder; "Maps SDK for Android" was checked in the key's API restrictions; the API was enabled project-wide with real successful requests logged on the Cloud Console dashboard; the SHA-1 fingerprint checked against `~/.android/debug.keystore` matched what was registered.
+
+That last check was the trap: **the SHA-1 that actually matters is `apps/client/android/app/debug.keystore`, not `~/.android/debug.keystore`.** `android/app/build.gradle`'s `signingConfigs.debug` block uses `storeFile file('debug.keystore')` — a relative path Gradle resolves to the project-local file, not the global default. Comparing against `~/.android/debug.keystore` kept "matching" because it was being compared against itself, never against the file actually signing the installed APK.
+
+Diagnostic recipe if this happens again:
+```bash
+grep -rn "signingConfig\|storeFile" apps/client/android/app/build.gradle
+keytool -list -v -keystore apps/client/android/app/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:"
+```
+Register *that* SHA-1 in Cloud Console's Android app restrictions, alongside (not replacing) the EAS-managed keystore's fingerprint — a key can and should have multiple package+fingerprint rows, one per signing source (local debug, EAS).
+
+Unresolved: whether `apps/client/android/app/debug.keystore` is regenerated with a new random key on every `npx expo prebuild --clean`, which would mean this fingerprint needs re-registering after each one. Find out by re-running the SHA-1 check after the next `prebuild --clean` and diffing against what's currently registered — don't assume either way.
+
+Also worth remembering when debugging this class of issue: temporarily setting the key's Application restriction to "None" is a legitimate way to isolate "is this a restriction-config problem at all" from "is something else entirely wrong" — just re-restrict immediately after the test, don't leave a real key unrestricted longer than the test itself takes.
 
 ### Migrating against tables that don't belong to this repo
 

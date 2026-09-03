@@ -9,6 +9,8 @@ const empty = {
   nodeId: null,
   nodeName: '',
   dropoffAddress: '',
+  dropoffLat: null,
+  dropoffLng: null,
   receiverPhone: '',
   quoteKobo: null,
 };
