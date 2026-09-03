@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { View, Text, TextInput, StyleSheet } from 'react-native';
 import { colors, radius } from '@nodelink/shared';
 
@@ -11,13 +12,17 @@ export default function Field({
   maxLength,
   editable = true,
 }) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <View style={styles.wrap}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
-        style={[styles.input, !editable && styles.inputDisabled]}
+        style={[styles.input, focused && styles.inputFocused, !editable && styles.inputDisabled]}
         value={value}
         onChangeText={onChangeText}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
         keyboardType={keyboardType}
@@ -47,6 +52,10 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '500',
     color: colors.charcoal,
+  },
+  inputFocused: {
+    borderColor: colors.green,
+    borderWidth: 2,
   },
   inputDisabled: {
     opacity: 0.5,
