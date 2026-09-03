@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
-import GooglePlacesTextInput from 'react-native-google-places-textinput';
 import {
   colors,
   radius,
@@ -15,13 +14,8 @@ import {
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
 
-const PLACES_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_PLACES_API_KEY;
-
-// Same fallback as pickup.js — Nigeria-wide, not a specific city, for the
-// rare case this screen is somehow reached with no pickup point in the
-// draft yet (shouldn't normally happen, the flow always goes through
-// pickup first, but the map needs *some* initial region either way).
 const NIGERIA_WIDE_REGION = {
   latitude: 9.082,
   longitude: 8.6753,
@@ -29,21 +23,11 @@ const NIGERIA_WIDE_REGION = {
   longitudeDelta: 8,
 };
 
+const DEBOUNCE_MS = 350;
+
 function naira(kobo) {
   if (kobo == null) return null;
   return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
-}
-
-// Defensive: Google's Places API (New) docs suggest `location: {latitude,
-// longitude}`, but this isn't independently confirmed against a live call
-// yet — handle the legacy `{lat, lng}` shape too rather than assume.
-function extractLatLng(place) {
-  const loc = place?.details?.location;
-  if (!loc) return null;
-  const lat = loc.latitude ?? loc.lat;
-  const lng = loc.longitude ?? loc.lng;
-  if (typeof lat !== 'number' || typeof lng !== 'number') return null;
-  return { lat, lng };
 }
 
 export default function DropoffScreen() {
@@ -52,8 +36,14 @@ export default function DropoffScreen() {
   const mapRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
   const [mode, setMode] = useState('search'); // 'search' | 'state'
+  const [query, setQuery] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [resolvingDetails, setResolvingDetails] = useState(false);
   const [placesError, setPlacesError] = useState(null);
   const [reverseGeocoding, setReverseGeocoding] = useState(false);
+  const sessionTokenRef = useRef(newSessionToken());
+  const debounceRef = useRef(null);
 
   const hasPickupPoint = draft.pickupLat != null && draft.pickupLng != null;
   const hasDropoffPoint = draft.dropoffLat != null && draft.dropoffLng != null;
@@ -65,8 +55,6 @@ export default function DropoffScreen() {
     ? { latitude: draft.dropoffLat, longitude: draft.dropoffLng }
     : null;
 
-  // Fit the map to show both pins once dropoff is set; otherwise just
-  // center on pickup (or the Nigeria-wide fallback if even that's missing).
   useEffect(() => {
     if (!mapReady) return;
     if (pickupCoord && dropoffCoord) {
@@ -80,7 +68,6 @@ export default function DropoffScreen() {
         400
       );
     }
-    // Only re-run when the points themselves change, not on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapReady, draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng]);
 
@@ -90,21 +77,53 @@ export default function DropoffScreen() {
       const km = distanceMeters(draft.pickupLat, draft.pickupLng, lat, lng) / 1000;
       quoteKobo = estimatePriceKobo(km);
     } else {
-      quoteKobo = estimatePriceKobo(0); // base fare only — no pickup point to measure from
+      quoteKobo = estimatePriceKobo(0);
     }
     patch({ dropoffAddress: label, dropoffLat: lat, dropoffLng: lng, quoteKobo });
   };
 
-  function handlePlaceSelect(place) {
+  function handleQueryChange(text) {
+    setQuery(text);
     setPlacesError(null);
-    const coords = extractLatLng(place);
-    const label = place?.details?.formattedAddress || place?.structuredFormat?.mainText?.text || place?.text?.text || '';
-    if (!coords) {
-      setPlacesError('Could not get coordinates for that place. Try another result, or use state selection below.');
-      patch({ dropoffAddress: label });
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    if (text.trim().length < 3) {
+      setSuggestions([]);
       return;
     }
-    applyDropoffPoint(coords.lat, coords.lng, label);
+
+    debounceRef.current = setTimeout(async () => {
+      setSearching(true);
+      const { suggestions: results, error } = await autocompletePlaces(text, sessionTokenRef.current);
+      setSearching(false);
+      if (error) {
+        setPlacesError(error);
+        setSuggestions([]);
+        return;
+      }
+      setSuggestions(results);
+    }, DEBOUNCE_MS);
+  }
+
+  async function handleSuggestionSelect(suggestion) {
+    setSuggestions([]);
+    setQuery(suggestion.mainText);
+    setResolvingDetails(true);
+    setPlacesError(null);
+
+    const { formattedAddress, latitude, longitude, error } = await getPlaceDetails(
+      suggestion.placeId,
+      sessionTokenRef.current
+    );
+    setResolvingDetails(false);
+
+    if (error || latitude == null || longitude == null) {
+      setPlacesError(error || 'Could not get coordinates for that place. Try another result.');
+      return;
+    }
+
+    applyDropoffPoint(latitude, longitude, formattedAddress || suggestion.mainText);
+    sessionTokenRef.current = newSessionToken(); // session ends once details are fetched
   }
 
   function handleStateSelect(state) {
@@ -125,6 +144,7 @@ export default function DropoffScreen() {
       // Best-effort — keep the coordinate label on failure.
     }
     setReverseGeocoding(false);
+    setQuery(label);
     applyDropoffPoint(latitude, longitude, label);
   }
 
@@ -164,17 +184,27 @@ export default function DropoffScreen() {
 
         {mode === 'search' ? (
           <>
-            <GooglePlacesTextInput
-              apiKey={PLACES_API_KEY}
-              placeHolderText="Search for a street, area, or landmark"
-              includedRegionCodes={['ng']}
-              minCharsToFetch={3}
-              fetchDetails
-              detailsFields={['formattedAddress', 'location']}
-              onPlaceSelect={handlePlaceSelect}
-              onError={() => setPlacesError('Search failed. Check your connection, or use state selection below.')}
-              style={placesStyles}
+            <Field
+              placeholder="Search for a street, area, or landmark"
+              value={query}
+              onChangeText={handleQueryChange}
+              editable={!resolvingDetails}
             />
+            {searching ? <ActivityIndicator style={{ marginTop: 8 }} size="small" color={colors.blue} /> : null}
+            {suggestions.length > 0 ? (
+              <View style={styles.stateList}>
+                {suggestions.map((s) => (
+                  <Pressable
+                    key={s.placeId}
+                    style={styles.stateRow}
+                    onPress={() => handleSuggestionSelect(s)}
+                  >
+                    <Text style={styles.stateRowText}>{s.mainText}</Text>
+                    {s.secondaryText ? <Text style={styles.suggestionSecondary}>{s.secondaryText}</Text> : null}
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
             <Pressable onPress={() => setMode('state')}>
               <Text style={styles.switchLink}>Don't know the exact address? Choose a state instead</Text>
             </Pressable>
@@ -202,7 +232,9 @@ export default function DropoffScreen() {
         )}
 
         {placesError ? <Text style={styles.error}>{placesError}</Text> : null}
-        {reverseGeocoding ? <Text style={styles.chosen}>Locating…</Text> : draft.dropoffAddress ? (
+        {reverseGeocoding || resolvingDetails ? (
+          <Text style={styles.chosen}>Locating…</Text>
+        ) : draft.dropoffAddress ? (
           <Text style={styles.chosen}>{draft.dropoffAddress}</Text>
         ) : null}
         {estimate ? (
@@ -233,25 +265,6 @@ export default function DropoffScreen() {
   );
 }
 
-const placesStyles = {
-  container: { marginBottom: 4 },
-  input: {
-    height: 48,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: 14,
-    fontSize: 16,
-    color: colors.charcoal,
-  },
-  suggestionsContainer: { backgroundColor: colors.white, maxHeight: 260 },
-  suggestionItem: { padding: 14 },
-  suggestionText: {
-    main: { fontSize: 15, color: colors.charcoal },
-    secondary: { fontSize: 13, color: colors.muted },
-  },
-};
-
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { height: '38%' },
@@ -270,6 +283,7 @@ const styles = StyleSheet.create({
   stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
   stateRowActive: { backgroundColor: colors.lightGray },
   stateRowText: { color: colors.charcoal, fontSize: 15 },
+  suggestionSecondary: { color: colors.muted, fontSize: 12, marginTop: 2 },
   error: { color: colors.orange, fontSize: 13, marginTop: 8 },
   chosen: { color: colors.charcoal, fontSize: 14, marginTop: 10 },
   estimateCard: {

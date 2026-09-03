@@ -96,7 +96,6 @@ cp apps/rider/.env.example apps/rider/.env
 ```
 EXPO_PUBLIC_SUPABASE_URL=
 EXPO_PUBLIC_SUPABASE_ANON_KEY=
-EXPO_PUBLIC_GOOGLE_PLACES_API_KEY=
 # optional, __DEV__ only
 EXPO_PUBLIC_DEV_EMAIL=
 EXPO_PUBLIC_DEV_PASSWORD=
@@ -294,11 +293,15 @@ Now a real map screen, same visual structure as Pickup (map on top, sheet below)
 
 Three ways to set the dropoff point, all converging on the same `applyDropoffPoint()` — interstate is NOT a different fulfillment type here (a NodeLink rider does the whole trip regardless of distance, per product decision), just a longer instance of the same trip:
 
-- **Address search** (default) — `react-native-google-places-textinput`, hits the Places API (New) directly over HTTPS (no native module/config plugin, unlike `react-native-maps`). Restricted to Nigeria via `includedRegionCodes={['ng']}`. Needs `EXPO_PUBLIC_GOOGLE_PLACES_API_KEY` in `.env` (and later, EAS env vars for builds) — **not** the same code path as the Maps SDK key in `app.json`, even though it can be the same underlying Google Cloud key if you enable "Places API (New)" on it. Unverified: whether an Android-app-restricted key (package + SHA-1) works for this library's plain HTTPS calls the same way it does for native Maps SDK calls — if search fails with a request-denied error, try loosening that key's restriction (or a separate key) before assuming the code is wrong.
+- **Address search** (default) — custom search field + suggestion list (`apps/client/lib/placesProxy.js`), calling the `places-proxy` Edge Function, NOT Google directly from the client.
 - **Tap the map** — same reverse-geocode pattern as `pickup.js`, no service-node/geofence concept here since any point is valid for dropoff.
 - **State selection** (`packages/shared/src/nigeriaStates.js`) — fallback for when the sender doesn't know the exact address, which comes up more with distant recipients but isn't exclusive to interstate. Resolves to a state centroid, clearly labeled "(approximate — no exact address)" so it's never confused with a real pin.
 
-The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do needs the **Google Directions API** (a third Google API beyond Maps SDK and Places, not yet enabled anywhere in this project) to fetch a real route polyline — noted as a future step, not built yet.
+**Why a server-side proxy instead of calling Google directly (which is how this was first built):** Android's "Android apps" key restriction (package + SHA-1) only works for calls made through Google's native Play Services SDK, which attaches special identifying headers automatically. A plain HTTP call from JS — which is what any client-side Places-autocomplete library does, not specific to one library — never gets those headers attached, so Google sees an anonymous caller and blocks it: `Requests from this Android client application <empty> are blocked`. Confirmed against a real device, not theoretical. The only way to keep the real Places key genuinely restricted is to never ship it to the client at all — same reasoning, same pattern, as `send-sms-hook` for the Termii key. See `supabase/functions/places-proxy/index.ts` for the full writeup and setup steps.
+
+One real difference from `send-sms-hook` worth knowing: `places-proxy` is deployed **with** default JWT verification (no `--no-verify-jwt`) — calls come directly from the app with a real user session, so Supabase's platform rejects unauthenticated requests before the function code even runs. `send-sms-hook` needed that flag because GoTrue calls it with its own signed payload, not a user JWT; this function has no such caller.
+
+The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do needs the **Google Directions API** (a fourth Google API beyond Maps SDK, Places, and whatever else — not yet enabled anywhere in this project) to fetch a real route polyline — noted as a future step, not built yet. If that's ever built, route it through this same proxy pattern from the start rather than repeating the direct-from-client mistake.
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
 

@@ -81,3 +81,27 @@ enabled = true
 uri = "http://host.docker.internal:54321/functions/v1/send-sms-hook"
 secret = "env(SEND_SMS_HOOK_SECRET)"
 ```
+
+## Places search proxy (Google Places API (New))
+
+Same reasoning as the Send SMS Hook: the real Google Places key lives only
+here, never in the app. Unlike `send-sms-hook`, this one deploys **with**
+default JWT verification — calls come straight from the app with a real
+user session, not from another Supabase service with its own signed
+payload, so there's no `--no-verify-jwt` flag here.
+
+```bash
+npx supabase functions deploy places-proxy
+npx supabase secrets set GOOGLE_PLACES_SERVER_KEY=...
+```
+
+That key should be restricted (Cloud Console) to just "Places API (New)"
+under API restrictions. Application restrictions (IP addresses — Edge
+Functions run from a known, stable egress range) are worth setting if
+practical, but the API restriction is the one that actually limits what a
+leaked key could do.
+
+Client calls it via `apps/client/lib/placesProxy.js`
+(`autocompletePlaces()` / `getPlaceDetails()`), which wraps
+`supabase.functions.invoke('places-proxy', ...)` — never a direct call to
+Google from the client.
