@@ -338,7 +338,8 @@ Remove both buttons before preview/store.
 ## Not implemented yet
 
 - Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
-- `orders` — deliberately set aside, not built against right now. May end up mobile-owned, may become part of a future portal Orders/Billing module — undecided. `create_order`, the order-creation call on the confirm screen, and the real-status fetch on the track screen were all retired along with it (`supabase/migrations/20260902110000_retire_guessed_schema.sql`); those screens are stubs again until there's a real answer.
+- `orders` — **mobile-owned, confirmed.** Schema creation happening via the portal thread (not a mobile migration this time — see the incident writeup in the retirement migration for why). Rider assignment: automatic mock-matching for now (pick any checked-in rider at the pickup node), since there's no rider app yet to support a real accept-a-job flow. `create_order`, the order-creation call on the confirm screen, and the real-status fetch on the track screen were all retired (`supabase/migrations/20260902110000_retire_guessed_schema.sql`) and need rebuilding once the real table exists — those screens are stubs until then.
+- Rider presence read RPC — still needed from the portal side (real check-in data exists now, mobile just has no read path to it yet, same zero-RLS/RPC-only rule as everything else).
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track
 - Order status transitions (assign / picked up / in transit / delivered)
@@ -402,9 +403,9 @@ Twice: a mobile migration did `create table if not exists` / `drop table` on `cl
 2. ~~`client/otp-auth` — real OTP via Supabase + Termii Send SMS Hook.~~ Done — keep Skip OTP for UI work, dashboard email login now works via `EXPO_PUBLIC_DEV_EMAIL`.
 3. ~~Get a real Google Maps API key into `apps/client/app.json`, rebuild.~~ Done, confirmed rendering on-device.
 4. ~~Get a read path for real service node data from the portal side.~~ Done — `nearby_service_node()` / `get_service_node_geofence()`, pickup screen wired to the former.
-5. Get a read path for rider presence data from the portal side, the same way — this is what unblocks rider counts on pickup and any rider-facing screen.
-6. Settle whether `orders` is mobile-owned or portal-owned before building anything against it again.
-7. Dropoff map/geocoding, to eventually backfill dropoff coordinates.
+5. Get a read path for rider presence data from the portal side — real check-in data exists now, still need the RPC to read it (see brief in the retirement migration's follow-up, or just ask the portal thread directly).
+6. ~~Settle whether `orders` is mobile-owned or portal-owned.~~ Done — mobile-owned. Schema creation happening via the portal thread; rebuild `create_order`, Confirm, and Track once the real table exists.
+7. ~~Dropoff map/geocoding.~~ Done — real map, address search (proxied through `places-proxy`), tap-to-pin, state-selection fallback, straight-line distance estimate.
 8. Rider home on `rider/…` — blocked on the same presence read path as #5.
 9. Preview builds last.
 
