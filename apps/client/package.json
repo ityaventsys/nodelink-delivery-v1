@@ -19,6 +19,7 @@
     "expo-location": "~18.1.6",
     "expo-router": "~5.1.0",
     "expo-secure-store": "~14.2.0",
+    "expo-splash-screen": "~0.30.10",
     "expo-status-bar": "~2.2.0",
     "react": "19.0.0",
     "react-native": "0.79.6",
