@@ -83,7 +83,7 @@ export default function SignUpScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.white },
+  safe: { flex: 1, backgroundColor: colors.lightGray },
   flex: { flex: 1, padding: 24, justifyContent: 'space-between' },
   top: { paddingTop: 24 },
   title: {

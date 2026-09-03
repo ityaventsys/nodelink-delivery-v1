@@ -35,7 +35,7 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.white },
+  safe: { flex: 1, backgroundColor: colors.lightGray },
   scroll: { padding: 24, paddingBottom: 48 },
   hello: {
     color: colors.charcoal,
@@ -60,7 +60,7 @@ const styles = StyleSheet.create({
   primaryTitle: { color: colors.white, fontSize: 24, fontWeight: '700', marginTop: 8 },
   primarySub: { color: colors.white, opacity: 0.9, marginTop: 8, lineHeight: 22 },
   secondary: {
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     borderRadius: radius.lg,
     padding: 20,
     flexDirection: 'row',

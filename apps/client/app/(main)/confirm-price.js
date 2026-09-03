@@ -53,9 +53,9 @@ function Row({ k, v }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.white, padding: 24 },
+  wrap: { flex: 1, backgroundColor: colors.lightGray, padding: 24 },
   card: {
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     borderRadius: radius.lg,
     padding: 16,
     marginBottom: 24,

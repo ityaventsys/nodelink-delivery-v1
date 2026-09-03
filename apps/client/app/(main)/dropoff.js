@@ -128,6 +128,8 @@ export default function DropoffScreen() {
 
   function handleStateSelect(state) {
     applyDropoffPoint(state.lat, state.lng, `${state.name} (approximate — no exact address)`);
+    setQuery(state.name);
+    setMode('search'); // collapse the state list back, same as picking a search suggestion
   }
 
   async function handleMapPress(e) {
@@ -270,24 +272,29 @@ const styles = StyleSheet.create({
   map: { height: '38%' },
   sheet: {
     flex: 1,
-    backgroundColor: colors.white,
+    backgroundColor: colors.lightGray,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
     marginTop: -radius.lg,
   },
   scroll: { padding: 24, paddingBottom: 48, gap: 8 },
   label: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
-  hint: { color: colors.muted, fontSize: 12, marginBottom: 6 },
+  hint: { color: colors.muted, fontSize: 13, marginBottom: 6 },
   switchLink: { color: colors.blue, fontSize: 13, marginTop: 10, marginBottom: 4 },
-  stateList: { marginTop: 8, borderRadius: radius.md, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
+  stateList: {
+    marginTop: 8,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: colors.white,
+  },
   stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
   stateRowActive: { backgroundColor: colors.lightGray },
   stateRowText: { color: colors.charcoal, fontSize: 15 },
-  suggestionSecondary: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  suggestionSecondary: { color: colors.muted, fontSize: 13, marginTop: 2 },
   error: { color: colors.orange, fontSize: 13, marginTop: 8 },
   chosen: { color: colors.charcoal, fontSize: 14, marginTop: 10 },
   estimateCard: {
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     borderRadius: radius.md,
     padding: 16,
     marginTop: 12,
@@ -295,5 +302,5 @@ const styles = StyleSheet.create({
   },
   estimateLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
   estimateValue: { color: colors.charcoal, fontSize: 28, fontWeight: '700', marginTop: 4 },
-  estimateNote: { color: colors.muted, fontSize: 12, marginTop: 4 },
+  estimateNote: { color: colors.muted, fontSize: 13, marginTop: 4 },
 });

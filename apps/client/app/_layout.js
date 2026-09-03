@@ -98,7 +98,7 @@ export default function RootLayout() {
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: colors.white },
+          contentStyle: { backgroundColor: colors.lightGray },
           animation: 'slide_from_right',
         }}
       />
@@ -109,7 +109,7 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   splash: {
     flex: 1,
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },

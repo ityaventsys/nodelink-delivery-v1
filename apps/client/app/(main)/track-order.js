@@ -32,12 +32,12 @@ export default function TrackOrderScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.white, padding: 24 },
+  wrap: { flex: 1, backgroundColor: colors.lightGray, padding: 24 },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     borderRadius: radius.md,
     padding: 12,
     marginBottom: 20,

@@ -5,11 +5,11 @@ export default function MainLayout() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: colors.white },
+        headerStyle: { backgroundColor: colors.lightGray },
         headerTintColor: colors.charcoal,
         headerTitleStyle: { fontWeight: '700' },
         headerShadowVisible: false,
-        contentStyle: { backgroundColor: colors.white },
+        contentStyle: { backgroundColor: colors.lightGray },
       }}
     />
   );

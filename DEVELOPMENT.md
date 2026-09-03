@@ -230,6 +230,8 @@ Headings/logo: Inter Bold. Body/UI: Inter Regular. Both already set as `fonts.he
 
 Screens import `colors` from `@nodelink/shared`. If buttons look unstyled, the theme file is stale (missing `green` / `charcoal`) or Metro cache is stale.
 
+**Standing pattern, app-wide: `colors.lightGray` is the screen canvas, `colors.white` is for cards/inputs/rows sitting on top of it.** Was the reverse originally (white canvas, gray cards) — flipped because pure white canvas everywhere read as flat and didn't "blend with the brand" per direct feedback, and `lightGray` is already an approved neutral in the guideline, not a new color. Exception: the splash screen (`_layout.js` → `styles.splash`) stays white deliberately — the guideline's "place logo on white or very light backgrounds" DO rule is specifically about logo placement, a different context than general screen chrome. Small secondary text (hints, captions) is 13px minimum, not 12 — 12px `colors.muted` on a light background read as too hard to read on-device.
+
 Client assets (`apps/client/assets/`):
 
 | File | Use |

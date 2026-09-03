@@ -189,11 +189,11 @@ export default function PickupScreen() {
         {checkingNode ? (
           <Text style={styles.warn}>Checking service nodes…</Text>
         ) : node && !nodeHasGeofence ? (
-          <Text style={styles.warn}>Nearest node ({node.node_name}) has no geofence set yet.</Text>
+          <Text style={styles.warn}>Nearest node ({node.node_name}) has no service node radius set yet.</Text>
         ) : node && nodeHasGeofence ? (
           <Text style={ready ? styles.riders : styles.warn}>
             You are {Math.round(node.distance_meters)}m from {node.node_name}
-            {ready ? ' — inside the geofence' : ' — outside the geofence'}
+            {ready ? ' — inside the service node' : ' — outside the service node'}
           </Text>
         ) : outsideNode ? (
           <Text style={styles.warn}>No active service node found near this point.</Text>
@@ -214,7 +214,7 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { flex: 1 },
   sheet: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.lightGray,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
     padding: 24,
@@ -232,7 +232,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   chipText: { color: colors.blue, fontWeight: '600' },
-  hint: { color: colors.muted, fontSize: 12 },
+  hint: { color: colors.muted, fontSize: 13 },
   addr: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
   error: { color: colors.orange, fontSize: 13 },
   riders: { color: colors.green, fontWeight: '600', marginBottom: 8 },
