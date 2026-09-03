@@ -39,12 +39,13 @@ const styles = StyleSheet.create({
   },
   input: {
     backgroundColor: colors.white,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.border,
     borderRadius: radius.md,
     paddingHorizontal: 16,
     paddingVertical: 16,
     fontSize: 16,
+    fontWeight: '500',
     color: colors.charcoal,
   },
   inputDisabled: {

@@ -289,10 +289,10 @@ const styles = StyleSheet.create({
   },
   stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
   stateRowActive: { backgroundColor: colors.lightGray },
-  stateRowText: { color: colors.charcoal, fontSize: 15 },
+  stateRowText: { color: colors.charcoal, fontSize: 16, fontWeight: '500' },
   suggestionSecondary: { color: colors.muted, fontSize: 13, marginTop: 2 },
   error: { color: colors.orange, fontSize: 13, marginTop: 8 },
-  chosen: { color: colors.charcoal, fontSize: 14, marginTop: 10 },
+  chosen: { color: colors.charcoal, fontSize: 15, fontWeight: '500', marginTop: 10 },
   estimateCard: {
     backgroundColor: colors.white,
     borderRadius: radius.md,
