@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
+import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
+import * as Location from 'expo-location';
 import GooglePlacesTextInput from 'react-native-google-places-textinput';
 import {
   colors,
@@ -15,6 +17,17 @@ import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
 
 const PLACES_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_PLACES_API_KEY;
+
+// Same fallback as pickup.js — Nigeria-wide, not a specific city, for the
+// rare case this screen is somehow reached with no pickup point in the
+// draft yet (shouldn't normally happen, the flow always goes through
+// pickup first, but the map needs *some* initial region either way).
+const NIGERIA_WIDE_REGION = {
+  latitude: 9.082,
+  longitude: 8.6753,
+  latitudeDelta: 8,
+  longitudeDelta: 8,
+};
 
 function naira(kobo) {
   if (kobo == null) return null;
@@ -36,10 +49,40 @@ function extractLatLng(place) {
 export default function DropoffScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
+  const mapRef = useRef(null);
+  const [mapReady, setMapReady] = useState(false);
   const [mode, setMode] = useState('search'); // 'search' | 'state'
   const [placesError, setPlacesError] = useState(null);
+  const [reverseGeocoding, setReverseGeocoding] = useState(false);
 
   const hasPickupPoint = draft.pickupLat != null && draft.pickupLng != null;
+  const hasDropoffPoint = draft.dropoffLat != null && draft.dropoffLng != null;
+
+  const pickupCoord = hasPickupPoint
+    ? { latitude: draft.pickupLat, longitude: draft.pickupLng }
+    : null;
+  const dropoffCoord = hasDropoffPoint
+    ? { latitude: draft.dropoffLat, longitude: draft.dropoffLng }
+    : null;
+
+  // Fit the map to show both pins once dropoff is set; otherwise just
+  // center on pickup (or the Nigeria-wide fallback if even that's missing).
+  useEffect(() => {
+    if (!mapReady) return;
+    if (pickupCoord && dropoffCoord) {
+      mapRef.current?.fitToCoordinates([pickupCoord, dropoffCoord], {
+        edgePadding: { top: 80, right: 60, bottom: 80, left: 60 },
+        animated: true,
+      });
+    } else if (pickupCoord) {
+      mapRef.current?.animateToRegion(
+        { ...pickupCoord, latitudeDelta: 0.05, longitudeDelta: 0.05 },
+        400
+      );
+    }
+    // Only re-run when the points themselves change, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapReady, draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng]);
 
   const applyDropoffPoint = (lat, lng, label) => {
     let quoteKobo;
@@ -68,6 +111,23 @@ export default function DropoffScreen() {
     applyDropoffPoint(state.lat, state.lng, `${state.name} (approximate — no exact address)`);
   }
 
+  async function handleMapPress(e) {
+    const { latitude, longitude } = e.nativeEvent.coordinate;
+    setPlacesError(null);
+    setReverseGeocoding(true);
+    let label = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    try {
+      const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
+      if (place) {
+        label = [place.street, place.district || place.city].filter(Boolean).join(', ') || label;
+      }
+    } catch {
+      // Best-effort — keep the coordinate label on failure.
+    }
+    setReverseGeocoding(false);
+    applyDropoffPoint(latitude, longitude, label);
+  }
+
   const ready =
     draft.dropoffLat != null &&
     draft.dropoffLng != null &&
@@ -78,8 +138,29 @@ export default function DropoffScreen() {
   return (
     <View style={styles.wrap}>
       <Stack.Screen options={{ title: 'Dropoff' }} />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <MapView
+        ref={mapRef}
+        style={styles.map}
+        provider={PROVIDER_GOOGLE}
+        initialRegion={pickupCoord ? { ...pickupCoord, latitudeDelta: 0.05, longitudeDelta: 0.05 } : NIGERIA_WIDE_REGION}
+        onMapReady={() => setMapReady(true)}
+        onPress={handleMapPress}
+      >
+        {pickupCoord ? <Marker coordinate={pickupCoord} pinColor={colors.blue} title="Pickup" /> : null}
+        {dropoffCoord ? <Marker coordinate={dropoffCoord} pinColor={colors.green} title="Dropoff" /> : null}
+        {pickupCoord && dropoffCoord ? (
+          <Polyline
+            coordinates={[pickupCoord, dropoffCoord]}
+            strokeColor={colors.blue}
+            strokeWidth={3}
+            lineDashPattern={[8, 6]}
+          />
+        ) : null}
+      </MapView>
+
+      <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <Text style={styles.label}>Dropoff address</Text>
+        <Text style={styles.hint}>Search below, or tap the map to drop a pin directly</Text>
 
         {mode === 'search' ? (
           <>
@@ -91,7 +172,7 @@ export default function DropoffScreen() {
               fetchDetails
               detailsFields={['formattedAddress', 'location']}
               onPlaceSelect={handlePlaceSelect}
-              onError={(e) => setPlacesError('Search failed. Check your connection, or use state selection below.')}
+              onError={() => setPlacesError('Search failed. Check your connection, or use state selection below.')}
               style={placesStyles}
             />
             <Pressable onPress={() => setMode('state')}>
@@ -121,13 +202,15 @@ export default function DropoffScreen() {
         )}
 
         {placesError ? <Text style={styles.error}>{placesError}</Text> : null}
-        {draft.dropoffAddress ? <Text style={styles.chosen}>{draft.dropoffAddress}</Text> : null}
+        {reverseGeocoding ? <Text style={styles.chosen}>Locating…</Text> : draft.dropoffAddress ? (
+          <Text style={styles.chosen}>{draft.dropoffAddress}</Text>
+        ) : null}
         {estimate ? (
           <View style={styles.estimateCard}>
             <Text style={styles.estimateLabel}>Estimated price</Text>
             <Text style={styles.estimateValue}>{estimate}</Text>
             <Text style={styles.estimateNote}>
-              Rough estimate from distance — not final until confirmed.
+              Straight-line distance estimate — not a routed distance yet, not final until confirmed.
             </Text>
           </View>
         ) : null}
@@ -170,9 +253,18 @@ const placesStyles = {
 };
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.white },
+  wrap: { flex: 1, backgroundColor: colors.charcoal },
+  map: { height: '38%' },
+  sheet: {
+    flex: 1,
+    backgroundColor: colors.white,
+    borderTopLeftRadius: radius.lg,
+    borderTopRightRadius: radius.lg,
+    marginTop: -radius.lg,
+  },
   scroll: { padding: 24, paddingBottom: 48, gap: 8 },
-  label: { color: colors.charcoal, fontSize: 14, fontWeight: '600', marginBottom: 6 },
+  label: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
+  hint: { color: colors.muted, fontSize: 12, marginBottom: 6 },
   switchLink: { color: colors.blue, fontSize: 13, marginTop: 10, marginBottom: 4 },
   stateList: { marginTop: 8, borderRadius: radius.md, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
   stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },

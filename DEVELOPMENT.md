@@ -278,7 +278,7 @@ Flow:
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
 4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
-5. Dropoff — real Google Places search (Nigeria-wide) with a state-selection fallback for when the sender doesn't know the exact address, live distance-based price estimate
+5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — stub `₦2,400`, no order is actually created (see "Not implemented yet")
 7. Track — static status stepper, always shows `created`
 
@@ -290,10 +290,15 @@ Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo
 
 ### Dropoff + pricing (`apps/client/app/(main)/dropoff.js`)
 
-Two ways to set the dropoff point, same underlying model either way — interstate is NOT a different fulfillment type here (a NodeLink rider does the whole trip regardless of distance, per product decision), just a longer instance of the same trip:
+Now a real map screen, same visual structure as Pickup (map on top, sheet below) — this used to be the biggest UX inconsistency in the app (rich map on Pickup, bare text fields on Dropoff) and isn't anymore.
+
+Three ways to set the dropoff point, all converging on the same `applyDropoffPoint()` — interstate is NOT a different fulfillment type here (a NodeLink rider does the whole trip regardless of distance, per product decision), just a longer instance of the same trip:
 
 - **Address search** (default) — `react-native-google-places-textinput`, hits the Places API (New) directly over HTTPS (no native module/config plugin, unlike `react-native-maps`). Restricted to Nigeria via `includedRegionCodes={['ng']}`. Needs `EXPO_PUBLIC_GOOGLE_PLACES_API_KEY` in `.env` (and later, EAS env vars for builds) — **not** the same code path as the Maps SDK key in `app.json`, even though it can be the same underlying Google Cloud key if you enable "Places API (New)" on it. Unverified: whether an Android-app-restricted key (package + SHA-1) works for this library's plain HTTPS calls the same way it does for native Maps SDK calls — if search fails with a request-denied error, try loosening that key's restriction (or a separate key) before assuming the code is wrong.
+- **Tap the map** — same reverse-geocode pattern as `pickup.js`, no service-node/geofence concept here since any point is valid for dropoff.
 - **State selection** (`packages/shared/src/nigeriaStates.js`) — fallback for when the sender doesn't know the exact address, which comes up more with distant recipients but isn't exclusive to interstate. Resolves to a state centroid, clearly labeled "(approximate — no exact address)" so it's never confused with a real pin.
+
+The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do needs the **Google Directions API** (a third Google API beyond Maps SDK and Places, not yet enabled anywhere in this project) to fetch a real route polyline — noted as a future step, not built yet.
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
 
