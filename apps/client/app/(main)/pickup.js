@@ -12,9 +12,9 @@ import { supabase } from '../../lib/supabaseClient';
 // user actually is (permission not yet granted/resolved, or GPS still
 // acquiring). Deliberately NOT a specific city — an earlier version of this
 // hardcoded Port Harcourt, which meant anyone outside PH saw the map open
-// hundreds of km from them until they tapped "Use my location". This is
-// replaced by a real animateToRegion the moment we get an actual fix (see
-// the mount effect below), so it's only ever visible for a brief flash.
+// hundreds of km from them. Replaced within moments by the auto-search
+// effect below, which recenters AND runs the real geofence check — this
+// fallback is only ever visible for a brief flash.
 const NIGERIA_WIDE_REGION = {
   latitude: 9.082,
   longitude: 8.6753,
@@ -33,39 +33,20 @@ export default function PickupScreen() {
   const [checkingNode, setCheckingNode] = useState(false);
   const [error, setError] = useState(null);
 
-  // Center the map on the user's real position as soon as it's available —
-  // this only moves the camera, it does NOT drop a pin or call
-  // nearby_service_node. Picking an actual pickup point still requires an
-  // explicit tap or "Use my location" press. Silently gives up on any
-  // failure (permission denied, no fix, etc.) — the Nigeria-wide fallback
-  // stays up and the user can still use the explicit button/tap.
+  // Search automatically as soon as the map's ready and we have a position —
+  // "Use my location" is now for re-searching after moving, not the only
+  // way to start. Only runs once per screen visit (autoSearchedRef), so
+  // walking away and tapping the button again doesn't get overridden by
+  // this effect re-firing.
+  const autoSearchedRef = useRef(false);
+
   useEffect(() => {
-    if (!mapReady) return;
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const { status } = await Location.getForegroundPermissionsAsync();
-        if (status !== 'granted') return;
-        const position = await Location.getCurrentPositionAsync({});
-        if (cancelled) return;
-        mapRef.current?.animateToRegion(
-          {
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            latitudeDelta: 0.05,
-            longitudeDelta: 0.05,
-          },
-          400
-        );
-      } catch {
-        // Best-effort only — leave the Nigeria-wide view up.
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    if (!mapReady || autoSearchedRef.current) return;
+    autoSearchedRef.current = true;
+    handleUseMyLocation();
+    // handleUseMyLocation is stable (useCallback below); mapReady is the
+    // only real trigger here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapReady]);
 
   const applyPoint = useCallback(
@@ -88,7 +69,8 @@ export default function PickupScreen() {
         // Reverse geocoding is best-effort — keep the coordinate label on failure.
       }
 
-      // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md. Read-only,
+      // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md (historical
+      // snapshot — verified against live calls, see DEVELOPMENT.md). Read-only,
       // doesn't check anyone in; just tells us the nearest node and whether
       // this point falls inside its geofence.
       const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
@@ -105,9 +87,7 @@ export default function PickupScreen() {
       }
 
       // PostgREST returns an array for any `returns table(...)` function,
-      // even a single-row one — MOBILE_GEOFENCE_DISPLAY_GUIDE.md's example
-      // code reads `data.field` directly, which silently returns undefined
-      // for every field on an array. Unwrap defensively either way.
+      // even a single-row one. Unwrap defensively either way.
       const found = Array.isArray(data) ? data[0] : data;
 
       setNode(found ?? null);
@@ -139,7 +119,7 @@ export default function PickupScreen() {
     [patch]
   );
 
-  async function handleUseMyLocation() {
+  const handleUseMyLocation = useCallback(async () => {
     setError(null);
     setLocating(true);
     try {
@@ -155,7 +135,7 @@ export default function PickupScreen() {
     } finally {
       setLocating(false);
     }
-  }
+  }, [applyPoint]);
 
   function handleMapPress(e) {
     const { latitude, longitude } = e.nativeEvent.coordinate;
