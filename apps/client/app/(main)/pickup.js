@@ -91,7 +91,7 @@ export default function PickupScreen() {
       // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md. Read-only,
       // doesn't check anyone in; just tells us the nearest node and whether
       // this point falls inside its geofence.
-      const { data: found, error: rpcError } = await supabase.rpc('nearby_service_node', {
+      const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
         p_lat: latitude,
         p_lng: longitude,
       });
@@ -103,6 +103,12 @@ export default function PickupScreen() {
         patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null });
         return;
       }
+
+      // PostgREST returns an array for any `returns table(...)` function,
+      // even a single-row one — MOBILE_GEOFENCE_DISPLAY_GUIDE.md's example
+      // code reads `data.field` directly, which silently returns undefined
+      // for every field on an array. Unwrap defensively either way.
+      const found = Array.isArray(data) ? data[0] : data;
 
       setNode(found ?? null);
 
