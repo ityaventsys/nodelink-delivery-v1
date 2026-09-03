@@ -280,8 +280,8 @@ Flow:
 3. Home — Send a package / Track an order
 4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
-6. Confirm — stub `₦2,400`, no order is actually created (see "Not implemented yet")
-7. Track — static status stepper, always shows `created`
+6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
+7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); no rider is ever assigned yet, so every order sits at `created` (see "Not implemented yet")
 
 State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
 
@@ -306,6 +306,20 @@ One real difference from `send-sms-hook` worth knowing: `places-proxy` is deploy
 The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do needs the **Google Directions API** (a fourth Google API beyond Maps SDK, Places, and whatever else — not yet enabled anywhere in this project) to fetch a real route polyline — noted as a future step, not built yet. If that's ever built, route it through this same proxy pattern from the start rather than repeating the direct-from-client mistake.
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
+
+### Orders (`supabase/migrations/20260904000000_orders_and_create_order.sql`)
+
+Real table, real RPC, schema designed jointly with the portal thread specifically to avoid another guessing incident. Ran via the portal thread's SQL Editor, not this repo's `supabase db push` — if a future `db push` complains about it already existing, that's why; reconcile with `supabase migration repair`, don't just re-run it.
+
+**Notable, and different from the rest of this project's access model:** `orders` gets a **direct `grant select` to `authenticated`**, not RPC-only. RLS still scopes it (`customer_id = auth.uid()` for customers, `assigned_rider_id = current_rider_id()` for riders — **not** `auth.uid()` directly, since `riders.id` is independently generated on the portal side, unlike `clients.id`). This is why `track-order.js` can do a plain `supabase.from('orders').select(...)` again.
+
+`create_order(...)` is the only insert path (`SECURITY DEFINER`, no other insert/update policy exists). What it actually does: validates the session, upserts `clients` as a fallback if the post-OTP upsert was somehow missed (`otpAuth.js` does this properly now — see below), validates the pickup node is real and `active`, validates price > 0, inserts, returns the full row (`returns orders`, not a `table(...)` — unwrapped defensively client-side anyway, `Array.isArray(data) ? data[0] : data`, same caution as `nearby_service_node`).
+
+**What it deliberately does NOT do: match or assign a rider, or check that anyone's actually online at the pickup node.** Every order created right now lands at `status = 'created'`, `assigned_rider_id = null`, and stays there — there's no mechanism anywhere yet (mobile or portal) that moves it further. The "automatic mock-matching" product decision hasn't been implemented as of this RPC; worth a follow-up with the portal thread on whether that's a separate RPC they're planning or something mobile is meant to trigger.
+
+`price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
+
+`clients` row creation: `otpAuth.js`'s `verifyOtp()` upserts it directly right after a successful OTP check (RLS permits this — `clients.id = auth.uid()` exactly, confirmed correct by the portal thread independently). `create_order`'s `p_customer_phone` param is a fallback only, for the rare case that upsert didn't happen for some reason — not the primary path.
 
 ### Service nodes / rider presence — mobile does NOT own this data
 
@@ -338,11 +352,11 @@ Remove both buttons before preview/store.
 ## Not implemented yet
 
 - Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
-- `orders` — **mobile-owned, confirmed.** Schema creation happening via the portal thread (not a mobile migration this time — see the incident writeup in the retirement migration for why). Rider assignment: automatic mock-matching for now (pick any checked-in rider at the pickup node), since there's no rider app yet to support a real accept-a-job flow. `create_order`, the order-creation call on the confirm screen, and the real-status fetch on the track screen were all retired (`supabase/migrations/20260902110000_retire_guessed_schema.sql`) and need rebuilding once the real table exists — those screens are stubs until then.
-- Rider presence read RPC — still needed from the portal side (real check-in data exists now, mobile just has no read path to it yet, same zero-RLS/RPC-only rule as everything else).
+- Rider matching/assignment — `create_order` creates the order but never assigns a rider or checks anyone's online; every order sits at `created` indefinitely right now. Needs either a follow-up RPC or a mobile-triggered step — not designed yet, flagged as an open question for the portal thread.
+- Rider presence read RPC — still needed from the portal side (real check-in data exists now, mobile just has no read path to it yet, same zero-RLS/RPC-only rule as everything else) — this is also what rider matching above depends on.
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
-- Realtime track
-- Order status transitions (assign / picked up / in transit / delivered)
+- Realtime track — one-time fetch only, not a subscription
+- Order status transitions (assign / picked up / in transit / delivered) — no RPCs for these yet, so a real order's status never changes after creation
 - Rider product UI — blocked on a presence read path, same as above
 - Push / notification icon
 
@@ -404,10 +418,11 @@ Twice: a mobile migration did `create table if not exists` / `drop table` on `cl
 3. ~~Get a real Google Maps API key into `apps/client/app.json`, rebuild.~~ Done, confirmed rendering on-device.
 4. ~~Get a read path for real service node data from the portal side.~~ Done — `nearby_service_node()` / `get_service_node_geofence()`, pickup screen wired to the former.
 5. Get a read path for rider presence data from the portal side — real check-in data exists now, still need the RPC to read it (see brief in the retirement migration's follow-up, or just ask the portal thread directly).
-6. ~~Settle whether `orders` is mobile-owned or portal-owned.~~ Done — mobile-owned. Schema creation happening via the portal thread; rebuild `create_order`, Confirm, and Track once the real table exists.
-7. ~~Dropoff map/geocoding.~~ Done — real map, address search (proxied through `places-proxy`), tap-to-pin, state-selection fallback, straight-line distance estimate.
-8. Rider home on `rider/…` — blocked on the same presence read path as #5.
-9. Preview builds last.
+6. ~~Settle whether `orders` is mobile-owned or portal-owned.~~ Done — mobile-owned. ~~Rebuild `create_order`, Confirm, and Track.~~ Done — real table, real RPC, both screens reconnected.
+7. Rider matching/assignment — open question for the portal thread (see "Not implemented yet"), blocks orders ever moving past `created`.
+8. ~~Dropoff map/geocoding.~~ Done — real map, address search (proxied through `places-proxy`), tap-to-pin, state-selection fallback, straight-line distance estimate.
+9. Rider home on `rider/…` — blocked on the same presence read path as #5.
+10. Preview builds last.
 
 ---
 

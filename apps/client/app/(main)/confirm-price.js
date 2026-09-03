@@ -1,25 +1,60 @@
+import { useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { colors, radius } from '@nodelink/shared';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { supabase } from '../../lib/supabaseClient';
 
 function naira(kobo) {
   if (kobo == null) return '₦ —';
   return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
 }
 
-// No create_order call here — orders is deliberately not built against yet
-// (set aside pending a product decision on whether it's mobile-owned or a
-// future portal Orders/Billing module; see DEVELOPMENT.md). This screen is
-// UI-only: it shows the stub quote and moves on to Track, nothing is
-// persisted anywhere.
 export default function ConfirmPriceScreen() {
   const router = useRouter();
   const { draft, reset } = useOrderDraft();
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState(null);
 
-  function handleConfirm() {
-    router.replace('/(main)/track-order');
+  async function handleConfirm() {
+    setCreating(true);
+    setError(null);
+
+    const { data, error: rpcError } = await supabase.rpc('create_order', {
+      p_pickup_node_id: draft.nodeId,
+      p_pickup_label: draft.nodeName || draft.pickupLabel,
+      p_pickup_lat: draft.pickupLat,
+      p_pickup_lng: draft.pickupLng,
+      p_dropoff_label: draft.dropoffAddress,
+      p_dropoff_lat: draft.dropoffLat,
+      p_dropoff_lng: draft.dropoffLng,
+      p_receiver_phone: draft.receiverPhone,
+      p_price_kobo: draft.quoteKobo,
+    });
+
+    setCreating(false);
+
+    if (rpcError) {
+      setError(friendlyError(rpcError));
+      return;
+    }
+
+    // create_order returns a single `orders` row (RETURNS orders, not a
+    // SETOF/table). Unwrapping defensively anyway — PostgREST's exact
+    // wrapping behavior for a composite-returning function wasn't worth
+    // gambling on, same lesson as nearby_service_node's response shape.
+    const order = Array.isArray(data) ? data[0] : data;
+
+    if (!order?.id) {
+      setError('Something went wrong creating the order. Try again.');
+      return;
+    }
+
+    router.replace({
+      pathname: '/(main)/track-order',
+      params: { orderId: order.id, status: order.status },
+    });
     reset();
   }
 
@@ -33,14 +68,37 @@ export default function ConfirmPriceScreen() {
       </View>
       <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
       <Text style={styles.note}>
-        Distance-based estimate — not server-verified yet. See DEVELOPMENT.md → "orders" for
-        status; no order is created yet either way.
+        Distance-based estimate — this is what actually gets charged once confirmed. Rider
+        assignment isn't wired up yet, so your order will sit as "Created" until that's built.
       </Text>
-      <Button label="Confirm and create order" variant="accent" onPress={handleConfirm} />
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      <Button
+        label="Confirm and create order"
+        variant="accent"
+        loading={creating}
+        onPress={handleConfirm}
+      />
       <View style={{ height: 12 }} />
-      <Button label="Cancel" variant="ghost" onPress={() => router.back()} />
+      <Button label="Cancel" variant="ghost" disabled={creating} onPress={() => router.back()} />
     </View>
   );
+}
+
+function friendlyError(error) {
+  const msg = error?.message ?? '';
+  if (/pickup node is not a valid active/i.test(msg)) {
+    return 'That pickup point is no longer valid. Go back and pick again.';
+  }
+  if (/price must be greater than zero/i.test(msg)) {
+    return 'Something went wrong with the price estimate. Go back to Dropoff and try again.';
+  }
+  if (/no client record exists.*no phone was provided/i.test(msg)) {
+    return 'Your account needs a verified phone on file. Try signing out and back in.';
+  }
+  if (/no authenticated client session/i.test(msg)) {
+    return 'Your session expired. Sign in again.';
+  }
+  return msg || 'Could not create the order. Try again.';
 }
 
 function Row({ k, v }) {
@@ -65,4 +123,5 @@ const styles = StyleSheet.create({
   v: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
   price: { color: colors.charcoal, fontSize: 40, fontWeight: '700' },
   note: { color: colors.muted, marginTop: 8, marginBottom: 16, lineHeight: 20 },
+  error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
 });

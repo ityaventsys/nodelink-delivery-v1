@@ -34,7 +34,7 @@ portal side).
      `STUB_SERVICE_NODES` mock)
    - Rider presence (`rider_self_check_in` / `rider_location_ping` already
      exist on the portal side)
-   - `orders` — ownership undecided; do not build against it
+   - `orders` — mobile-owned (confirmed). Real table + `create_order()` RPC now live, see `20260904000000_orders_and_create_order.sql` and DEVELOPMENT.md → "Orders." Rider matching/assignment still open — do not build against that part yet.
 
 ## Identity
 

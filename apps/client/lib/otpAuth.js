@@ -22,15 +22,33 @@ export async function sendOtp(phone) {
  * SecureStore adapter configured in lib/supabaseClient.js) — no separate
  * "sign in" step needed.
  *
+ * Also upserts the `clients` row right here — the portal-recommended
+ * primary path (create_order() has a p_customer_phone fallback for a
+ * missed upsert, but that's explicitly a fallback, not the intended flow).
+ * RLS permits this: clients.id = auth.users.id directly, and the
+ * clients_insert_own/update_own policies check exactly that.
+ *
  * @param {string} phone Same E.164 number used in sendOtp
  * @param {string} token 6-digit code
  * @returns {Promise<{ error: string | null }>}
  */
 export async function verifyOtp(phone, token) {
-  const { error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
+  const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
   if (error) {
     return { error: friendlyError(error) };
   }
+
+  const userId = data?.user?.id;
+  if (userId) {
+    const { error: upsertError } = await supabase.from('clients').upsert({ id: userId, phone });
+    if (upsertError) {
+      // Don't fail sign-in over this — create_order()'s p_customer_phone
+      // fallback covers a missed upsert. Just log it; worth knowing about
+      // if it happens a lot, but not worth blocking the user over.
+      console.warn('[otpAuth] clients upsert failed, will rely on create_order fallback:', upsertError.message);
+    }
+  }
+
   return { error: null };
 }
 
