@@ -5,6 +5,7 @@ export { estimatePriceKobo } from './pricing';
 export { NIGERIA_STATES } from './nigeriaStates';
 export {
   ORDER_STATUSES,
+  TERMINAL_ORDER_STATUSES,
   ORDER_STATUS_LABELS,
   isValidOrderStatus,
 } from './orderStatus';
