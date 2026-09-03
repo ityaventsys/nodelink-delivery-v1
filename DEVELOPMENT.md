@@ -23,6 +23,8 @@ Security model (do not weaken it):
 - Service-role key stays on the server (Edge Functions only). Never in the app.
 - Same rule for the Termii key: it lives only in the `send-sms-hook` Edge Function's secrets, never in either Expo app.
 
+**Portal is the source of truth for portal-owned schema/RPCs, not any saved doc.** A guide file (like `supabase/MOBILE_GEOFENCE_DISPLAY_GUIDE.md`) is a snapshot at the time it was written, not something to trust blindly going forward — verify against a live call before writing code against it, the way the array-unwrapping bug there was actually caught. When in doubt, ask the portal thread directly rather than assuming a saved doc is still accurate.
+
 ---
 
 ## Repo layout
@@ -162,16 +164,17 @@ npm install react@19.0.0 react-native@0.79.6 \
 
 ## Metro (monorepo)
 
-`apps/client/metro.config.js` and `apps/rider/metro.config.js` must watch the repo root and must **not** isolate lookup:
+As of SDK 52+, Expo configures Metro for monorepos **automatically** — no manual `watchFolders`/`resolver` overrides needed. `apps/client/metro.config.js` and `apps/rider/metro.config.js` are now just:
 
 ```js
-config.watchFolders = [monorepoRoot];
-config.resolver.nodeModulesPaths = [
-  path.resolve(projectRoot, 'node_modules'),
-  path.resolve(monorepoRoot, 'node_modules'),
-];
-config.resolver.disableHierarchicalLookup = false;
+const { getDefaultConfig } = require('expo/metro-config');
+const config = getDefaultConfig(__dirname);
+module.exports = config;
 ```
+
+This used to have a manual monorepo override (`config.watchFolders = [monorepoRoot]` + `resolver.nodeModulesPaths` + `resolver.disableHierarchicalLookup`) — that was correct advice for pre-SDK-52 projects, but `expo-doctor` correctly flags it as stale on SDK 53: `"watchFolders" does not contain all entries from Expo's defaults`. Removed per Expo's own current monorepo guide.
+
+The client config also used to have a `resolver.extraNodeModules` mapping for `@react-native/virtualized-lists`, added specifically to fix the `Unable to resolve @react-native/virtualized-lists` error below. SDK 52+'s automatic config is supposed to handle this resolution correctly on its own — but since that error was real and previously encountered, **verify locally** (`npx expo start --dev-client --clear`, confirm the app actually loads) before trusting the simplified config for an EAS build. If that error resurfaces, the fix is to re-add just the `extraNodeModules` block, not the full legacy override.
 
 After Metro or dependency changes: `npx expo start --dev-client --clear`.
 
@@ -211,7 +214,7 @@ Preview (`eas build --profile preview`) is later. No Metro, no skip-OTP buttons 
 
 ## Brand and assets
 
-Official colours (`packages/shared/src/theme.js`):
+Official colours (`packages/shared/src/theme.js`) and typography, confirmed against `NodeLink_Brand_Guideline.pdf` (repo root — the actual source of truth; this table is just a copy for quick reference):
 
 | Token | Hex |
 |---|---|
@@ -223,34 +226,46 @@ Official colours (`packages/shared/src/theme.js`):
 | lightGray | `#F5F5F5` |
 | border | `#E0E0E0` |
 
+Headings/logo: Inter Bold. Body/UI: Inter Regular. Both already set as `fonts.heading`/`fonts.body` in `theme.js`.
+
 Screens import `colors` from `@nodelink/shared`. If buttons look unstyled, the theme file is stale (missing `green` / `charcoal`) or Metro cache is stale.
 
 Client assets (`apps/client/assets/`):
 
 | File | Use |
 |---|---|
-| `icon.png` | Store / launcher (1024²) |
-| `adaptive-icon.png` | Android adaptive foreground — **needs repadding**: should be `adaptive-icon-padded.png` with artwork at ~64% of canvas; current file is edge-to-edge and will likely clip on some launchers |
-| `splash-icon.png` | Splash mark, `contain` on `#FFFFFF` |
-| `logo-mark.png` | In-app circular lockup |
-| `brand.png` | Horizontal “NodeLink” wordmark |
+| `icon.png` | Store / launcher (1024², full-bleed — this is fine for the flat icon field, only the adaptive version needs padding) |
+| `adaptive-icon-padded.png` | Android adaptive foreground — `icon.png`'s artwork at ~65% of canvas, transparent margin. Wired up as of the icon/splash fix; `adaptive-icon.png` (the old edge-to-edge file) is superseded, still present but unused — don't point `app.json` back at it. |
+| `splash-logo.png` | Full "NodeLink" lockup with tagline — used by the **custom JS splash screen** (`apps/client/app/_layout.js`), NOT the native OS splash config. See "Splash screen" below for why those are two different things now. |
+| `logo-mark.png` | Documented as "in-app circular lockup," but currently byte-identical to `icon.png` — i.e. not actually a distinct asset yet. Open question for the brand guideline owner: is `icon.png` itself the official "secondary circular icon for app/WhatsApp profile" the guideline describes, or does a genuinely separate circular badge file exist that hasn't made it into this repo? |
+| `brand.png` | Horizontal "NodeLink" wordmark (no tagline) |
 | `rider.png` | Rider glyph (maps later) |
 | `marker.png` | Dropoff pin (maps later) |
 
 `app.json`:
 
 - `icon` → `./assets/icon.png`
-- `splash.image` → `./assets/splash-icon.png`, background `#FFFFFF`
-- `android.adaptiveIcon.foregroundImage` → padded file
-- `android.adaptiveIcon.backgroundColor` → `#1A1A1A`
+- `android.adaptiveIcon.foregroundImage` → `./assets/adaptive-icon-padded.png`
+- `android.adaptiveIcon.backgroundColor` → `#008751`
+- Splash is configured via the `expo-splash-screen` plugin entry in `plugins`, not a top-level `splash` key — that legacy key stopped reliably working on Android as of SDK 52 (Android 12's own splash system takes over). Plugin config: `{ image: "./assets/adaptive-icon-padded.png", imageWidth: 200, backgroundColor: "#FFFFFF" }` — **icon only, no text.**
 
-Expo has **no** adaptive-icon padding key. Padding is in the PNG.
+### Splash screen — why it's icon-only natively, and where the tagline actually lives
 
-Icon / splash / adaptive changes need a **new native build**.
+Android 12+'s native splash `image` is not a free-form banner — it's masked exactly like an adaptive icon: content must fit within an inner circle roughly **66% of the icon's total size**, per Android's own published spec. This is true no matter what image you point it at. A full "icon + NodeLink + tagline" lockup put in that slot gets its wordmark clipped off left and right by the mask — this actually happened once, which is how this constraint got confirmed rather than assumed.
+
+So the OS splash config (`app.json`) intentionally uses `adaptive-icon-padded.png` — icon only, already safely padded for exactly this kind of masking, same file the Android launcher icon uses.
+
+The full branded look (icon + "NodeLink" + "We connect, we deliver") comes from `apps/client/app/_layout.js` instead: it calls `SplashScreen.preventAutoHideAsync()` to hold the native splash up, renders a plain white-background screen with `splash-logo.png` centered, hides the native splash once that's painted (`onLayout`), and holds for `MIN_BRANDED_SPLASH_MS` (900ms) before handing off to the real navigator. This is the standard pattern for a rich branded splash on Android — not a workaround, the platform genuinely doesn't support text in the native slot.
+
+Expo has **no** adaptive-icon padding key. Padding is baked into the PNG itself.
+
+Icon / splash / adaptive changes need a **new native build** (`npx expo prebuild --clean && npx expo run:android`) — `app.json` changes alone don't propagate into an already-generated `android/` folder.
+
+**Dev-client builds don't fully replicate the real splash screen** — this is stated directly in Expo's own docs (true since SDK 52's Android 12 splash changes), not something to debug further if it looks slightly off locally. The accurate test is a release/preview build (EAS).
 
 Notification icon is not done. When needed: white silhouette on transparent 96², not the full-colour lockup.
 
-`LogoMark` uses `logo-mark.png` + `brand.png`. Do not paint “NodeLink” into the app icon.
+`LogoMark` (the in-app component) uses `logo-mark.png` + `brand.png`. Do not paint "NodeLink" into the app icon — the guideline is explicit that the icon is the motorcycle/pin mark, not the wordmark.
 
 ---
 
