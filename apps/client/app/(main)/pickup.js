@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
   },
   riderBadgeOn: { backgroundColor: 'rgba(0,135,81,0.12)' },
   riderBadgeOff: { backgroundColor: colors.white },
-  riderBadgeTextOn: { color: colors.green, fontWeight: '600', fontSize: 13 },
-  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 13 },
+  riderBadgeTextOn: { color: colors.blue, fontWeight: '600', fontSize: 14 },
+  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 14 },
   warn: { color: colors.orange, marginBottom: 8 },
 });

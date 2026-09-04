@@ -321,6 +321,8 @@ Matching reads and writes `rider_node_presence` — a **portal-owned** table, sc
 
 Matching policy is deliberately simple: first rider who checked in at the node (`order by checked_in_at asc`), no smart matching (nearest-by-location, rating, etc.) — matches the "mock" scope this was asked for. `last_seen_lat`/`last_seen_lng` already exist on `rider_node_presence` for a future nearest-rider upgrade without a schema change. `for update skip locked` guards against two concurrent match calls double-assigning the same rider.
 
+**Race condition fixed in `20260904040000_fix_match_rider_to_order_race.sql`, found while answering the portal thread's pre-confirmation review, not after shipping.** Original only checked `assigned_rider_id is not null` — correct for a sequential retry, but two genuinely overlapping calls (client timeout firing mid-transaction, not just a delayed retry) could both pass that check on a stale read, each lock a different rider, and orphan the losing rider's presence row in `dispatched` with no real order behind it. Fix: `select ... for update` on the order row itself first, so a second concurrent call blocks until the first commits instead of racing it.
+
 `price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
 
 `clients` row creation: `otpAuth.js`'s `verifyOtp()` upserts it directly right after a successful OTP check (RLS permits this — `clients.id = auth.uid()` exactly, confirmed correct by the portal thread independently). `create_order`'s `p_customer_phone` param is a fallback only, for the rare case that upsert didn't happen for some reason — not the primary path.
