@@ -5,6 +5,7 @@ export const colors = {
   charcoal: '#1A1A1A',
   white: '#FFFFFF',
   lightGray: '#F5F5F5',
+  canvas: '#E6EDE8',
   border: '#E0E0E0',
   text: '#1A1A1A',
   muted: '#6B7280',

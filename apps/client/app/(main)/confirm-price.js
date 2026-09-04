@@ -125,7 +125,7 @@ function Row({ k, v }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.lightGray, padding: 24 },
+  wrap: { flex: 1, backgroundColor: colors.canvas, padding: 24 },
   card: {
     backgroundColor: colors.white,
     borderRadius: radius.lg,

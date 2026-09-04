@@ -272,7 +272,7 @@ const styles = StyleSheet.create({
   map: { height: '38%' },
   sheet: {
     flex: 1,
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.canvas,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
     marginTop: -radius.lg,

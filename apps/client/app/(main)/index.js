@@ -35,7 +35,7 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.lightGray },
+  safe: { flex: 1, backgroundColor: colors.canvas },
   scroll: { padding: 24, paddingBottom: 48 },
   hello: {
     color: colors.charcoal,

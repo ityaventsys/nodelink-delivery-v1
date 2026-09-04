@@ -235,7 +235,7 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { flex: 1 },
   sheet: {
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.canvas,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
     padding: 24,
@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
   },
   riderBadgeOn: { backgroundColor: 'rgba(0,135,81,0.12)' },
   riderBadgeOff: { backgroundColor: colors.white },
-  riderBadgeTextOn: { color: colors.blue, fontWeight: '600', fontSize: 14 },
-  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 14 },
+  riderBadgeTextOn: { color: colors.green, fontWeight: '600', fontSize: 13 },
+  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 13 },
   warn: { color: colors.orange, marginBottom: 8 },
 });

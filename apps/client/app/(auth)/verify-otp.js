@@ -95,7 +95,7 @@ export default function VerifyOtpScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.lightGray },
+  safe: { flex: 1, backgroundColor: colors.canvas },
   flex: { flex: 1, padding: 24, justifyContent: 'space-between' },
   kicker: { color: colors.green, fontWeight: '700', letterSpacing: 0.6, marginBottom: 8 },
   title: { color: colors.charcoal, fontSize: 32, fontWeight: '700' },
