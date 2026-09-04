@@ -44,11 +44,25 @@ export default function ConfirmPriceScreen() {
     // SETOF/table). Unwrapping defensively anyway — PostgREST's exact
     // wrapping behavior for a composite-returning function wasn't worth
     // gambling on, same lesson as nearby_service_node's response shape.
-    const order = Array.isArray(data) ? data[0] : data;
+    let order = Array.isArray(data) ? data[0] : data;
 
     if (!order?.id) {
       setError('Something went wrong creating the order. Try again.');
       return;
+    }
+
+    // Matching is best-effort here — if no rider is currently checked in
+    // at the node, the order still exists (status stays 'created'), it
+    // just isn't assigned yet. Not treated as a failure of order
+    // creation itself.
+    const { data: matchData, error: matchError } = await supabase.rpc('match_rider_to_order', {
+      p_order_id: order.id,
+    });
+    if (matchError) {
+      console.warn('[confirm-price] match_rider_to_order failed (non-fatal):', matchError.message);
+    } else {
+      const matched = Array.isArray(matchData) ? matchData[0] : matchData;
+      if (matched?.id) order = matched;
     }
 
     router.replace({
@@ -68,8 +82,8 @@ export default function ConfirmPriceScreen() {
       </View>
       <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
       <Text style={styles.note}>
-        Distance-based estimate — this is what actually gets charged once confirmed. Rider
-        assignment isn't wired up yet, so your order will sit as "Created" until that's built.
+        Distance-based estimate — this is what actually gets charged once confirmed. A rider will
+        be matched automatically if one's currently checked in at the pickup node.
       </Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <Button

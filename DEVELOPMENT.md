@@ -281,7 +281,7 @@ Flow:
 4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
-7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); no rider is ever assigned yet, so every order sits at `created` (see "Not implemented yet")
+7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
 
 State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
 
@@ -315,7 +315,11 @@ Real table, real RPC, schema designed jointly with the portal thread specificall
 
 `create_order(...)` is the only insert path (`SECURITY DEFINER`, no other insert/update policy exists). What it actually does: validates the session, upserts `clients` as a fallback if the post-OTP upsert was somehow missed (`otpAuth.js` does this properly now — see below), validates the pickup node is real and `active`, validates price > 0, inserts, returns the full row (`returns orders`, not a `table(...)` — unwrapped defensively client-side anyway, `Array.isArray(data) ? data[0] : data`, same caution as `nearby_service_node`).
 
-**What it deliberately does NOT do: match or assign a rider, or check that anyone's actually online at the pickup node.** Every order created right now lands at `status = 'created'`, `assigned_rider_id = null`, and stays there — there's no mechanism anywhere yet (mobile or portal) that moves it further. The "automatic mock-matching" product decision hasn't been implemented as of this RPC; worth a follow-up with the portal thread on whether that's a separate RPC they're planning or something mobile is meant to trigger.
+**Rider matching — mobile-owned, per explicit product decision** (mobile has read access to presence data at a node, so mobile does matching; portal just observes order status). `create_order` itself still doesn't match anyone — that's `match_rider_to_order(order_id)` (`20260904010000_match_rider_to_order.sql`), called right after `create_order` succeeds (`confirm-price.js`), best-effort — a failed match doesn't fail the order itself, it just stays `created`/unassigned.
+
+Matching reads and writes `rider_node_presence` — a **portal-owned** table, schema confirmed directly against a live definition before writing anything against it (columns: `rider_id`, `node_id`, `status` — enum `rider_node_presence_status`, at least `checked_in`/`dispatched` confirmed, full member list not needed since only `checked_in` is queried — `checked_in_at`, `checked_out_at`, `order_id`, `last_seen_lat`/`last_seen_lng`). Two real constraints on that table shaped the function, not incidental: `chk_closed_fields_consistent` requires `checked_out_at` set whenever `status != 'checked_in'`, and `chk_dispatched_has_order` requires `order_id` set whenever `status = 'dispatched'` — dispatching a rider is genuinely a presence-session-ending event, not just a label change, and the function does both writes together in one `update`.
+
+Matching policy is deliberately simple: first rider who checked in at the node (`order by checked_in_at asc`), no smart matching (nearest-by-location, rating, etc.) — matches the "mock" scope this was asked for. `last_seen_lat`/`last_seen_lng` already exist on `rider_node_presence` for a future nearest-rider upgrade without a schema change. `for update skip locked` guards against two concurrent match calls double-assigning the same rider.
 
 `price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
 
@@ -352,7 +356,7 @@ Remove both buttons before preview/store.
 ## Not implemented yet
 
 - Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
-- Rider matching/assignment — `create_order` creates the order but never assigns a rider or checks anyone's online; every order sits at `created` indefinitely right now. Needs either a follow-up RPC or a mobile-triggered step — not designed yet, flagged as an open question for the portal thread.
+- Rider matching/assignment — ~~done~~, see "Orders" above (`match_rider_to_order`). Still simple FIFO, not smart matching — fine for now.
 - Rider presence read RPC — still needed from the portal side (real check-in data exists now, mobile just has no read path to it yet, same zero-RLS/RPC-only rule as everything else) — this is also what rider matching above depends on.
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track — one-time fetch only, not a subscription
@@ -419,7 +423,7 @@ Twice: a mobile migration did `create table if not exists` / `drop table` on `cl
 4. ~~Get a read path for real service node data from the portal side.~~ Done — `nearby_service_node()` / `get_service_node_geofence()`, pickup screen wired to the former.
 5. Get a read path for rider presence data from the portal side — real check-in data exists now, still need the RPC to read it (see brief in the retirement migration's follow-up, or just ask the portal thread directly).
 6. ~~Settle whether `orders` is mobile-owned or portal-owned.~~ Done — mobile-owned. ~~Rebuild `create_order`, Confirm, and Track.~~ Done — real table, real RPC, both screens reconnected.
-7. Rider matching/assignment — open question for the portal thread (see "Not implemented yet"), blocks orders ever moving past `created`.
+7. ~~Rider matching/assignment.~~ Done — mobile-owned, `match_rider_to_order()`, simple FIFO against `rider_node_presence`.
 8. ~~Dropoff map/geocoding.~~ Done — real map, address search (proxied through `places-proxy`), tap-to-pin, state-selection fallback, straight-line distance estimate.
 9. Rider home on `rider/…` — blocked on the same presence read path as #5.
 10. Preview builds last.
