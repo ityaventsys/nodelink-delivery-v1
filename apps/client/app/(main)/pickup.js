@@ -80,8 +80,10 @@ export default function PickupScreen() {
 
       // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md (historical
       // snapshot — verified against live calls, see DEVELOPMENT.md). Read-only,
-      // doesn't check anyone in; just tells us the nearest node and whether
-      // this point falls inside its geofence.
+      // doesn't check anyone in; just tells us the nearest node, whether this
+      // point falls inside its geofence, and how many riders are checked in
+      // (rider_count — folded into this same call, not a separate RPC; see
+      // DEVELOPMENT.md for why the standalone count_riders_at_node was retired).
       const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
         p_lat: latitude,
         p_lng: longitude,
@@ -108,21 +110,7 @@ export default function PickupScreen() {
       const hasGeofence = found && found.latitude != null && found.longitude != null;
       const inside = hasGeofence && found.within_geofence;
 
-      if (hasGeofence) {
-        // Best-effort — a failed rider count shouldn't block picking a
-        // pickup point, just leave the count unknown (hidden) for this pass.
-        // Logged though, unlike before — a silent failure here is
-        // indistinguishable from "genuinely zero riders" otherwise.
-        const { data: countData, error: countError } = await supabase.rpc('count_riders_at_node', {
-          p_node_id: found.node_id,
-        });
-        if (countError) {
-          console.warn('[pickup] count_riders_at_node failed:', countError.message, countError);
-        }
-        setRiderCount(countError ? null : countData);
-      } else {
-        setRiderCount(null);
-      }
+      setRiderCount(hasGeofence ? found.rider_count : null);
 
       if (inside) {
         patch({

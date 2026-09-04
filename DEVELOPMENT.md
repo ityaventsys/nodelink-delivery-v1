@@ -278,7 +278,7 @@ Flow:
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
-4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()`, real rider count via `count_riders_at_node()` (see "Service nodes / rider presence" below)
+4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check + rider count via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
 7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
@@ -331,8 +331,8 @@ Matching policy is deliberately simple: first rider who checked in at the node (
 
 **Service node lookup — real as of `MOBILE_GEOFENCE_DISPLAY_GUIDE.md` / portal migration `0016_mobile_geofence_display.sql`.** Two read-only, `SECURITY DEFINER` RPCs, `authenticated`-only:
 
-- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters` and `within_geofence` already computed server-side. This is what `pickup.js` calls on every point pick (GPS fix or map tap). Returns a single row or none — read-only, does not check anyone in.
-- `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data). Not used by the client app yet — no screen needs it until rider presence is wired.
+- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters`, `within_geofence`, and `rider_count` (added later — see the incident note in "Errors we already hit" for why it lives here instead of a separate function) already computed server-side. This is what `pickup.js` calls on every point pick (GPS fix or map tap). Returns a single row or none — read-only, does not check anyone in.
+- `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data), also returns `rider_count`. Not used by the client app yet — no screen needs it until rider presence is wired for the rider app specifically.
 
 Both expose columns that already existed on `service_nodes` (`latitude`, `longitude`, `geofence_radius_meters`) — no schema changes were needed on the portal side, just a safe read path around the project's zero-RLS-policy default-deny.
 
@@ -355,9 +355,9 @@ Remove both buttons before preview/store.
 
 ## Not implemented yet
 
-- ~~Rider presence on the client.~~ Done — `count_riders_at_node()` (`20260904020000_count_riders_at_node.sql`), pickup screen shows "N riders waiting for packages" alongside distance-to-node.
+- ~~Rider presence on the client.~~ Done — `nearby_service_node()`/`get_service_node_geofence()` now return `rider_count` directly (portal-added, see incident note below). Pickup shows "N riders waiting for packages" alongside distance-to-node.
 - Rider matching/assignment — ~~done~~, see "Orders" above (`match_rider_to_order`). Still simple FIFO, not smart matching — fine for now.
-- ~~Rider presence read RPC.~~ Done — mobile authored its own (`count_riders_at_node`, `match_rider_to_order`) against `rider_node_presence` once the schema was confirmed directly, same authority as the matching decision.
+- ~~Rider presence read RPC.~~ Done, though not the way first attempted — see incident note below.
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track — one-time fetch only, not a subscription
 - Order status transitions (assign / picked up / in transit / delivered) — no RPCs for these yet, so a real order's status never changes after creation
@@ -408,6 +408,19 @@ Register *that* SHA-1 in Cloud Console's Android app restrictions, alongside (no
 Unresolved: whether `apps/client/android/app/debug.keystore` is regenerated with a new random key on every `npx expo prebuild --clean`, which would mean this fingerprint needs re-registering after each one. Find out by re-running the SHA-1 check after the next `prebuild --clean` and diffing against what's currently registered — don't assume either way.
 
 Also worth remembering when debugging this class of issue: temporarily setting the key's Application restriction to "None" is a legitimate way to isolate "is this a restriction-config problem at all" from "is something else entirely wrong" — just re-restrict immediately after the test, don't leave a real key unrestricted longer than the test itself takes.
+
+### `permission denied for function` on a brand-new RPC, despite everything checking out
+
+`count_riders_at_node(uuid)` — a plain read-only `SECURITY DEFINER` function, `select count(*) from rider_node_presence where node_id = ... and status = 'checked_in'` — failed every single call through the app with `permission denied for function count_riders_at_node` (`42501`). Ruled out, each with actual evidence, not assumption, in order:
+
+- Placeholder/wrong key, wrong function — no, grants confirmed via `information_schema.routine_privileges`: `authenticated` had `EXECUTE`, identical in shape to a working function (`nearby_service_node`)
+- Stale PostgREST cache — `NOTIFY pgrst, 'reload schema'`, tried repeatedly, no change
+- Stale cache surviving even that — full project restart via Dashboard → Settings → General, no change
+- Wrong owner/signature/security-definer status — checked via `pg_proc`/`pg_roles` directly, identical to the working function in every column
+- `search_path` not set — it was: `set search_path = public`, present from the first version, confirmed by re-reading the actual file rather than trusting a plausible-sounding theory
+- Genuine Postgres-level permission problem — disproven directly: `set role authenticated; select count_riders_at_node(...)` in the SQL Editor **succeeded**, returned a correct count
+
+So: proven to work at the database level, proven to fail through the API layer, cause never identified. Not resolved — **sidestepped**. The portal added the same `rider_count` value directly onto `nearby_service_node()`'s and `get_service_node_geofence()`'s existing return instead (both proven working end-to-end already), and the standalone function was dropped (`20260904030000_retire_count_riders_at_node.sql`). Worth knowing if a *new* RPC ever mysteriously fails the same way: this isn't necessarily a config mistake on either side — something about this project's PostgREST layer and freshly-created functions doesn't behave the way the documentation says it should, for reasons neither side found. If it happens again, don't spend too long chasing it — check whether folding the logic into an existing, working RPC is faster than debugging the new one.
 
 ### Migrating against tables that don't belong to this repo
 
