@@ -111,9 +111,14 @@ export default function PickupScreen() {
       if (hasGeofence) {
         // Best-effort — a failed rider count shouldn't block picking a
         // pickup point, just leave the count unknown (hidden) for this pass.
+        // Logged though, unlike before — a silent failure here is
+        // indistinguishable from "genuinely zero riders" otherwise.
         const { data: countData, error: countError } = await supabase.rpc('count_riders_at_node', {
           p_node_id: found.node_id,
         });
+        if (countError) {
+          console.warn('[pickup] count_riders_at_node failed:', countError.message, countError);
+        }
         setRiderCount(countError ? null : countData);
       } else {
         setRiderCount(null);
