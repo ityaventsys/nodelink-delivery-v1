@@ -278,7 +278,7 @@ Flow:
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order
-4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()` (see "Service nodes / rider presence" below)
+4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check against the real `service_nodes` table via `nearby_service_node()`, real rider count via `count_riders_at_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
 7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
@@ -355,9 +355,9 @@ Remove both buttons before preview/store.
 
 ## Not implemented yet
 
-- Rider presence on the client — no read path yet (see "Service nodes / rider presence" above); pickup screen shows distance-to-node only, no rider count
+- ~~Rider presence on the client.~~ Done — `count_riders_at_node()` (`20260904020000_count_riders_at_node.sql`), pickup screen shows "N riders waiting for packages" alongside distance-to-node.
 - Rider matching/assignment — ~~done~~, see "Orders" above (`match_rider_to_order`). Still simple FIFO, not smart matching — fine for now.
-- Rider presence read RPC — still needed from the portal side (real check-in data exists now, mobile just has no read path to it yet, same zero-RLS/RPC-only rule as everything else) — this is also what rider matching above depends on.
+- ~~Rider presence read RPC.~~ Done — mobile authored its own (`count_riders_at_node`, `match_rider_to_order`) against `rider_node_presence` once the schema was confirmed directly, same authority as the matching decision.
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track — one-time fetch only, not a subscription
 - Order status transitions (assign / picked up / in transit / delivered) — no RPCs for these yet, so a real order's status never changes after creation

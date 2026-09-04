@@ -22,6 +22,14 @@ const NIGERIA_WIDE_REGION = {
   longitudeDelta: 8,
 };
 
+function ridersLabel(count) {
+  if (count == null) return null;
+  if (count <= 0) return 'No riders currently at this node';
+  if (count === 1) return '1 rider waiting for packages';
+  if (count >= 10) return '10+ riders waiting for packages';
+  return `${count} riders waiting for packages`;
+}
+
 export default function PickupScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
@@ -29,6 +37,7 @@ export default function PickupScreen() {
   const [mapReady, setMapReady] = useState(false);
   const [pin, setPin] = useState(null);
   const [node, setNode] = useState(null); // last nearby_service_node() result, for drawing the circle
+  const [riderCount, setRiderCount] = useState(null);
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
   const [error, setError] = useState(null);
@@ -82,6 +91,7 @@ export default function PickupScreen() {
       if (rpcError) {
         setError('Could not check service nodes. Check your connection and try again.');
         setNode(null);
+        setRiderCount(null);
         patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null });
         return;
       }
@@ -97,6 +107,17 @@ export default function PickupScreen() {
       // can only be meaningfully true if the node actually has coordinates.
       const hasGeofence = found && found.latitude != null && found.longitude != null;
       const inside = hasGeofence && found.within_geofence;
+
+      if (hasGeofence) {
+        // Best-effort — a failed rider count shouldn't block picking a
+        // pickup point, just leave the count unknown (hidden) for this pass.
+        const { data: countData, error: countError } = await supabase.rpc('count_riders_at_node', {
+          p_node_id: found.node_id,
+        });
+        setRiderCount(countError ? null : countData);
+      } else {
+        setRiderCount(null);
+      }
 
       if (inside) {
         patch({
@@ -200,6 +221,13 @@ export default function PickupScreen() {
         ) : (
           <Text style={styles.warn}>Must be inside a service node to continue</Text>
         )}
+        {nodeHasGeofence && riderCount != null ? (
+          <View style={[styles.riderBadge, riderCount > 0 ? styles.riderBadgeOn : styles.riderBadgeOff]}>
+            <Text style={riderCount > 0 ? styles.riderBadgeTextOn : styles.riderBadgeTextOff}>
+              {ridersLabel(riderCount)}
+            </Text>
+          </View>
+        ) : null}
         <Button
           label="Confirm pickup"
           disabled={!ready}
@@ -236,5 +264,17 @@ const styles = StyleSheet.create({
   addr: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
   error: { color: colors.orange, fontSize: 13 },
   riders: { color: colors.green, fontWeight: '600', marginBottom: 8 },
+  riderBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginTop: 2,
+    marginBottom: 8,
+  },
+  riderBadgeOn: { backgroundColor: 'rgba(0,135,81,0.12)' },
+  riderBadgeOff: { backgroundColor: colors.white },
+  riderBadgeTextOn: { color: colors.green, fontWeight: '600', fontSize: 13 },
+  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 13 },
   warn: { color: colors.orange, marginBottom: 8 },
 });
