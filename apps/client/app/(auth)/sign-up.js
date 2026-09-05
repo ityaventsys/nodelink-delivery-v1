@@ -3,6 +3,8 @@ import {
   View,
   Text,
   Image,
+  Pressable,
+  Linking,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
@@ -11,29 +13,26 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius, looksLikePhoneNumber, toE164Ng } from '@nodelink/shared';
-import LogoMark from '../../components/LogoMark';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp } from '../../lib/otpAuth';
 import { skipOtp, consoleLogin } from '../../lib/devAuth';
 
-const STEPS = [
-  { tint: colors.green, title: 'Pick up at a node', body: 'Drop the parcel where a rider is already online.' },
-  { tint: colors.blue, title: 'Track live', body: 'Status moves from created to delivered on this phone.' },
-  { tint: colors.orange, title: 'Price before you send', body: 'Confirm the fare. The app never invents it.' },
-];
+const PRIVACY_URL = 'https://www.nodelink.ng/privacy';
 
 export default function SignUpScreen() {
   const router = useRouter();
   const [phone, setPhone] = useState('');
+  const [agreed, setAgreed] = useState(false);
   const [sending, setSending] = useState(false);
   const [consoleLoggingIn, setConsoleLoggingIn] = useState(false);
   const [error, setError] = useState(null);
   const e164 = toE164Ng(phone);
-  const valid = looksLikePhoneNumber(e164);
+  const validPhone = looksLikePhoneNumber(e164);
+  const canSend = validPhone && agreed;
 
   async function handleSendOtp() {
-    if (!valid || sending) return;
+    if (!canSend || sending) return;
     setSending(true);
     setError(null);
     const { error: sendError } = await sendOtp(e164);
@@ -64,35 +63,18 @@ export default function SignUpScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <LogoMark />
+          <Image
+            source={require('../../assets/logo-horizontal.png')}
+            style={styles.logo}
+            resizeMode="contain"
+          />
 
-          <View style={styles.hero}>
-            <View style={styles.heroCopy}>
-              <Text style={styles.kicker}>NODE TO NODE</Text>
-              <Text style={styles.title}>Send a package</Text>
-              <Text style={styles.sub}>
-                Riders at service nodes. You drop off, they move it, you watch the receipt.
-              </Text>
-            </View>
-            <Image
-              source={require('../../assets/rider.png')}
-              style={styles.heroArt}
-              resizeMode="contain"
-            />
-          </View>
+          <Text style={styles.title}>Send a package</Text>
+          <Text style={styles.sub}>
+            Sign in with your Nigerian phone number. We'll text a 6-digit code.
+          </Text>
 
-          {STEPS.map((step) => (
-            <View key={step.title} style={styles.step}>
-              <View style={[styles.dot, { backgroundColor: step.tint }]} />
-              <View style={styles.flex}>
-                <Text style={styles.stepTitle}>{step.title}</Text>
-                <Text style={styles.stepBody}>{step.body}</Text>
-              </View>
-            </View>
-          ))}
-
-          <View style={styles.form}>
-            <Text style={styles.formLabel}>Sign in to send</Text>
+          <View style={styles.card}>
             <Field
               label="Phone number"
               placeholder="0803 000 0000"
@@ -103,7 +85,21 @@ export default function SignUpScreen() {
             />
             <Text style={styles.hint}>{e164 || '+234 …'}</Text>
             {error ? <Text style={styles.error}>{error}</Text> : null}
-            <Button label="Send OTP" disabled={!valid} loading={sending} onPress={handleSendOtp} />
+
+            <Button label="Send OTP" disabled={!canSend} loading={sending} onPress={handleSendOtp} />
+
+            <Pressable style={styles.agreeRow} onPress={() => setAgreed((v) => !v)}>
+              <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
+                {agreed ? <View style={styles.checkboxDot} /> : null}
+              </View>
+              <Text style={styles.agreeText}>
+                I agree to the{' '}
+                <Text style={styles.agreeLink} onPress={() => Linking.openURL(PRIVACY_URL)}>
+                  Privacy Policy
+                </Text>
+              </Text>
+            </Pressable>
+
             {__DEV__ ? (
               <View style={styles.devRow}>
                 <Text style={styles.devLabel}>Dev only — remove before preview/store</Text>
@@ -127,57 +123,35 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.canvas },
   flex: { flex: 1 },
   scroll: { padding: 24, paddingBottom: 36 },
-  hero: {
-    marginTop: 20,
-    marginBottom: 8,
+  logo: { width: '100%', height: 64, marginTop: 12, marginBottom: 24 },
+  title: { color: colors.charcoal, fontSize: 34, fontWeight: '700' },
+  sub: { color: colors.muted, fontSize: 15, lineHeight: 21, marginTop: 10, marginBottom: 24 },
+  card: {
     backgroundColor: colors.white,
     borderRadius: radius.lg,
-    padding: 16,
+    padding: 20,
+  },
+  hint: { color: colors.blue, marginTop: 6, marginBottom: 16, fontSize: 13 },
+  error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
+  agreeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    marginTop: 16,
+    gap: 10,
   },
-  heroCopy: { flex: 1 },
-  kicker: {
-    color: colors.green,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1,
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  title: {
-    color: colors.charcoal,
-    fontSize: 26,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  sub: { color: colors.muted, fontSize: 14, lineHeight: 20, marginTop: 8 },
-  heroArt: { width: 88, height: 88 },
-  step: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    padding: 14,
-    marginTop: 10,
-  },
-  dot: { width: 10, height: 10, borderRadius: 5, marginTop: 5 },
-  stepTitle: { color: colors.charcoal, fontWeight: '700', fontSize: 15 },
-  stepBody: { color: colors.muted, marginTop: 2, fontSize: 13, lineHeight: 18 },
-  form: {
-    marginTop: 18,
-    backgroundColor: colors.white,
-    borderRadius: radius.lg,
-    padding: 16,
-  },
-  formLabel: {
-    color: colors.charcoal,
-    fontWeight: '700',
-    fontSize: 16,
-    marginBottom: 12,
-  },
-  hint: { color: colors.blue, marginBottom: 16, fontSize: 13 },
-  error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
-  devRow: { marginTop: 12, gap: 8 },
+  checkboxOn: { backgroundColor: colors.green },
+  checkboxDot: { width: 10, height: 10, borderRadius: 2, backgroundColor: colors.white },
+  agreeText: { color: colors.charcoal, fontSize: 14, flexShrink: 1 },
+  agreeLink: { color: colors.blue, textDecorationLine: 'underline' },
+  devRow: { marginTop: 16, gap: 8 },
   devLabel: { color: colors.muted, fontSize: 11, textAlign: 'center', marginBottom: 4 },
 });

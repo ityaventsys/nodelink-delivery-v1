@@ -241,6 +241,7 @@ Client assets (`apps/client/assets/`):
 | `splash-logo.png` | Full "NodeLink" lockup with tagline — used by the **custom JS splash screen** (`apps/client/app/_layout.js`), NOT the native OS splash config. See "Splash screen" below for why those are two different things now. |
 | `logo-mark.png` | Documented as "in-app circular lockup," but currently byte-identical to `icon.png` — i.e. not actually a distinct asset yet. Open question for the brand guideline owner: is `icon.png` itself the official "secondary circular icon for app/WhatsApp profile" the guideline describes, or does a genuinely separate circular badge file exist that hasn't made it into this repo? |
 | `brand.png` | Horizontal "NodeLink" wordmark (no tagline) |
+| `logo-horizontal.png` | Horizontal wordmark **with** tagline ("We connect, we deliver") — used as the header image on sign-up |
 | `rider.png` | Rider glyph (maps later) |
 | `marker.png` | Dropoff pin (maps later) |
 
@@ -342,7 +343,7 @@ Both expose columns that already existed on `service_nodes` (`latitude`, `longit
 
 ### OTP auth (`apps/client/lib/otpAuth.js`)
 
-Sign-up's UI (hero card with `assets/rider.png`, a 3-item feature list, form card) is a design pass separate from the auth logic — real `sendOtp()` call, loading/error states, and the `__DEV__` bypass buttons all carried over unchanged from the previous version. If restyling this screen again, keep those working, don't regress to a placeholder that just navigates without actually sending anything.
+Sign-up's UI has gone through two design passes now — currently: logo header (`assets/logo-horizontal.png`, the real wordmark+tagline lockup), title/subtitle, a single form card (phone field, Send OTP, privacy-policy consent checkbox linking to `https://www.nodelink.ng/privacy`). The earlier hero-card-with-feature-list version was replaced, not layered on top of. Real `sendOtp()` call, loading/error states, and the `__DEV__` bypass buttons have carried through both redesigns unchanged — if restyling this screen again, keep those working, don't regress to a placeholder that just navigates without actually sending anything. **Send OTP is gated on the privacy checkbox as well as phone validity** — a product assumption made when building this (the mockup's button looked enabled either way, but gating on consent is the standard/expected pattern) — flag if that's wrong and it should send OTP without agreement first.
 
 `sendOtp(phone)` calls `supabase.auth.signInWithOtp({ phone })`; `verifyOtp(phone, token)` calls `supabase.auth.verifyOtp({ phone, token, type: 'sms' })`. Supabase generates and checks the code — delivery happens via the `send-sms-hook` Edge Function, which forwards to Termii. Neither screen nor `otpAuth.js` ever sees a Termii key.
 
