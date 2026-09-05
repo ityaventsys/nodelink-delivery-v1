@@ -5,6 +5,7 @@ import { View, Animated, StyleSheet, Easing } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import { colors } from '@nodelink/shared';
 import { OrderDraftProvider } from '../lib/orderDraft';
+import { ToastProvider } from '../lib/toast';
 
 // Keep the native OS splash up (icon-only — Android 12+'s splash slot is
 // masked to a ~66%-visible inner circle, same rule as adaptive icons, so it
@@ -94,14 +95,16 @@ export default function RootLayout() {
 
   return (
     <OrderDraftProvider>
-      <StatusBar style="dark" />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: colors.canvas },
-          animation: 'slide_from_right',
-        }}
-      />
+      <ToastProvider>
+        <StatusBar style="dark" />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.canvas },
+            animation: 'slide_from_right',
+          }}
+        />
+      </ToastProvider>
     </OrderDraftProvider>
   );
 }

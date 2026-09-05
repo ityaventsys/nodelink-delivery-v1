@@ -17,11 +17,13 @@ import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp } from '../../lib/otpAuth';
 import { skipOtp, consoleLogin } from '../../lib/devAuth';
+import { useToast } from '../../lib/toast';
 
 const PRIVACY_URL = 'https://www.nodelink.ng/privacy';
 
 export default function SignUpScreen() {
   const router = useRouter();
+  const { showToast } = useToast();
   const [phone, setPhone] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [sending, setSending] = useState(false);
@@ -29,10 +31,13 @@ export default function SignUpScreen() {
   const [error, setError] = useState(null);
   const e164 = toE164Ng(phone);
   const validPhone = looksLikePhoneNumber(e164);
-  const canSend = validPhone && agreed;
 
   async function handleSendOtp() {
-    if (!canSend || sending) return;
+    if (!validPhone || sending) return;
+    if (!agreed) {
+      showToast('Please agree to the Privacy Policy to continue');
+      return;
+    }
     setSending(true);
     setError(null);
     const { error: sendError } = await sendOtp(e164);
@@ -86,7 +91,7 @@ export default function SignUpScreen() {
             <Text style={styles.hint}>{e164 || '+234 …'}</Text>
             {error ? <Text style={styles.error}>{error}</Text> : null}
 
-            <Button label="Send OTP" disabled={!canSend} loading={sending} onPress={handleSendOtp} />
+            <Button label="Send OTP" disabled={!validPhone} loading={sending} onPress={handleSendOtp} />
 
             <Pressable style={styles.agreeRow} onPress={() => setAgreed((v) => !v)}>
               <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
