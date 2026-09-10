@@ -1,8 +1,10 @@
-import { Pressable, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import { Pressable, Text, View, StyleSheet, ActivityIndicator } from 'react-native';
 import { colors, radius } from '@nodelink/shared';
+import Icon from './Icon';
 
 export default function Button({
   label,
+  icon, // optional Icon name (see components/Icon.js) — renders before the label, or alone if no label
   onPress,
   variant = 'primary',
   disabled = false,
@@ -25,7 +27,10 @@ export default function Button({
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (
-        <Text style={[styles.label, { color: fg }]}>{label}</Text>
+        <View style={styles.content}>
+          {icon ? <Icon name={icon} size={20} color={fg} /> : null}
+          {label ? <Text style={[styles.label, { color: fg }]}>{label}</Text> : null}
+        </View>
       )}
     </Pressable>
   );
@@ -39,6 +44,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 20,
     borderWidth: 1,
+  },
+  content: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
   },
   label: {
     fontSize: 16,

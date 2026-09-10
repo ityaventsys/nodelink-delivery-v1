@@ -1,16 +1,8 @@
+// SDK 52+ configures Metro for monorepos automatically — no manual
+// watchFolders/resolver overrides needed. See DEVELOPMENT.md → "Metro
+// (monorepo)" for what used to be here and why it was removed.
 const { getDefaultConfig } = require('expo/metro-config');
-const path = require('path');
 
-const projectRoot = __dirname;
-const monorepoRoot = path.resolve(projectRoot, '../..');
-
-const config = getDefaultConfig(projectRoot);
-
-config.watchFolders = [monorepoRoot];
-config.resolver.nodeModulesPaths = [
-  path.resolve(projectRoot, 'node_modules'),
-  path.resolve(monorepoRoot, 'node_modules'),
-];
-config.resolver.disableHierarchicalLookup = true;
+const config = getDefaultConfig(__dirname);
 
 module.exports = config;

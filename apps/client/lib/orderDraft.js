@@ -8,9 +8,14 @@ const empty = {
   pickupLng: null,
   nodeId: null,
   nodeName: '',
-  riderCount: 0,
   dropoffAddress: '',
+  dropoffCity: '',
+  dropoffLat: null,
+  dropoffLng: null,
   receiverPhone: '',
+  packageType: '',
+  packageWeightKg: '',
+  packageDescription: '',
   quoteKobo: null,
 };
 
