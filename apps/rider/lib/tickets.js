@@ -161,6 +161,116 @@ export async function sendTicketMessage(ticketId, messageText) {
 }
 
 /**
+ * Uploads an attachment (Image or PDF) to Supabase Storage and inserts a ticket message.
+ *
+ * @param {Object} params
+ * @param {string} params.ticketId
+ * @param {string} params.uri
+ * @param {string} params.name
+ * @param {string} params.mimeType
+ * @param {number} [params.size]
+ * @returns {Promise<Object>}
+ */
+export async function sendTicketAttachment({ ticketId, uri, name, mimeType, size }) {
+  if (!ticketId) throw new Error('Ticket ID is required.');
+  if (!uri) throw new Error('File URI is required.');
+
+  const ext = (name && name.includes('.')) ? name.split('.').pop() : (uri.split('.').pop() || 'bin');
+  const fileName = name || `file_${Date.now()}.${ext}`;
+  const path = `tickets/${ticketId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+
+  const response = await fetch(uri);
+  const blob = await response.blob();
+
+  // Try uploading to chat-files first, fallback to rider-documents
+  let bucket = 'chat-files';
+  let { error: uploadErr } = await supabase.storage
+    .from(bucket)
+    .upload(path, blob, {
+      upsert: true,
+      contentType: mimeType || 'application/octet-stream',
+    });
+
+  if (uploadErr) {
+    bucket = 'rider-documents';
+    const fallbackRes = await supabase.storage
+      .from(bucket)
+      .upload(path, blob, {
+        upsert: true,
+        contentType: mimeType || 'application/octet-stream',
+      });
+    if (fallbackRes.error) {
+      throw new Error(fallbackRes.error.message || uploadErr.message || 'File upload failed.');
+    }
+  }
+
+  const payload = JSON.stringify({
+    type: 'file',
+    bucket,
+    path,
+    name: fileName,
+    mime: mimeType || 'application/octet-stream',
+    sizeBytes: size || blob.size || null,
+  });
+
+  return await sendTicketMessage(ticketId, payload);
+}
+
+/**
+ * Uploads a recorded voice note to Supabase Storage and inserts a ticket message.
+ *
+ * @param {Object} params
+ * @param {string} params.ticketId
+ * @param {string} params.uri
+ * @param {number} params.durationMs
+ * @param {number} [params.size]
+ * @returns {Promise<Object>}
+ */
+export async function sendTicketVoiceNote({ ticketId, uri, durationMs, size }) {
+  if (!ticketId) throw new Error('Ticket ID is required.');
+  if (!uri) throw new Error('Audio URI is required.');
+
+  const ext = uri.split('.').pop() || 'm4a';
+  const path = `tickets/${ticketId}/voice_${Date.now()}.${ext}`;
+
+  const response = await fetch(uri);
+  const blob = await response.blob();
+
+  // Try chat-voice first, fallback to rider-documents
+  let bucket = 'chat-voice';
+  let { error: uploadErr } = await supabase.storage
+    .from(bucket)
+    .upload(path, blob, {
+      upsert: true,
+      contentType: 'audio/m4a',
+    });
+
+  if (uploadErr) {
+    bucket = 'rider-documents';
+    const fallbackRes = await supabase.storage
+      .from(bucket)
+      .upload(path, blob, {
+        upsert: true,
+        contentType: 'audio/m4a',
+      });
+    if (fallbackRes.error) {
+      throw new Error(fallbackRes.error.message || uploadErr.message || 'Audio upload failed.');
+    }
+  }
+
+  const payload = JSON.stringify({
+    type: 'voice',
+    bucket,
+    path,
+    durationMs: durationMs || 0,
+    mime: 'audio/m4a',
+    sizeBytes: size || blob.size || null,
+  });
+
+  return await sendTicketMessage(ticketId, payload);
+}
+
+/**
  * Subscribes to real-time messages for a ticket.
  *
  * @param {string} ticketId

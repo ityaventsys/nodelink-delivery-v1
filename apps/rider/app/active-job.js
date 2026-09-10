@@ -20,6 +20,27 @@ import { pingLocation } from '../lib/presence';
 import { formatKobo } from '../lib/payments';
 import { getDirectionsRoute } from '../lib/directions';
 
+const DARK_MAP_STYLE = [
+  { elementType: 'geometry', stylers: [{ color: '#242f3e' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#242f3e' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#746855' }] },
+  { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: '#d59563' }] },
+  { featureType: 'poi', elementType: 'labels.text.fill', stylers: [{ color: '#d59563' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#263c3f' }] },
+  { featureType: 'poi.park', elementType: 'labels.text.fill', stylers: [{ color: '#6b9a76' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#38414e' }] },
+  { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#212a37' }] },
+  { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: '#9ca5b3' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#746855' }] },
+  { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: '#1f2835' }] },
+  { featureType: 'road.highway', elementType: 'labels.text.fill', stylers: [{ color: '#f3d19c' }] },
+  { featureType: 'transit', elementType: 'geometry', stylers: [{ color: '#2f3948' }] },
+  { featureType: 'transit.station', elementType: 'labels.text.fill', stylers: [{ color: '#d59563' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#17263c' }] },
+  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#515c6d' }] },
+  { featureType: 'water', elementType: 'labels.text.stroke', stylers: [{ color: '#17263c' }] },
+];
+
 const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 const FALLBACK_REGION = { latitude: 9.0765, longitude: 7.3986, latitudeDelta: 0.05, longitudeDelta: 0.05 };
 
@@ -60,8 +81,10 @@ export default function ActiveJobScreen() {
   const [routeMeta, setRouteMeta] = useState({ distanceKm: null, durationMins: null });
   const [navigating, setNavigating] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [mapTheme, setMapTheme] = useState('dark');
 
   const mapRef = useRef(null);
+  const currentRegionRef = useRef(null);
   const insets = useSafeAreaInsets();
 
   useEffect(() => subscribe(setState), []);
@@ -414,10 +437,21 @@ export default function ActiveJobScreen() {
     <View style={styles.container}>
       {/* Map with plotted route from rider's node/position to dropoff */}
       <MapView
+        key={`job-map-${mapTheme}`}
         ref={mapRef}
         style={styles.map}
-        initialRegion={mapRegion}
+        initialRegion={currentRegionRef.current || mapRegion}
         provider={GOOGLE_MAPS_API_KEY ? PROVIDER_GOOGLE : undefined}
+        customMapStyle={mapTheme === 'dark' ? DARK_MAP_STYLE : []}
+        userInterfaceStyle={mapTheme}
+        onRegionChangeComplete={(region) => {
+          currentRegionRef.current = region;
+        }}
+        onMapReady={() => {
+          if (currentRegionRef.current) {
+            mapRef.current?.animateToRegion(currentRegionRef.current, 0);
+          }
+        }}
         showsCompass={false}
         showsPointsOfInterest={false}
         rotateEnabled={false}
@@ -496,6 +530,23 @@ export default function ActiveJobScreen() {
         accessibilityLabel="Re-center map"
       >
         <Ionicons name="navigate" size={18} color={colors.green} />
+      </Pressable>
+
+      {/* Map Light / Dark Theme Switcher FAB */}
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          setMapTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+        }}
+        style={[styles.mapThemeFab, { top: insets.top + spacing.sm + 92 }]}
+        accessibilityRole="button"
+        accessibilityLabel={`Switch to ${mapTheme === 'dark' ? 'light' : 'dark'} map`}
+      >
+        <Ionicons
+          name={mapTheme === 'dark' ? 'sunny' : 'moon'}
+          size={18}
+          color={mapTheme === 'dark' ? '#F59E0B' : '#475569'}
+        />
       </Pressable>
 
       {/* Route & Navigation badge showing distance and ETA */}
@@ -754,6 +805,34 @@ const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
   map: { height: '42%' },
   closeButton: {
+    position: 'absolute',
+    right: spacing.md,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.glassBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.sm,
+    zIndex: 30,
+  },
+  recenterFab: {
+    position: 'absolute',
+    right: spacing.md,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.glassBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.sm,
+    zIndex: 30,
+  },
+  mapThemeFab: {
     position: 'absolute',
     right: spacing.md,
     width: 38,

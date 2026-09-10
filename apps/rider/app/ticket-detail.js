@@ -10,11 +10,16 @@ import {
   Pressable,
   ActivityIndicator,
   Keyboard,
+  Image,
+  Alert,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as DocumentPicker from 'expo-document-picker';
+import { Audio } from 'expo-av';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { StatusPill } from '../components/StatusPill';
 import { ChatDoodleBackground } from '../components/ChatDoodleBackground';
@@ -22,9 +27,250 @@ import { session } from '../lib/session';
 import {
   fetchTicketMessages,
   sendTicketMessage,
+  sendTicketAttachment,
+  sendTicketVoiceNote,
   subscribeToTicketMessages,
 } from '../lib/tickets';
 import { supabase } from '../lib/supabaseClient';
+
+function formatDuration(ms) {
+  const total = Math.round(ms / 1000);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function formatBytes(bytes) {
+  if (!bytes || bytes < 1) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Subcomponent: Voice Note Player
+function VoiceBubblePlayer({ payload, isRider }) {
+  const [sound, setSound] = useState(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [loadingAudio, setLoadingAudio] = useState(false);
+  const [positionMs, setPositionMs] = useState(0);
+  const [signedUrl, setSignedUrl] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (sound) {
+        sound.unloadAsync().catch(() => {});
+      }
+    };
+  }, [sound]);
+
+  const fetchUrl = async () => {
+    if (signedUrl) return signedUrl;
+    try {
+      const bucket = payload.bucket || 'chat-voice';
+      const { data, error } = await supabase.storage
+        .from(bucket)
+        .createSignedUrl(payload.path, 3600);
+      if (error || !data?.signedUrl) {
+        // Try fallback bucket
+        const fallback = bucket === 'chat-voice' ? 'rider-documents' : 'chat-voice';
+        const fallbackRes = await supabase.storage.from(fallback).createSignedUrl(payload.path, 3600);
+        if (fallbackRes.data?.signedUrl) {
+          setSignedUrl(fallbackRes.data.signedUrl);
+          return fallbackRes.data.signedUrl;
+        }
+        return null;
+      }
+      setSignedUrl(data.signedUrl);
+      return data.signedUrl;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const togglePlay = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (isPlaying && sound) {
+      await sound.pauseAsync();
+      setIsPlaying(false);
+      return;
+    }
+
+    if (sound) {
+      await sound.playAsync();
+      setIsPlaying(true);
+      return;
+    }
+
+    setLoadingAudio(true);
+    try {
+      const url = await fetchUrl();
+      if (!url) {
+        Alert.alert('Audio unavailable', 'Unable to retrieve voice note recording.');
+        setLoadingAudio(false);
+        return;
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      });
+
+      const { sound: newSound } = await Audio.Sound.createAsync(
+        { uri: url },
+        { shouldPlay: true },
+        (status) => {
+          if (status.isLoaded) {
+            setPositionMs(status.positionMillis);
+            if (status.didJustFinish) {
+              setIsPlaying(false);
+              setPositionMs(0);
+              newSound.setPositionAsync(0).catch(() => {});
+            }
+          }
+        }
+      );
+
+      setSound(newSound);
+      setIsPlaying(true);
+    } catch (err) {
+      console.warn('Playback error:', err.message);
+    } finally {
+      setLoadingAudio(false);
+    }
+  };
+
+  const displayTime = isPlaying && positionMs > 0 ? positionMs : payload.durationMs || 0;
+
+  return (
+    <View style={styles.voiceNoteWrap}>
+      <Pressable
+        onPress={togglePlay}
+        style={[
+          styles.voicePlayBtn,
+          isRider ? styles.voicePlayBtnRider : styles.voicePlayBtnAgent,
+        ]}
+        hitSlop={8}
+      >
+        {loadingAudio ? (
+          <ActivityIndicator size="small" color={isRider ? colors.green : colors.charcoal} />
+        ) : (
+          <Ionicons
+            name={isPlaying ? 'pause' : 'play'}
+            size={18}
+            color={isRider ? colors.green : colors.charcoal}
+          />
+        )}
+      </Pressable>
+      <View style={styles.voiceProgressWrap}>
+        <View style={styles.voiceWaveBar}>
+          <View
+            style={[
+              styles.voiceWaveFill,
+              {
+                width:
+                  payload.durationMs > 0
+                    ? `${Math.min(100, Math.round((positionMs / payload.durationMs) * 100))}%`
+                    : '0%',
+              },
+            ]}
+          />
+        </View>
+        <Text style={styles.voiceDurationText}>
+          {formatDuration(displayTime)} • Voice Note
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+// Subcomponent: File / Image Attachment Bubble
+function FileBubbleAttachment({ payload, isRider }) {
+  const [signedUrl, setSignedUrl] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const isImage = payload.mime?.startsWith('image/');
+
+  const fetchUrl = async () => {
+    if (signedUrl) return signedUrl;
+    try {
+      const bucket = payload.bucket || (isImage ? 'chat-files' : 'rider-documents');
+      const { data, error } = await supabase.storage
+        .from(bucket)
+        .createSignedUrl(payload.path, 3600);
+      if (error || !data?.signedUrl) {
+        const fallback = bucket === 'chat-files' ? 'rider-documents' : 'chat-files';
+        const fallbackRes = await supabase.storage.from(fallback).createSignedUrl(payload.path, 3600);
+        if (fallbackRes.data?.signedUrl) {
+          setSignedUrl(fallbackRes.data.signedUrl);
+          return fallbackRes.data.signedUrl;
+        }
+        return null;
+      }
+      setSignedUrl(data.signedUrl);
+      return data.signedUrl;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    if (isImage) {
+      fetchUrl();
+    }
+  }, [isImage]);
+
+  const handleOpen = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setLoading(true);
+    const url = await fetchUrl();
+    setLoading(false);
+    if (url) {
+      Linking.openURL(url).catch(() => {
+        Alert.alert('Unable to open', 'Cannot open attachment.');
+      });
+    } else {
+      Alert.alert('Attachment unavailable', 'Could not open file link.');
+    }
+  };
+
+  if (isImage) {
+    return (
+      <Pressable onPress={handleOpen} style={styles.imageAttachWrap}>
+        {signedUrl ? (
+          <Image source={{ uri: signedUrl }} style={styles.attachImage} resizeMode="cover" />
+        ) : (
+          <View style={styles.imageLoadingBox}>
+            <ActivityIndicator size="small" color={colors.green} />
+          </View>
+        )}
+        <Text style={styles.attachFileName} numberOfLines={1}>
+          {payload.name || 'Photo'}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  return (
+    <Pressable onPress={handleOpen} style={styles.fileAttachCard}>
+      <View style={styles.fileIconWrap}>
+        {loading ? (
+          <ActivityIndicator size="small" color={colors.charcoal} />
+        ) : (
+          <Ionicons name="document-text" size={22} color={colors.green} />
+        )}
+      </View>
+      <View style={styles.fileMeta}>
+        <Text style={styles.attachFileName} numberOfLines={1}>
+          {payload.name || 'Document.pdf'}
+        </Text>
+        <Text style={styles.attachFileSize}>
+          {formatBytes(payload.sizeBytes)} • PDF
+        </Text>
+      </View>
+      <Ionicons name="download-outline" size={18} color="#667781" />
+    </Pressable>
+  );
+}
 
 export default function TicketDetailScreen() {
   const { ticketId } = useLocalSearchParams();
@@ -33,25 +279,14 @@ export default function TicketDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [newMessage, setNewMessage] = useState('');
   const [sending, setSending] = useState(false);
-  const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
+
+  // Recording states
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingDuration, setRecordingDuration] = useState(0);
+  const recordingRef = useRef(null);
+  const timerRef = useRef(null);
 
   const scrollViewRef = useRef(null);
-
-  // Native Android Keyboard height tracking so keyboard NEVER covers text box
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
-      setAndroidKeyboardHeight(e.endCoordinates.height);
-      setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 80);
-    });
-    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
-      setAndroidKeyboardHeight(0);
-    });
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
 
   const loadData = useCallback(async () => {
     if (!ticketId) return;
@@ -109,6 +344,134 @@ export default function TicketDetailScreen() {
       setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 200);
     } catch (err) {
       console.warn('Failed to send ticket message:', err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // 1. File & Document picker
+  const handlePickDocument = async () => {
+    if (sending || isRecording) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ['image/*', 'application/pdf'],
+        copyToCacheDirectory: true,
+      });
+
+      if (res.canceled || !res.assets || res.assets.length === 0) return;
+
+      const file = res.assets[0];
+      setSending(true);
+
+      const msg = await sendTicketAttachment({
+        ticketId,
+        uri: file.uri,
+        name: file.name,
+        mimeType: file.mimeType || 'application/octet-stream',
+        size: file.size,
+      });
+
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      if (msg) {
+        setMessages((prev) => [...prev, msg]);
+      }
+      setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 200);
+    } catch (err) {
+      console.warn('Attachment upload failed:', err.message);
+      Alert.alert('Upload failed', err?.message || 'Unable to attach file.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // 2. Audio Voice Note Recording
+  const startRecording = async () => {
+    if (sending || isRecording) return;
+    try {
+      const perm = await Audio.requestPermissionsAsync();
+      if (perm.status !== 'granted') {
+        Alert.alert('Permission needed', 'Microphone access is required to record voice notes.');
+        return;
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+      });
+
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+
+      const recording = new Audio.Recording();
+      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      await recording.startAsync();
+
+      recordingRef.current = recording;
+      setIsRecording(true);
+      setRecordingDuration(0);
+
+      const start = Date.now();
+      timerRef.current = setInterval(() => {
+        setRecordingDuration(Date.now() - start);
+      }, 200);
+    } catch (err) {
+      console.warn('Recording start error:', err.message);
+      setIsRecording(false);
+    }
+  };
+
+  const cancelRecording = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
+    setIsRecording(false);
+    setRecordingDuration(0);
+
+    try {
+      if (recordingRef.current) {
+        await recordingRef.current.stopAndUnloadAsync();
+        recordingRef.current = null;
+      }
+    } catch (_) {}
+  };
+
+  const stopAndSendRecording = async () => {
+    if (!recordingRef.current) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
+
+    const duration = recordingDuration;
+    setIsRecording(false);
+    setRecordingDuration(0);
+    setSending(true);
+
+    try {
+      await recordingRef.current.stopAndUnloadAsync();
+      const uri = recordingRef.current.getURI();
+      recordingRef.current = null;
+
+      if (!uri || duration < 800) {
+        setSending(false);
+        return; // Too short
+      }
+
+      const msg = await sendTicketVoiceNote({
+        ticketId,
+        uri,
+        durationMs: duration,
+      });
+
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      if (msg) {
+        setMessages((prev) => [...prev, msg]);
+      }
+      setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 200);
+    } catch (err) {
+      console.warn('Voice upload failed:', err.message);
+      Alert.alert('Voice upload failed', err?.message || 'Unable to upload voice note.');
     } finally {
       setSending(false);
     }
@@ -187,6 +550,17 @@ export default function TicketDetailScreen() {
                   minute: '2-digit',
                 });
 
+                // Parse if JSON voice note or file
+                let mediaPayload = null;
+                if (typeof m.message === 'string' && m.message.trim().startsWith('{')) {
+                  try {
+                    const parsed = JSON.parse(m.message);
+                    if (parsed && (parsed.type === 'voice' || parsed.type === 'file')) {
+                      mediaPayload = parsed;
+                    }
+                  } catch (_) {}
+                }
+
                 return (
                   <View
                     key={m.id ? `msg-${m.id}` : `msg-idx-${idx}`}
@@ -206,14 +580,22 @@ export default function TicketDetailScreen() {
                           {isAgent ? 'Node Agent / Support' : 'System Notice'}
                         </Text>
                       ) : null}
-                      <Text
-                        style={[
-                          styles.messageText,
-                          isRider ? styles.messageTextRider : styles.messageTextAgent,
-                        ]}
-                      >
-                        {m.message}
-                      </Text>
+
+                      {mediaPayload?.type === 'voice' ? (
+                        <VoiceBubblePlayer payload={mediaPayload} isRider={isRider} />
+                      ) : mediaPayload?.type === 'file' ? (
+                        <FileBubbleAttachment payload={mediaPayload} isRider={isRider} />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.messageText,
+                            isRider ? styles.messageTextRider : styles.messageTextAgent,
+                          ]}
+                        >
+                          {m.message}
+                        </Text>
+                      )}
+
                       <View style={styles.metaRow}>
                         <Text
                           style={[
@@ -235,62 +617,84 @@ export default function TicketDetailScreen() {
           </ScrollView>
         </View>
 
-        {/* Input Bar */}
-        <View style={styles.inputBar}>
-          <Pressable
-            style={styles.actionBtn}
-            accessibilityLabel="Attach or Voice Note"
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            }}
-          >
-            <Ionicons name="attach" size={22} color="#54656F" />
-          </Pressable>
-          <TextInput
-            style={styles.input}
-            placeholder="Type a message or drop voice note..."
-            placeholderTextColor="#8696A0"
-            value={newMessage}
-            onChangeText={setNewMessage}
-            multiline
-            maxLength={500}
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollToEnd({ animated: true });
-              }, 120);
-            }}
-          />
-          {newMessage.trim() ? (
+        {/* Input Bar or Active Recording Bar */}
+        {isRecording ? (
+          <View style={styles.recordingBar}>
             <Pressable
-              onPress={handleSendMessage}
+              style={styles.recordingCancelBtn}
+              onPress={cancelRecording}
+              accessibilityLabel="Discard recording"
+            >
+              <Ionicons name="trash-outline" size={22} color={colors.danger} />
+            </Pressable>
+            <View style={styles.recordingTimerWrap}>
+              <View style={styles.recordingPulseDot} />
+              <Text style={styles.recordingTimerText}>
+                {formatDuration(recordingDuration)}
+              </Text>
+            </View>
+            <Pressable
+              style={styles.recordingSendBtn}
+              onPress={stopAndSendRecording}
+              accessibilityLabel="Send voice note"
+            >
+              <Ionicons name="arrow-up" size={20} color={colors.white} />
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.inputBar}>
+            <Pressable
+              style={styles.actionBtn}
+              accessibilityLabel="Attach photo or document"
+              onPress={handlePickDocument}
               disabled={sending}
-              style={styles.sendBtn}
-              accessibilityRole="button"
-              accessibilityLabel="Send message"
             >
-              {sending ? (
-                <ActivityIndicator size="small" color={colors.white} />
-              ) : (
-                <Ionicons name="send" size={18} color={colors.white} />
-              )}
+              <Ionicons name="attach" size={22} color="#54656F" />
             </Pressable>
-          ) : (
-            <Pressable
-              style={styles.micBtn}
-              accessibilityLabel="Voice note"
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+            <TextInput
+              style={styles.input}
+              placeholder="Type a message..."
+              placeholderTextColor="#8696A0"
+              value={newMessage}
+              onChangeText={setNewMessage}
+              multiline
+              maxLength={500}
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollToEnd({ animated: true });
+                }, 120);
               }}
-            >
-              <Ionicons name="mic" size={20} color={colors.white} />
-            </Pressable>
-          )}
-        </View>
-
-        {/* Native Android Keyboard Height Spacer */}
-        {Platform.OS === 'android' && androidKeyboardHeight > 0 ? (
-          <View style={{ height: androidKeyboardHeight }} />
-        ) : null}
+            />
+            {newMessage.trim() ? (
+              <Pressable
+                onPress={handleSendMessage}
+                disabled={sending}
+                style={styles.sendBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Send message"
+              >
+                {sending ? (
+                  <ActivityIndicator size="small" color={colors.white} />
+                ) : (
+                  <Ionicons name="send" size={18} color={colors.white} />
+                )}
+              </Pressable>
+            ) : (
+              <Pressable
+                style={styles.micBtn}
+                accessibilityLabel="Record voice note"
+                onPress={startRecording}
+                disabled={sending}
+              >
+                {sending ? (
+                  <ActivityIndicator size="small" color={colors.white} />
+                ) : (
+                  <Ionicons name="mic" size={20} color={colors.white} />
+                )}
+              </Pressable>
+            )}
+          </View>
+        )}
       </SafeAreaView>
     </KeyboardAvoidingView>
   );
@@ -414,5 +818,136 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     ...elevation.sm,
+  },
+  recordingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  recordingCancelBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recordingTimerWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  recordingPulseDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.danger,
+  },
+  recordingTimerText: {
+    ...typography.body,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  recordingSendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.sm,
+  },
+  voiceNoteWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+    minWidth: 180,
+  },
+  voicePlayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voicePlayBtnRider: {
+    backgroundColor: 'rgba(0, 168, 132, 0.15)',
+  },
+  voicePlayBtnAgent: {
+    backgroundColor: 'rgba(0, 0, 0, 0.08)',
+  },
+  voiceProgressWrap: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  voiceWaveBar: {
+    height: 4,
+    backgroundColor: 'rgba(0,0,0,0.12)',
+    borderRadius: 2,
+    overflow: 'hidden',
+    marginBottom: 4,
+  },
+  voiceWaveFill: {
+    height: '100%',
+    backgroundColor: colors.green,
+    borderRadius: 2,
+  },
+  voiceDurationText: {
+    fontSize: 11,
+    color: '#667781',
+    fontWeight: '600',
+  },
+  imageAttachWrap: {
+    borderRadius: 8,
+    overflow: 'hidden',
+    marginBottom: 4,
+    maxWidth: 220,
+  },
+  attachImage: {
+    width: 220,
+    height: 150,
+    borderRadius: 8,
+  },
+  imageLoadingBox: {
+    width: 220,
+    height: 150,
+    backgroundColor: '#F0F2F5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+  },
+  fileAttachCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    minWidth: 180,
+  },
+  fileIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(0, 168, 132, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fileMeta: {
+    flex: 1,
+  },
+  attachFileName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.charcoal,
+  },
+  attachFileSize: {
+    fontSize: 11,
+    color: '#667781',
+    marginTop: 2,
   },
 });

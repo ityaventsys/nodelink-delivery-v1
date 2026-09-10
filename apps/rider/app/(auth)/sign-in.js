@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { toE164Ng, looksLikePhoneNumber } from '@nodelink/shared';
+import { toE164Ng, toNgPhone, looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, spacing, typography, icons, radius } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { BrandText } from '../../components/BrandText';
@@ -34,7 +34,9 @@ export default function SignIn() {
     setLoading(true);
     setError('');
     try {
-      const normalizedPhone = toE164Ng(phone);
+      // Canonical 234XXXXXXXXXX format without '+'
+      const canonicalPhone = toNgPhone(phone);
+      const e164Phone = toE164Ng(phone);
 
       // 1. Primary auth path: Attempt Edge Function rider-auth (mints authentic Supabase Auth session)
       let authSession = null;
@@ -42,7 +44,7 @@ export default function SignIn() {
 
       try {
         const { data: edgeData, error: edgeError } = await supabase.functions.invoke('rider-auth', {
-          body: { phone: normalizedPhone, pin },
+          body: { phone: canonicalPhone, pin },
         });
         if (!edgeError && edgeData?.ok && edgeData?.session) {
           authSession = edgeData.session;
@@ -55,9 +57,8 @@ export default function SignIn() {
       // 2. Direct password fallback against auth.users if credential exists
       if (!authSession) {
         try {
-          const cleanDigits = String(normalizedPhone).replace(/\D/g, '');
           const { data: pwdData } = await supabase.auth.signInWithPassword({
-            phone: cleanDigits,
+            phone: canonicalPhone,
             password: 'NL-Rider-TempPassword-123!',
           });
           if (pwdData?.session) {
@@ -68,17 +69,28 @@ export default function SignIn() {
 
       // 3. Verify rider profile via login_rider_with_pin if riderInfo was not returned by Edge Function
       if (!riderInfo) {
-        const { data, error: signInError } = await supabase.rpc('login_rider_with_pin', {
-          p_whatsapp_phone: normalizedPhone,
+        // Try canonical digits without '+' first, then e164 with '+'
+        let res = await supabase.rpc('login_rider_with_pin', {
+          p_whatsapp_phone: canonicalPhone,
           p_pin: pin,
         });
 
-        if (signInError) {
-          setError(signInError.message || 'Unable to sign in.');
+        if (res.error || (!res.data?.ok && !res.data?.account_id)) {
+          const fallbackRes = await supabase.rpc('login_rider_with_pin', {
+            p_whatsapp_phone: e164Phone,
+            p_pin: pin,
+          });
+          if (!fallbackRes.error && (fallbackRes.data?.ok || fallbackRes.data?.account_id)) {
+            res = fallbackRes;
+          }
+        }
+
+        if (res.error) {
+          setError(res.error.message || 'Unable to sign in.');
           return;
         }
 
-        const payload = typeof data === 'string' ? JSON.parse(data) : data;
+        const payload = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
         if (!payload?.ok && !payload?.account_id) {
           setError('Unable to sign in. Please check your PIN and phone number.');
           return;
@@ -105,7 +117,7 @@ export default function SignIn() {
       await session.set({
         accountId: riderInfo.account_id,
         riderId,
-        phone: riderInfo.whatsapp_phone || normalizedPhone,
+        phone: riderInfo.whatsapp_phone || canonicalPhone,
         name: riderInfo.first_name || 'Rider',
         approved: true,
       });
@@ -181,6 +193,15 @@ export default function SignIn() {
               }}
               length={6}
             />
+
+            {/* Forgot PIN Recovery Link */}
+            <Pressable
+              onPress={() => router.push('/(auth)/forgot-pin')}
+              style={styles.forgotPinRow}
+              hitSlop={8}
+            >
+              <Text style={styles.forgotPinText}>Forgot 6-digit PIN?</Text>
+            </Pressable>
 
             {error ? (
               <View style={styles.alert}>
@@ -271,8 +292,18 @@ const styles = StyleSheet.create({
     width: '100%',
     marginTop: spacing.sm,
   },
+  forgotPinRow: {
+    alignSelf: 'flex-end',
+    marginTop: spacing.xs,
+    paddingVertical: spacing.xs,
+  },
+  forgotPinText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.green,
+  },
   cta: {
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
     borderRadius: 16,
     backgroundColor: '#10B981',
   },
