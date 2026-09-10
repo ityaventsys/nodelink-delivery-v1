@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Linking, Pressable, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Linking, Pressable, Alert, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ORDER_STATUS_LABELS } from '@nodelink/shared';
 import { router } from 'expo-router';
@@ -83,6 +83,7 @@ export default function ActiveJobScreen() {
   const [copied, setCopied] = useState(false);
   const [mapTheme, setMapTheme] = useState('dark');
   const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [callModalVisible, setCallModalVisible] = useState(false);
 
   const mapRef = useRef(null);
   const currentRegionRef = useRef(null);
@@ -246,48 +247,38 @@ export default function ActiveJobScreen() {
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
 
-  // Opens call options: In-App Voice Call (WebRTC) or Native Phone Dialer
+  // Opens modern bottom sheet modal with In-App Call and Cellular options
   const handleCallCustomer = () => {
-    Alert.alert(
-      'Contact Customer',
-      'Choose how you would like to connect with the customer:',
-      [
-        {
-          text: 'In-App Voice Call (Free)',
-          onPress: async () => {
-            if (!order?.id) return;
-            try {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-              const { activeCallManager } = await import('../lib/activeCallManager');
-              await activeCallManager.startOutboundCall({
-                orderId: order.id,
-                orderRef: order.reference || null,
-                customerName: order.customer_name || 'Customer',
-              });
-            } catch (err) {
-              Alert.alert(
-                'Call initiation',
-                err?.message || 'Could not place in-app call. You can call directly via phone dialer.'
-              );
-            }
-          },
-        },
-        ...(receiverPhone
-          ? [
-              {
-                text: 'Phone Dialer',
-                onPress: () => {
-                  const cleanPhone = String(receiverPhone).replace(/\s+/g, '');
-                  Linking.openURL(`tel:${cleanPhone}`).catch(() => {
-                    Alert.alert('Phone dialer error', `Unable to open dialer with ${cleanPhone}`);
-                  });
-                },
-              },
-            ]
-          : []),
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setCallModalVisible(true);
+  };
+
+  const handleStartInAppCall = async () => {
+    setCallModalVisible(false);
+    if (!order?.id) return;
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const { activeCallManager } = await import('../lib/activeCallManager');
+      await activeCallManager.startOutboundCall({
+        orderId: order.id,
+        orderRef: order.reference || null,
+        customerName: order.customer_name || 'Customer',
+      });
+    } catch (err) {
+      Alert.alert(
+        'Call initiation',
+        err?.message || 'Could not place in-app call. You can call directly via phone dialer.'
+      );
+    }
+  };
+
+  const handleStartCellularCall = () => {
+    setCallModalVisible(false);
+    if (!receiverPhone) return;
+    const cleanPhone = String(receiverPhone).replace(/\s+/g, '');
+    Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+      Alert.alert('Phone dialer error', `Unable to open dialer with ${cleanPhone}`);
+    });
   };
 
   // Navigate to live in-app Order Chat with customer
@@ -777,29 +768,54 @@ export default function ActiveJobScreen() {
               - If in_transit: "Complete Delivery" (primary)
               - Chat with Customer & Voice Call
           */}
+          {/* Action CTAs */}
           <View style={styles.actionsContainer}>
             {status === 'assigned' && !isAccepted ? (
-              <>
-                <Button
+              <View style={styles.offerButtonGroup}>
+                <Pressable
                   onPress={handleAcceptOrder}
-                  loading={accepting}
                   disabled={accepting || rejecting}
-                  variant="primary"
-                  style={styles.actionButton}
+                  style={({ pressed }) => [
+                    styles.acceptOfferBtn,
+                    pressed && styles.btnPressed,
+                    accepting && styles.btnDisabled,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Accept delivery offer"
                 >
-                  Accept Delivery
-                </Button>
+                  {accepting ? (
+                    <ActivityIndicator size="small" color={colors.white} />
+                  ) : (
+                    <>
+                      <View style={styles.acceptIconWrap}>
+                        <Ionicons name="checkmark" size={18} color={colors.white} />
+                      </View>
+                      <Text style={styles.acceptOfferText}>Accept Delivery Offer</Text>
+                    </>
+                  )}
+                </Pressable>
 
-                <Button
+                <Pressable
                   onPress={handleRejectOrder}
-                  loading={rejecting}
                   disabled={accepting || rejecting}
-                  variant="danger"
-                  style={styles.rejectButton}
+                  style={({ pressed }) => [
+                    styles.declineOfferBtn,
+                    pressed && styles.btnPressed,
+                    rejecting && styles.btnDisabled,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Decline offer"
                 >
-                  Decline offer
-                </Button>
-              </>
+                  {rejecting ? (
+                    <ActivityIndicator size="small" color={colors.danger} />
+                  ) : (
+                    <>
+                      <Ionicons name="close-circle-outline" size={18} color={colors.danger} />
+                      <Text style={styles.declineOfferText}>Decline Offer</Text>
+                    </>
+                  )}
+                </Pressable>
+              </View>
             ) : status === 'assigned' && isAccepted ? (
               <>
                 <SlideToConfirm
@@ -836,27 +852,42 @@ export default function ActiveJobScreen() {
             <View style={styles.contactRow}>
               <Pressable
                 onPress={handleChatCustomer}
-                style={[
+                style={({ pressed }) => [
                   styles.chatActionBtn,
                   unreadChatCount > 0 && styles.chatActionBtnHighlight,
+                  pressed && styles.btnPressed,
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel="Chat with customer"
               >
                 <View style={styles.chatActionInner}>
-                  <Ionicons
-                    name="chatbubbles"
-                    size={19}
-                    color={unreadChatCount > 0 ? colors.white : colors.charcoal}
-                  />
-                  <Text
-                    style={[
-                      styles.chatActionText,
-                      unreadChatCount > 0 && styles.chatActionTextHighlight,
-                    ]}
-                  >
-                    Chat with Customer
-                  </Text>
+                  <View style={[styles.contactIconWrap, unreadChatCount > 0 && styles.contactIconWrapHighlight]}>
+                    <Ionicons
+                      name="chatbubble-ellipses"
+                      size={18}
+                      color={unreadChatCount > 0 ? colors.white : colors.green}
+                    />
+                  </View>
+                  <View style={styles.contactTextCol}>
+                    <Text
+                      style={[
+                        styles.chatActionText,
+                        unreadChatCount > 0 && styles.chatActionTextHighlight,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      Chat with Customer
+                    </Text>
+                    <Text
+                      style={[
+                        styles.chatActionSub,
+                        unreadChatCount > 0 && styles.chatActionSubHighlight,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {unreadChatCount > 0 ? `${unreadChatCount} new msg` : 'Instant chat'}
+                    </Text>
+                  </View>
                 </View>
                 {unreadChatCount > 0 ? (
                   <View style={styles.unreadCountPill}>
@@ -867,16 +898,22 @@ export default function ActiveJobScreen() {
 
               <Pressable
                 onPress={handleCallCustomer}
-                style={styles.callActionBtn}
+                style={({ pressed }) => [styles.callActionBtn, pressed && styles.btnPressed]}
                 accessibilityRole="button"
                 accessibilityLabel="Call customer"
               >
-                <Ionicons name={icons.call} size={19} color={colors.green} />
-                <Text style={styles.callActionText}>Voice Call</Text>
+                <View style={styles.contactIconWrap}>
+                  <Ionicons name={icons.call} size={18} color={colors.green} />
+                </View>
+                <View style={styles.contactTextCol}>
+                  <Text style={styles.callActionText} numberOfLines={1}>Voice Call</Text>
+                  <Text style={styles.callActionSub} numberOfLines={1}>Free in-app</Text>
+                </View>
               </Pressable>
             </View>
 
-            <Button
+            {/* Report Issue / Support CTA */}
+            <Pressable
               onPress={() => {
                 router.push({
                   pathname: '/support',
@@ -887,15 +924,95 @@ export default function ActiveJobScreen() {
                   },
                 });
               }}
-              variant="ghost"
-              style={styles.helpButton}
-              icon={<Ionicons name="help-circle-outline" size={18} color={colors.blue} />}
+              style={({ pressed }) => [styles.reportIssueBtn, pressed && styles.btnPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Report delivery issue"
             >
-              Report delivery issue / Support
-            </Button>
+              <Ionicons name="alert-circle-outline" size={19} color="#D97706" />
+              <Text style={styles.reportIssueText}>Report delivery issue / Support</Text>
+              <Ionicons name="chevron-forward" size={16} color="#94A3B8" style={{ marginLeft: 'auto' }} />
+            </Pressable>
           </View>
         </ScrollView>
       </GlassPanel>
+
+      {/* Modern Call Options Bottom Sheet Modal */}
+      <Modal
+        visible={callModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCallModalVisible(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setCallModalVisible(false)}
+        >
+          <Pressable style={styles.callSheet} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.sheetHandle} />
+
+            <View style={styles.callModalHeader}>
+              <Text style={styles.callModalTitle}>Contact Customer</Text>
+              <Text style={styles.callModalSubtitle}>
+                {order?.customer_name || 'Customer'} • Order {orderRef}
+              </Text>
+            </View>
+
+            {/* Option 1: In-App Voice Call */}
+            <Pressable
+              style={({ pressed }) => [styles.callOptionCard, pressed && styles.callOptionCardPressed]}
+              onPress={handleStartInAppCall}
+            >
+              <View style={[styles.callOptionIconWrap, styles.callOptionIconWrapGreen]}>
+                <Ionicons name="call" size={22} color={colors.white} />
+              </View>
+              <View style={styles.callOptionContent}>
+                <View style={styles.callOptionTitleRow}>
+                  <Text style={styles.callOptionTitle}>In-App Voice Call</Text>
+                  <View style={styles.freeBadge}>
+                    <Text style={styles.freeBadgeText}>Recommended • Free</Text>
+                  </View>
+                </View>
+                <Text style={styles.callOptionDesc}>
+                  HD internet voice call powered by NodeLink Relay
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            </Pressable>
+
+            {/* Option 2: Cellular Phone Call */}
+            {receiverPhone ? (
+              <Pressable
+                style={({ pressed }) => [styles.callOptionCard, pressed && styles.callOptionCardPressed]}
+                onPress={handleStartCellularCall}
+              >
+                <View style={[styles.callOptionIconWrap, styles.callOptionIconWrapSlate]}>
+                  <Ionicons name="phone-portrait-outline" size={22} color="#334155" />
+                </View>
+                <View style={styles.callOptionContent}>
+                  <View style={styles.callOptionTitleRow}>
+                    <Text style={styles.callOptionTitle}>Cellular Phone Call</Text>
+                    <View style={styles.cellularBadge}>
+                      <Text style={styles.cellularBadgeText}>Cellular</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.callOptionDesc}>
+                    {receiverPhone} (opens device phone dialer)
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+              </Pressable>
+            ) : null}
+
+            {/* Cancel Button */}
+            <Pressable
+              style={styles.callModalCancelBtn}
+              onPress={() => setCallModalVisible(false)}
+            >
+              <Text style={styles.callModalCancelText}>Cancel</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -1174,58 +1291,144 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
+  offerButtonGroup: {
+    width: '100%',
+    gap: 10,
+    marginBottom: spacing.xs,
+  },
+  acceptOfferBtn: {
+    width: '100%',
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: '#00A884',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    ...elevation.sm,
+  },
+  acceptIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acceptOfferText: {
+    ...typography.bodyStrong,
+    fontSize: 16,
+    color: colors.white,
+    fontWeight: '700',
+  },
+  declineOfferBtn: {
+    width: '100%',
+    height: 46,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    backgroundColor: 'rgba(239, 68, 68, 0.05)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  declineOfferText: {
+    ...typography.bodyStrong,
+    fontSize: 14,
+    color: colors.danger,
+    fontWeight: '700',
+  },
+  btnPressed: {
+    opacity: 0.82,
+    transform: [{ scale: 0.98 }],
+  },
+  btnDisabled: {
+    opacity: 0.6,
+  },
   contactRow: {
     flexDirection: 'row',
     gap: spacing.sm,
     width: '100%',
+    marginTop: spacing.xs,
   },
   chatActionBtn: {
     flex: 1.25,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: '#F8FAFC',
+    justifyContent: 'space-between',
+    backgroundColor: colors.white,
     borderWidth: 1.5,
-    borderColor: '#CBD5E1',
-    borderRadius: radius.md,
-    paddingVertical: 13,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    paddingVertical: 10,
     paddingHorizontal: 10,
+    ...elevation.xs,
   },
   chatActionBtnHighlight: {
-    backgroundColor: colors.blue,
-    borderColor: colors.blue,
+    backgroundColor: '#0B5B4F',
+    borderColor: '#0B5B4F',
   },
   chatActionInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
+    flex: 1,
+  },
+  contactIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0, 168, 132, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  contactIconWrapHighlight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+  },
+  contactTextCol: {
+    flex: 1,
   },
   chatActionText: {
     ...typography.bodyStrong,
     fontSize: 13,
     color: colors.charcoal,
+    fontWeight: '700',
   },
   chatActionTextHighlight: {
     color: colors.white,
+  },
+  chatActionSub: {
+    fontSize: 10.5,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  chatActionSubHighlight: {
+    color: 'rgba(255, 255, 255, 0.8)',
   },
   callActionBtn: {
     flex: 0.95,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: colors.softGreen,
+    gap: 8,
+    backgroundColor: colors.white,
     borderWidth: 1.5,
-    borderColor: colors.softGreen,
-    borderRadius: radius.md,
-    paddingVertical: 13,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    paddingVertical: 10,
     paddingHorizontal: 10,
+    ...elevation.xs,
   },
   callActionText: {
     ...typography.bodyStrong,
     fontSize: 13,
     color: colors.green,
+    fontWeight: '700',
+  },
+  callActionSub: {
+    fontSize: 10.5,
+    color: colors.muted,
+    marginTop: 1,
   },
   unreadCountPill: {
     backgroundColor: colors.red,
@@ -1241,6 +1444,143 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontSize: 10,
     fontWeight: '700',
+  },
+  reportIssueBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    backgroundColor: '#FFFBEB',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    marginTop: spacing.xs,
+  },
+  reportIssueText: {
+    ...typography.bodyStrong,
+    fontSize: 13,
+    color: '#B45309',
+    fontWeight: '600',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  callSheet: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: spacing.lg,
+    paddingTop: 12,
+    paddingBottom: 36,
+    ...elevation.lg,
+  },
+  sheetHandle: {
+    width: 44,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  callModalHeader: {
+    alignItems: 'center',
+    marginBottom: spacing.lg,
+  },
+  callModalTitle: {
+    ...typography.titleSm,
+    fontSize: 19,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  callModalSubtitle: {
+    ...typography.caption,
+    color: colors.muted,
+    marginTop: 3,
+    fontSize: 13,
+  },
+  callOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    marginBottom: 12,
+  },
+  callOptionCardPressed: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  callOptionIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  callOptionIconWrapGreen: {
+    backgroundColor: '#00A884',
+  },
+  callOptionIconWrapSlate: {
+    backgroundColor: '#E2E8F0',
+  },
+  callOptionContent: {
+    flex: 1,
+  },
+  callOptionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  callOptionTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  freeBadge: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  freeBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#15803D',
+  },
+  cellularBadge: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  cellularBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  callOptionDesc: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 3,
+  },
+  callModalCancelBtn: {
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 14,
+    marginTop: 4,
+  },
+  callModalCancelText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.charcoal,
   },
   recenterFab: {
     position: 'absolute',

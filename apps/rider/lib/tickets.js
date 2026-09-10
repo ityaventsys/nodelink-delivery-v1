@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import * as FileSystem from 'expo-file-system';
 
 export const TICKET_CATEGORIES = [
   { key: 'payment_delay', label: 'Payment Delay' },
@@ -161,6 +162,57 @@ export async function sendTicketMessage(ticketId, messageText) {
 }
 
 /**
+ * Uploads a local file to Supabase Storage via the rider-auth edge function.
+ * This bypasses mobile fetch(file://) bugs and avoids RLS 403 errors on private buckets.
+ */
+async function uploadFileViaEdgeFunction({ bucket, path, uri, contentType }) {
+  // Read local file as base64
+  const base64 = await FileSystem.readAsStringAsync(uri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+
+  const { data, error } = await supabase.functions.invoke('rider-auth', {
+    body: {
+      action: 'upload_chat_attachment',
+      bucket,
+      path,
+      base64,
+      contentType,
+    },
+  });
+
+  if (error || !data?.ok) {
+    throw new Error(data?.error || error?.message || 'Storage upload failed.');
+  }
+
+  return data; // { ok: true, bucket, path, signedUrl }
+}
+
+/**
+ * Gets a signed URL for a file in private storage buckets via rider-auth.
+ */
+export async function getStorageSignedUrl(bucket, path) {
+  if (!path) return null;
+  try {
+    const { data } = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'get_storage_signed_url',
+        bucket: bucket || 'chat-files',
+        path,
+      },
+    });
+    if (data?.ok && data?.signedUrl) return data.signedUrl;
+  } catch (_) {}
+
+  try {
+    const { data } = await supabase.storage.from(bucket || 'chat-files').createSignedUrl(path, 3600);
+    return data?.signedUrl || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * Uploads an attachment (Image or PDF) to Supabase Storage and inserts a ticket message.
  *
  * @param {Object} params
@@ -179,38 +231,21 @@ export async function sendTicketAttachment({ ticketId, uri, name, mimeType, size
   const fileName = name || `file_${Date.now()}.${ext}`;
   const path = `tickets/${ticketId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 
-  const response = await fetch(uri);
-  const blob = await response.blob();
-
-  // Try uploading to chat-files first, fallback to rider-documents
-  let bucket = 'chat-files';
-  let { error: uploadErr } = await supabase.storage
-    .from(bucket)
-    .upload(path, blob, {
-      upsert: true,
-      contentType: mimeType || 'application/octet-stream',
-    });
-
-  if (uploadErr) {
-    bucket = 'rider-documents';
-    const fallbackRes = await supabase.storage
-      .from(bucket)
-      .upload(path, blob, {
-        upsert: true,
-        contentType: mimeType || 'application/octet-stream',
-      });
-    if (fallbackRes.error) {
-      throw new Error(fallbackRes.error.message || uploadErr.message || 'File upload failed.');
-    }
-  }
+  const uploadRes = await uploadFileViaEdgeFunction({
+    bucket: 'chat-files',
+    path,
+    uri,
+    contentType: mimeType || 'application/octet-stream',
+  });
 
   const payload = JSON.stringify({
     type: 'file',
-    bucket,
-    path,
+    bucket: uploadRes.bucket || 'chat-files',
+    path: uploadRes.path || path,
     name: fileName,
     mime: mimeType || 'application/octet-stream',
-    sizeBytes: size || blob.size || null,
+    sizeBytes: size || null,
+    signedUrl: uploadRes.signedUrl || null,
   });
 
   return await sendTicketMessage(ticketId, payload);
@@ -233,38 +268,21 @@ export async function sendTicketVoiceNote({ ticketId, uri, durationMs, size }) {
   const ext = uri.split('.').pop() || 'm4a';
   const path = `tickets/${ticketId}/voice_${Date.now()}.${ext}`;
 
-  const response = await fetch(uri);
-  const blob = await response.blob();
-
-  // Try chat-voice first, fallback to rider-documents
-  let bucket = 'chat-voice';
-  let { error: uploadErr } = await supabase.storage
-    .from(bucket)
-    .upload(path, blob, {
-      upsert: true,
-      contentType: 'audio/m4a',
-    });
-
-  if (uploadErr) {
-    bucket = 'rider-documents';
-    const fallbackRes = await supabase.storage
-      .from(bucket)
-      .upload(path, blob, {
-        upsert: true,
-        contentType: 'audio/m4a',
-      });
-    if (fallbackRes.error) {
-      throw new Error(fallbackRes.error.message || uploadErr.message || 'Audio upload failed.');
-    }
-  }
+  const uploadRes = await uploadFileViaEdgeFunction({
+    bucket: 'chat-voice',
+    path,
+    uri,
+    contentType: 'audio/m4a',
+  });
 
   const payload = JSON.stringify({
     type: 'voice',
-    bucket,
-    path,
+    bucket: uploadRes.bucket || 'chat-voice',
+    path: uploadRes.path || path,
     durationMs: durationMs || 0,
     mime: 'audio/m4a',
-    sizeBytes: size || blob.size || null,
+    sizeBytes: size || null,
+    signedUrl: uploadRes.signedUrl || null,
   });
 
   return await sendTicketMessage(ticketId, payload);

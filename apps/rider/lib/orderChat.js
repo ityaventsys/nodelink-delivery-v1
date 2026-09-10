@@ -56,6 +56,8 @@ export async function fetchChatMessages(threadId) {
   }
 }
 
+import * as FileSystem from 'expo-file-system';
+
 /**
  * Sends a message in the thread from the rider.
  */
@@ -86,6 +88,134 @@ export async function sendChatMessage({ threadId, riderId, text, kind = 'text' }
     return data.message;
   } catch (err) {
     console.warn('[orderChat] sendChatMessage error:', err.message);
+    throw err;
+  }
+}
+
+/**
+ * Sends a recorded voice note in the order chat thread.
+ */
+export async function sendChatVoiceNote({ threadId, riderId, uri, durationMs, caption }) {
+  if (!threadId || !uri) return null;
+
+  try {
+    let currentRiderId = riderId;
+    if (!currentRiderId) {
+      const sess = await session.get();
+      currentRiderId = sess?.riderId;
+    }
+
+    const ext = uri.split('.').pop() || 'm4a';
+    const path = `${threadId}/${Date.now()}_voice.${ext}`;
+
+    // Read local file as base64
+    const base64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    // 1. Upload to chat-voice storage via edge function
+    const uploadRes = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'upload_chat_attachment',
+        bucket: 'chat-voice',
+        path,
+        base64,
+        contentType: 'audio/m4a',
+      },
+    });
+
+    if (uploadRes.error || !uploadRes.data?.ok) {
+      throw new Error(uploadRes.data?.error || uploadRes.error?.message || 'Voice upload failed');
+    }
+
+    // 2. Announce chat_messages row
+    const { data, error } = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'send_chat_voice',
+        thread_id: threadId,
+        rider_id: currentRiderId,
+        audio_path: uploadRes.data.path || path,
+        duration_ms: Math.round(durationMs || 0),
+        mime: 'audio/m4a',
+        caption: caption || null,
+      },
+    });
+
+    if (error || !data?.ok) {
+      throw new Error(data?.error || error?.message || 'Failed to send voice message');
+    }
+
+    return {
+      ...data.message,
+      signedUrl: uploadRes.data.signedUrl,
+    };
+  } catch (err) {
+    console.warn('[orderChat] sendChatVoiceNote error:', err.message);
+    throw err;
+  }
+}
+
+/**
+ * Sends a photo or PDF attachment in the order chat thread.
+ */
+export async function sendChatAttachment({ threadId, riderId, uri, name, mimeType, size, caption }) {
+  if (!threadId || !uri) return null;
+
+  try {
+    let currentRiderId = riderId;
+    if (!currentRiderId) {
+      const sess = await session.get();
+      currentRiderId = sess?.riderId;
+    }
+
+    const ext = (name && name.includes('.')) ? name.split('.').pop() : (uri.split('.').pop() || 'bin');
+    const fileName = name || `file_${Date.now()}.${ext}`;
+    const path = `${threadId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+
+    // Read local file as base64
+    const base64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    // 1. Upload to chat-files storage via edge function
+    const uploadRes = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'upload_chat_attachment',
+        bucket: 'chat-files',
+        path,
+        base64,
+        contentType: mimeType || 'application/octet-stream',
+      },
+    });
+
+    if (uploadRes.error || !uploadRes.data?.ok) {
+      throw new Error(uploadRes.data?.error || uploadRes.error?.message || 'File upload failed');
+    }
+
+    // 2. Announce chat_messages row
+    const { data, error } = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'send_chat_file',
+        thread_id: threadId,
+        rider_id: currentRiderId,
+        file_path: uploadRes.data.path || path,
+        file_mime: mimeType || 'application/octet-stream',
+        file_name: fileName,
+        file_size_bytes: size || null,
+        caption: caption || null,
+      },
+    });
+
+    if (error || !data?.ok) {
+      throw new Error(data?.error || error?.message || 'Failed to send file message');
+    }
+
+    return {
+      ...data.message,
+      signedUrl: uploadRes.data.signedUrl,
+    };
+  } catch (err) {
+    console.warn('[orderChat] sendChatAttachment error:', err.message);
     throw err;
   }
 }

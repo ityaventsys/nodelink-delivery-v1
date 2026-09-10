@@ -250,6 +250,210 @@ Deno.serve(async (req) => {
       );
     }
 
+    if (action === "upload_chat_attachment") {
+      const bucket = body.bucket || "chat-files";
+      const path = body.path;
+      const base64Data = body.base64;
+      const contentType = body.content_type || body.contentType || "application/octet-stream";
+
+      if (!path || !base64Data) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "path and base64 are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      try {
+        const binaryStr = atob(base64Data);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+
+        let { error: uploadErr } = await supabaseAdmin.storage
+          .from(bucket)
+          .upload(path, bytes, {
+            contentType,
+            upsert: true,
+          });
+
+        let effectiveBucket = bucket;
+        if (uploadErr) {
+          console.warn(`Upload to ${bucket} failed: ${uploadErr.message}. Trying rider-documents fallback.`);
+          const fallbackRes = await supabaseAdmin.storage
+            .from("rider-documents")
+            .upload(path, bytes, {
+              contentType,
+              upsert: true,
+            });
+          if (fallbackRes.error) {
+            return new Response(
+              JSON.stringify({ ok: false, error: fallbackRes.error.message || uploadErr.message }),
+              { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+          effectiveBucket = "rider-documents";
+        }
+
+        const { data: signedData } = await supabaseAdmin.storage
+          .from(effectiveBucket)
+          .createSignedUrl(path, 60 * 60 * 24 * 7);
+
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            bucket: effectiveBucket,
+            path,
+            signedUrl: signedData?.signedUrl || null,
+          }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: err?.message || "Upload processing failed." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
+    if (action === "get_storage_signed_url") {
+      const bucket = body.bucket || "chat-files";
+      const path = body.path;
+
+      if (!path) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "path is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let { data: signedData, error: signErr } = await supabaseAdmin.storage
+        .from(bucket)
+        .createSignedUrl(path, 3600);
+
+      if (signErr && bucket !== "rider-documents") {
+        const fallback = await supabaseAdmin.storage
+          .from("rider-documents")
+          .createSignedUrl(path, 3600);
+        if (fallback.data?.signedUrl) {
+          signedData = fallback.data;
+          signErr = null;
+        }
+      }
+
+      if (signErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: signErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, signedUrl: signedData?.signedUrl }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "send_chat_voice") {
+      const threadId = body.thread_id || body.threadId;
+      const riderId = body.rider_id || body.riderId;
+      const audioPath = body.audio_path || body.audioPath;
+      const durationMs = body.duration_ms || body.durationMs || 0;
+      const mime = body.mime || "audio/m4a";
+      const sizeBytes = body.size_bytes || body.sizeBytes || null;
+      const caption = (body.caption || "").trim() || null;
+
+      if (!threadId || !audioPath) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "thread_id and audio_path are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: insertedMsg, error: sendErr } = await supabaseAdmin
+        .from("chat_messages")
+        .insert({
+          thread_id: threadId,
+          sender_role: "rider",
+          sender_id: riderId || null,
+          kind: "voice",
+          audio_path: audioPath,
+          audio_duration_ms: Math.round(durationMs),
+          audio_mime: mime,
+          audio_size_bytes: sizeBytes,
+          body: caption,
+        })
+        .select()
+        .single();
+
+      if (sendErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: sendErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      await supabaseAdmin
+        .from("chat_threads")
+        .update({ last_message_at: insertedMsg.created_at })
+        .eq("id", threadId);
+
+      return new Response(
+        JSON.stringify({ ok: true, message: insertedMsg }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "send_chat_file") {
+      const threadId = body.thread_id || body.threadId;
+      const riderId = body.rider_id || body.riderId;
+      const filePath = body.file_path || body.filePath;
+      const fileMime = body.file_mime || body.fileMime;
+      const fileName = body.file_name || body.fileName;
+      const fileSizeBytes = body.file_size_bytes || body.fileSizeBytes || null;
+      const caption = (body.caption || "").trim() || null;
+
+      if (!threadId || !filePath || !fileMime) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "thread_id, file_path, and file_mime are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: insertedMsg, error: sendErr } = await supabaseAdmin
+        .from("chat_messages")
+        .insert({
+          thread_id: threadId,
+          sender_role: "rider",
+          sender_id: riderId || null,
+          kind: "file",
+          file_path: filePath,
+          file_mime: fileMime,
+          file_name: fileName || "file",
+          file_size_bytes: fileSizeBytes,
+          body: caption,
+        })
+        .select()
+        .single();
+
+      if (sendErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: sendErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      await supabaseAdmin
+        .from("chat_threads")
+        .update({ last_message_at: insertedMsg.created_at })
+        .eq("id", threadId);
+
+      return new Response(
+        JSON.stringify({ ok: true, message: insertedMsg }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
 
 
 

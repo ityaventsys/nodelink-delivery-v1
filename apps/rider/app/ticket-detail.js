@@ -14,7 +14,7 @@ import {
   Alert,
   Linking,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -29,6 +29,7 @@ import {
   sendTicketMessage,
   sendTicketAttachment,
   sendTicketVoiceNote,
+  getStorageSignedUrl,
   subscribeToTicketMessages,
 } from '../lib/tickets';
 import { supabase } from '../lib/supabaseClient';
@@ -65,23 +66,18 @@ function VoiceBubblePlayer({ payload, isRider }) {
 
   const fetchUrl = async () => {
     if (signedUrl) return signedUrl;
+    if (payload.signedUrl) {
+      setSignedUrl(payload.signedUrl);
+      return payload.signedUrl;
+    }
     try {
       const bucket = payload.bucket || 'chat-voice';
-      const { data, error } = await supabase.storage
-        .from(bucket)
-        .createSignedUrl(payload.path, 3600);
-      if (error || !data?.signedUrl) {
-        // Try fallback bucket
-        const fallback = bucket === 'chat-voice' ? 'rider-documents' : 'chat-voice';
-        const fallbackRes = await supabase.storage.from(fallback).createSignedUrl(payload.path, 3600);
-        if (fallbackRes.data?.signedUrl) {
-          setSignedUrl(fallbackRes.data.signedUrl);
-          return fallbackRes.data.signedUrl;
-        }
-        return null;
+      const url = await getStorageSignedUrl(bucket, payload.path);
+      if (url) {
+        setSignedUrl(url);
+        return url;
       }
-      setSignedUrl(data.signedUrl);
-      return data.signedUrl;
+      return null;
     } catch (_) {
       return null;
     }
@@ -192,22 +188,18 @@ function FileBubbleAttachment({ payload, isRider }) {
 
   const fetchUrl = async () => {
     if (signedUrl) return signedUrl;
+    if (payload.signedUrl) {
+      setSignedUrl(payload.signedUrl);
+      return payload.signedUrl;
+    }
     try {
       const bucket = payload.bucket || (isImage ? 'chat-files' : 'rider-documents');
-      const { data, error } = await supabase.storage
-        .from(bucket)
-        .createSignedUrl(payload.path, 3600);
-      if (error || !data?.signedUrl) {
-        const fallback = bucket === 'chat-files' ? 'rider-documents' : 'chat-files';
-        const fallbackRes = await supabase.storage.from(fallback).createSignedUrl(payload.path, 3600);
-        if (fallbackRes.data?.signedUrl) {
-          setSignedUrl(fallbackRes.data.signedUrl);
-          return fallbackRes.data.signedUrl;
-        }
-        return null;
+      const url = await getStorageSignedUrl(bucket, payload.path);
+      if (url) {
+        setSignedUrl(url);
+        return url;
       }
-      setSignedUrl(data.signedUrl);
-      return data.signedUrl;
+      return null;
     } catch (_) {
       return null;
     }
@@ -273,6 +265,7 @@ function FileBubbleAttachment({ payload, isRider }) {
 }
 
 export default function TicketDetailScreen() {
+  const insets = useSafeAreaInsets();
   const { ticketId } = useLocalSearchParams();
   const [ticket, setTicket] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -287,6 +280,18 @@ export default function TicketDetailScreen() {
   const timerRef = useRef(null);
 
   const scrollViewRef = useRef(null);
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => {
+        setTimeout(() => {
+          scrollViewRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+      }
+    );
+    return () => showSub.remove();
+  }, []);
 
   const loadData = useCallback(async () => {
     if (!ticketId) return;
@@ -488,39 +493,39 @@ export default function TicketDetailScreen() {
   }, [messages]);
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={0}
-    >
-      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-        {/* Header */}
-        <View style={styles.header}>
-          <Pressable
-            onPress={() => router.back()}
-            hitSlop={12}
-            style={styles.backBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Go back"
-          >
-            <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
-          </Pressable>
-          <View style={styles.headerTitles}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {ticket?.subject || 'Ticket Thread'}
-            </Text>
-            <Text style={styles.headerSub}>
-              Status: {ticket?.status ? ticket.status.replace(/_/g, ' ') : 'open'}
-            </Text>
-          </View>
-          {ticket?.status ? (
-            <StatusPill
-              label={ticket.status.replace(/_/g, ' ')}
-              variant={ticket.status === 'resolved' ? 'green' : ticket.status === 'open' ? 'orange' : 'blue'}
-            />
-          ) : null}
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      {/* Header */}
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={12}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
+        </Pressable>
+        <View style={styles.headerTitles}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {ticket?.subject || 'Ticket Thread'}
+          </Text>
+          <Text style={styles.headerSub}>
+            Status: {ticket?.status ? ticket.status.replace(/_/g, ' ') : 'open'}
+          </Text>
         </View>
+        {ticket?.status ? (
+          <StatusPill
+            label={ticket.status.replace(/_/g, ' ')}
+            variant={ticket.status === 'resolved' ? 'green' : ticket.status === 'open' ? 'orange' : 'blue'}
+          />
+        ) : null}
+      </View>
 
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      >
         {/* Chat Area containing Doodle Background and ScrollView */}
         <View style={styles.chatArea}>
           <ChatDoodleBackground />
@@ -619,7 +624,7 @@ export default function TicketDetailScreen() {
 
         {/* Input Bar or Active Recording Bar */}
         {isRecording ? (
-          <View style={styles.recordingBar}>
+          <View style={[styles.recordingBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
             <Pressable
               style={styles.recordingCancelBtn}
               onPress={cancelRecording}
@@ -642,7 +647,7 @@ export default function TicketDetailScreen() {
             </Pressable>
           </View>
         ) : (
-          <View style={styles.inputBar}>
+          <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
             <Pressable
               style={styles.actionBtn}
               accessibilityLabel="Attach photo or document"
@@ -695,12 +700,13 @@ export default function TicketDetailScreen() {
             )}
           </View>
         )}
-      </SafeAreaView>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   root: { flex: 1, backgroundColor: colors.bg },
   safe: { flex: 1, backgroundColor: colors.bg },
   header: {
