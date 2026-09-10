@@ -27,13 +27,11 @@ export default function Welcome() {
       <View style={styles.atmosphere} />
       <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
         <View style={styles.content}>
-          <View style={styles.logoCard}>
-            <Image
-              source={require('../../assets/riderappicon.png')}
-              style={styles.logo}
-              resizeMode="contain"
-            />
-          </View>
+          <Image
+            source={require('../../assets/riderappicon.png')}
+            style={styles.logo}
+            resizeMode="contain"
+          />
           <BrandText rider style={styles.brand} />
           <Text style={styles.title}>Deliver with speed.{'\n'}Earn with clarity.</Text>
           <Text style={styles.sub}>
@@ -83,31 +81,19 @@ export default function Welcome() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
+  root: { flex: 1, backgroundColor: colors.white },
   atmosphere: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#F0FDF4',
-    opacity: 0.8,
+    backgroundColor: '#F8FAFC',
   },
   safe: { flex: 1, paddingHorizontal: spacing.xl },
   content: { flex: 1, justifyContent: 'center' },
-  logoCard: {
-    width: 88,
-    height: 88,
-    borderRadius: 24,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.md,
-    shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    elevation: 4,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+  logo: {
+    width: 64,
+    height: 64,
+    borderRadius: 18,
+    marginBottom: spacing.sm,
   },
-  logo: { width: 68, height: 68 },
   brand: { fontSize: 16, fontWeight: '700', color: colors.green },
   title: {
     ...typography.display,

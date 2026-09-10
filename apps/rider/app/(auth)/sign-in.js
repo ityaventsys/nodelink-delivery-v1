@@ -147,6 +147,11 @@ export default function SignIn() {
           </View>
 
           <View style={styles.header}>
+            <Image
+              source={require('../../assets/riderappicon.png')}
+              style={styles.headerLogo}
+              resizeMode="contain"
+            />
             <Text style={styles.title}>Welcome back</Text>
             <Text style={styles.sub}>
               Enter your registered phone number and 6-digit PIN to access dispatch.
@@ -196,15 +201,17 @@ export default function SignIn() {
             </Button>
           </View>
 
-          <View style={styles.joinRow}>
-            <Text style={styles.joinPrompt}>New to NodeLink Partner Fleet?</Text>
-            <Button
-              variant="ghost"
-              onPress={() => router.push('/(onboarding)/phone')}
-              style={styles.joinButton}
-            >
-              Join as rider
-            </Button>
+          {/* Footer pinned with generous spacing */}
+          <View style={styles.footer}>
+            <Text style={styles.footerText}>
+              New to NodeLink service?{' '}
+              <Text
+                style={styles.footerLink}
+                onPress={() => router.push('/(onboarding)/phone')}
+              >
+                Register as rider
+              </Text>
+            </Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -242,6 +249,12 @@ const styles = StyleSheet.create({
   },
   brand: { fontSize: 16, fontWeight: '700', color: colors.green },
   header: { marginBottom: spacing.xl },
+  headerLogo: {
+    width: 60,
+    height: 60,
+    borderRadius: 16,
+    marginBottom: spacing.md,
+  },
   title: {
     fontSize: 28,
     fontWeight: '800',
@@ -256,10 +269,11 @@ const styles = StyleSheet.create({
   },
   form: {
     width: '100%',
+    marginTop: spacing.sm,
   },
   cta: {
-    marginTop: spacing.md,
-    borderRadius: 14,
+    marginTop: spacing.xl,
+    borderRadius: 16,
     backgroundColor: '#10B981',
   },
   alert: {
@@ -274,7 +288,20 @@ const styles = StyleSheet.create({
     borderColor: '#FECACA',
   },
   errorText: { flex: 1, fontSize: 13, color: colors.danger, lineHeight: 18 },
-  joinRow: { alignItems: 'center', marginTop: spacing.xxl },
-  joinPrompt: { color: '#64748B', fontSize: 13, marginBottom: spacing.xs },
-  joinButton: { minHeight: 44, borderRadius: 14, borderColor: '#CBD5E1' },
+  footer: {
+    marginTop: 'auto',
+    paddingTop: 48,
+    paddingBottom: spacing.md,
+    alignItems: 'center',
+  },
+  footerText: {
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  footerLink: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.green,
+  },
 });
