@@ -124,7 +124,6 @@ export default function SignIn() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <View style={styles.atmosphere} />
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -148,21 +147,14 @@ export default function SignIn() {
           </View>
 
           <View style={styles.header}>
-            <View style={styles.logoCard}>
-              <Image
-                source={require('../../assets/riderappicon.png')}
-                style={styles.logo}
-                resizeMode="contain"
-              />
-            </View>
             <Text style={styles.title}>Welcome back</Text>
             <Text style={styles.sub}>
               Enter your registered phone number and 6-digit PIN to access dispatch.
             </Text>
           </View>
 
-          {/* Form Card */}
-          <View style={styles.formCard}>
+          {/* Form */}
+          <View style={styles.form}>
             <Field
               label="Phone number"
               value={phone}
@@ -221,31 +213,25 @@ export default function SignIn() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  atmosphere: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#F0FDF4',
-    opacity: 0.6,
-  },
+  safe: { flex: 1, backgroundColor: '#FFFFFF' },
   flex: { flex: 1 },
   content: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.md,
     paddingBottom: spacing.xl,
     flexGrow: 1,
-    justifyContent: 'center',
   },
   navRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.md,
+    marginBottom: spacing.xl,
   },
   backBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.white,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#F8FAFC',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -254,69 +240,41 @@ const styles = StyleSheet.create({
   backBtnPressed: {
     backgroundColor: '#F1F5F9',
   },
-  brand: { fontSize: 15, fontWeight: '700', color: colors.green },
-  header: { alignItems: 'center', marginBottom: spacing.lg },
-  logoCard: {
-    width: 72,
-    height: 72,
-    borderRadius: 20,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.sm,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
-    elevation: 3,
-  },
-  logo: { width: 54, height: 54 },
+  brand: { fontSize: 16, fontWeight: '700', color: colors.green },
+  header: { marginBottom: spacing.xl },
   title: {
-    ...typography.display,
-    fontSize: 26,
-    color: colors.charcoal,
-    marginTop: spacing.xs,
-    textAlign: 'center',
-    letterSpacing: -0.3,
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#0F172A',
+    letterSpacing: -0.5,
   },
   sub: {
-    ...typography.body,
     fontSize: 14,
     color: '#64748B',
-    marginTop: 6,
-    textAlign: 'center',
-    paddingHorizontal: spacing.md,
+    marginTop: 8,
     lineHeight: 20,
   },
-  formCard: {
-    backgroundColor: colors.white,
-    borderRadius: 22,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
+  form: {
+    width: '100%',
   },
   cta: {
     marginTop: spacing.md,
     borderRadius: 14,
+    backgroundColor: '#10B981',
   },
   alert: {
-    backgroundColor: colors.softDanger,
+    backgroundColor: '#FEF2F2',
     borderRadius: radius.md,
     padding: spacing.md,
     marginBottom: spacing.sm,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
   errorText: { flex: 1, fontSize: 13, color: colors.danger, lineHeight: 18 },
-  joinRow: { alignItems: 'center', marginTop: spacing.xl },
+  joinRow: { alignItems: 'center', marginTop: spacing.xxl },
   joinPrompt: { color: '#64748B', fontSize: 13, marginBottom: spacing.xs },
   joinButton: { minHeight: 44, borderRadius: 14, borderColor: '#CBD5E1' },
 });

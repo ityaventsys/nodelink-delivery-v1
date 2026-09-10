@@ -1,5 +1,28 @@
 # Supabase (phase 1)
 
+## CLI workflow
+
+The Supabase CLI is installed separately from the Node workspace. Run these commands from the repository root:
+
+```bash
+npm run supabase:version
+npm run supabase:status
+npm run supabase:start
+npm run supabase:stop
+npm run supabase:migration -- add_rider_presence_policy
+npm run supabase:db:push
+npm run supabase:db:pull
+npm run supabase:types
+```
+
+The local project configuration is `supabase/config.toml`. Link it to the remote project before using `db push`, `db pull`, or `types` against production:
+
+```bash
+supabase link --project-ref YOUR_PROJECT_REF
+```
+
+Never commit database passwords, service-role keys, or generated `.temp` files.
+
 Do this before wiring real auth or maps.
 
 Same project for webhook, client, and rider.
