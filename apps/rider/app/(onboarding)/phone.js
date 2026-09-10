@@ -9,7 +9,6 @@ import {
   Image,
   Pressable,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { looksLikePhoneNumber } from '@nodelink/shared';
@@ -52,29 +51,17 @@ export default function Phone() {
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {/* Top Bar Navigation */}
-          <View style={styles.navRow}>
-            <Pressable
-              onPress={() => router.back()}
-              style={({ pressed }) => [styles.backBtn, pressed && styles.backBtnPressed]}
-              hitSlop={12}
-            >
-              <Ionicons name="arrow-back" size={20} color={colors.charcoal} />
-            </Pressable>
-          </View>
-
-          {/* Header with polished app icon and brand text */}
-          <View style={styles.header}>
+        {/* Header with polished app icon and brand text */}
+        <View style={styles.header}>
             <Image
               source={require('../../assets/riderappicon.png')}
               style={styles.headerLogo}
@@ -155,37 +142,16 @@ export default function Phone() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#FFFFFF' },
-  flex: { flex: 1 },
+  flex: { flex: 1, backgroundColor: colors.surface },
   content: {
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
     paddingBottom: spacing.xl,
     flexGrow: 1,
-  },
-  navRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.xl,
-  },
-  backBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#F8FAFC',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  backBtnPressed: {
-    backgroundColor: '#F1F5F9',
   },
   header: { marginBottom: spacing.xl },
   headerLogo: {
