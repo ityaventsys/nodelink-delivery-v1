@@ -82,12 +82,33 @@ export default function ActiveJobScreen() {
   const [navigating, setNavigating] = useState(false);
   const [copied, setCopied] = useState(false);
   const [mapTheme, setMapTheme] = useState('dark');
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   const mapRef = useRef(null);
   const currentRegionRef = useRef(null);
   const insets = useSafeAreaInsets();
 
   useEffect(() => subscribe(setState), []);
+
+  // Poll / check unread customer messages for active order
+  useEffect(() => {
+    const currentOrderId = state.activeOrder?.id;
+    if (!currentOrderId) return;
+    let isMounted = true;
+    const checkUnread = async () => {
+      try {
+        const { getUnreadChatCount } = await import('../lib/orderChat');
+        const count = await getUnreadChatCount({ orderId: currentOrderId });
+        if (isMounted) setUnreadChatCount(count);
+      } catch (_) {}
+    };
+    checkUnread();
+    const interval = setInterval(checkUnread, 4000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [state.activeOrder?.id]);
 
   // Track and broadcast location continuously to portal and customer
   useEffect(() => {
@@ -269,30 +290,18 @@ export default function ActiveJobScreen() {
     );
   };
 
-  // Quick WhatsApp / SMS message to receiver
-  const handleMessageCustomer = () => {
-    if (!receiverPhone) {
-      Alert.alert('No phone number', 'Receiver phone number is not available for this delivery.');
-      return;
-    }
-    const cleanDigits = String(receiverPhone).replace(/\D/g, '');
-    const phoneWithCountry = cleanDigits.startsWith('234')
-      ? cleanDigits
-      : '234' + cleanDigits.replace(/^0+/, '');
-    const message = encodeURIComponent(`Hello, this is your NodeLink delivery rider for order #${orderRef}. I am on my way with your package.`);
-    const waUrl = `whatsapp://send?phone=${phoneWithCountry}&text=${message}`;
-    const smsUrl = `sms:${receiverPhone}?body=${message}`;
-
-    Linking.canOpenURL(waUrl)
-      .then((supported) => {
-        if (supported) return Linking.openURL(waUrl);
-        return Linking.openURL(smsUrl);
-      })
-      .catch(() => {
-        Linking.openURL(smsUrl).catch(() => {
-          Alert.alert('Unable to open messaging application');
-        });
-      });
+  // Navigate to live in-app Order Chat with customer
+  const handleChatCustomer = () => {
+    if (!order?.id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({
+      pathname: '/order-chat',
+      params: {
+        orderId: order.id,
+        orderRef: order.reference || orderRef,
+        customerName: order.customer_name || 'Customer',
+      },
+    });
   };
 
   // Re-center map perspective on rider location or route destination
@@ -724,16 +733,41 @@ export default function ActiveJobScreen() {
             </View>
           </View>
 
-          {/* Receiver Section with Phone Dialer */}
+          {/* Receiver Section with In-App Chat and Call */}
           <View style={styles.section}>
             <View style={styles.locationRow}>
               <View style={[styles.locationIcon, { backgroundColor: colors.softBlue }]}>
                 <Ionicons name={icons.person} size={20} color={colors.blue} />
               </View>
               <View style={styles.locationText}>
-                <Text style={[styles.sectionLabel, { color: colors.blue }]}>Receiver</Text>
-                <Text style={styles.receiverName}>{receiverPhone || 'Receiver'}</Text>
+                <Text style={[styles.sectionLabel, { color: colors.blue }]}>Customer / Receiver</Text>
+                <Text style={styles.receiverName}>{order.customer_name || receiverPhone || 'Customer'}</Text>
                 {receiverPhone ? <Text style={styles.phone}>{receiverPhone}</Text> : null}
+              </View>
+              <View style={styles.receiverActionIcons}>
+                <Pressable
+                  onPress={handleChatCustomer}
+                  style={[styles.receiverMiniBtn, unreadChatCount > 0 && { backgroundColor: '#EFF6FF', borderColor: colors.blue }]}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chat with customer"
+                >
+                  <Ionicons name="chatbubble-ellipses" size={18} color={colors.blue} />
+                  {unreadChatCount > 0 ? (
+                    <View style={styles.miniBadge}>
+                      <Text style={styles.miniBadgeText}>{unreadChatCount}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+                <Pressable
+                  onPress={handleCallCustomer}
+                  style={[styles.receiverMiniBtn, { backgroundColor: colors.softGreen, borderColor: colors.softGreen }]}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Call customer"
+                >
+                  <Ionicons name="call" size={18} color={colors.green} />
+                </Pressable>
               </View>
             </View>
           </View>
@@ -741,7 +775,7 @@ export default function ActiveJobScreen() {
           {/* Action CTAs:
               - If assigned: "Pick Up & Begin Transit" (primary) + "Reject Order" (danger outline)
               - If in_transit: "Complete Delivery" (primary)
-              - Call receiver (opens phone dialer with number)
+              - Chat with Customer & Voice Call
           */}
           <View style={styles.actionsContainer}>
             {status === 'assigned' && !isAccepted ? (
@@ -798,14 +832,49 @@ export default function ActiveJobScreen() {
               />
             ) : null}
 
-            <Button
-              onPress={handleCallCustomer}
-              variant="secondary"
-              style={styles.callButton}
-              icon={<Ionicons name={icons.call} size={18} color={colors.green} />}
-            >
-              Call receiver
-            </Button>
+            {/* Dual Communication CTAs: In-App Chat + Voice Call */}
+            <View style={styles.contactRow}>
+              <Pressable
+                onPress={handleChatCustomer}
+                style={[
+                  styles.chatActionBtn,
+                  unreadChatCount > 0 && styles.chatActionBtnHighlight,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Chat with customer"
+              >
+                <View style={styles.chatActionInner}>
+                  <Ionicons
+                    name="chatbubbles"
+                    size={19}
+                    color={unreadChatCount > 0 ? colors.white : colors.charcoal}
+                  />
+                  <Text
+                    style={[
+                      styles.chatActionText,
+                      unreadChatCount > 0 && styles.chatActionTextHighlight,
+                    ]}
+                  >
+                    Chat with Customer
+                  </Text>
+                </View>
+                {unreadChatCount > 0 ? (
+                  <View style={styles.unreadCountPill}>
+                    <Text style={styles.unreadCountPillText}>{unreadChatCount}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+
+              <Pressable
+                onPress={handleCallCustomer}
+                style={styles.callActionBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Call customer"
+              >
+                <Ionicons name={icons.call} size={19} color={colors.green} />
+                <Text style={styles.callActionText}>Voice Call</Text>
+              </Pressable>
+            </View>
 
             <Button
               onPress={() => {
@@ -1070,6 +1139,108 @@ const styles = StyleSheet.create({
   },
   commButton: {
     flex: 1,
+  },
+  receiverActionIcons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginLeft: spacing.sm,
+  },
+  receiverMiniBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  miniBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    backgroundColor: colors.red,
+    borderRadius: 9,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  miniBadgeText: {
+    color: colors.white,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  contactRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    width: '100%',
+  },
+  chatActionBtn: {
+    flex: 1.25,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: radius.md,
+    paddingVertical: 13,
+    paddingHorizontal: 10,
+  },
+  chatActionBtnHighlight: {
+    backgroundColor: colors.blue,
+    borderColor: colors.blue,
+  },
+  chatActionInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chatActionText: {
+    ...typography.bodyStrong,
+    fontSize: 13,
+    color: colors.charcoal,
+  },
+  chatActionTextHighlight: {
+    color: colors.white,
+  },
+  callActionBtn: {
+    flex: 0.95,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.softGreen,
+    borderWidth: 1.5,
+    borderColor: colors.softGreen,
+    borderRadius: radius.md,
+    paddingVertical: 13,
+    paddingHorizontal: 10,
+  },
+  callActionText: {
+    ...typography.bodyStrong,
+    fontSize: 13,
+    color: colors.green,
+  },
+  unreadCountPill: {
+    backgroundColor: colors.red,
+    borderRadius: 10,
+    minWidth: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    marginLeft: 4,
+  },
+  unreadCountPillText: {
+    color: colors.white,
+    fontSize: 10,
+    fontWeight: '700',
   },
   recenterFab: {
     position: 'absolute',

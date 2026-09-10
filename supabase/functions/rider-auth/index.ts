@@ -54,6 +54,203 @@ Deno.serve(async (req) => {
 
     const action = body.action || "login";
 
+    // =========================================================================
+    // CHAT ACTIONS: Order-linked Customer <-> Rider Messaging
+    // =========================================================================
+    if (action === "get_or_create_order_thread") {
+      const orderId = body.order_id || body.orderId;
+      const riderId = body.rider_id || body.riderId;
+      let customerId = body.customer_id || body.customerId;
+
+      if (!orderId) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "order_id is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // If customer_id not passed, fetch from orders
+      if (!customerId) {
+        const { data: ord } = await supabaseAdmin
+          .from("orders")
+          .select("customer_id, assigned_rider_id")
+          .eq("id", orderId)
+          .maybeSingle();
+        if (ord?.customer_id) {
+          customerId = ord.customer_id;
+        }
+      }
+
+      // 1. Try to find existing thread for this order
+      const { data: existingThread } = await supabaseAdmin
+        .from("chat_threads")
+        .select("*")
+        .eq("order_id", orderId)
+        .eq("kind", "rider")
+        .maybeSingle();
+
+      if (existingThread) {
+        return new Response(
+          JSON.stringify({ ok: true, thread: existingThread }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // 2. Create new thread
+      const { data: newThread, error: createErr } = await supabaseAdmin
+        .from("chat_threads")
+        .insert({
+          order_id: orderId,
+          rider_id: riderId || null,
+          customer_id: customerId,
+          kind: "rider",
+        })
+        .select()
+        .maybeSingle();
+
+      if (createErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: createErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, thread: newThread }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "get_chat_messages") {
+      const threadId = body.thread_id || body.threadId;
+      if (!threadId) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "thread_id is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: messages, error: mErr } = await supabaseAdmin
+        .from("chat_messages")
+        .select("*")
+        .eq("thread_id", threadId)
+        .order("created_at", { ascending: true });
+
+      if (mErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: mErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, messages: messages || [] }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "send_chat_message") {
+      const threadId = body.thread_id || body.threadId;
+      const riderId = body.rider_id || body.riderId;
+      const messageBody = (body.body || body.message || "").trim();
+      const kind = body.kind || "text";
+
+      if (!threadId || !messageBody) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "thread_id and body are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: insertedMsg, error: sendErr } = await supabaseAdmin
+        .from("chat_messages")
+        .insert({
+          thread_id: threadId,
+          sender_role: "rider",
+          sender_id: riderId || null,
+          body: messageBody,
+          kind: kind,
+        })
+        .select()
+        .single();
+
+      if (sendErr) {
+        return new Response(
+          JSON.stringify({ ok: false, error: sendErr.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // Bump last_message_at on thread
+      await supabaseAdmin
+        .from("chat_threads")
+        .update({ last_message_at: insertedMsg.created_at })
+        .eq("id", threadId);
+
+      return new Response(
+        JSON.stringify({ ok: true, message: insertedMsg }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "mark_chat_read") {
+      const threadId = body.thread_id || body.threadId;
+      if (!threadId) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "thread_id is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { error: markErr } = await supabaseAdmin
+        .from("chat_messages")
+        .update({ read_at: new Date().toISOString() })
+        .eq("thread_id", threadId)
+        .eq("sender_role", "customer")
+        .is("read_at", null);
+
+      return new Response(
+        JSON.stringify({ ok: !markErr, error: markErr?.message }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "get_unread_chat_count") {
+      const orderId = body.order_id || body.orderId;
+      const threadId = body.thread_id || body.threadId;
+
+      let targetThreadId = threadId;
+      if (!targetThreadId && orderId) {
+        const { data: th } = await supabaseAdmin
+          .from("chat_threads")
+          .select("id")
+          .eq("order_id", orderId)
+          .eq("kind", "rider")
+          .maybeSingle();
+        targetThreadId = th?.id;
+      }
+
+      if (!targetThreadId) {
+        return new Response(
+          JSON.stringify({ ok: true, count: 0, thread_id: null }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { count, error: cErr } = await supabaseAdmin
+        .from("chat_messages")
+        .select("*", { count: "exact", head: true })
+        .eq("thread_id", targetThreadId)
+        .eq("sender_role", "customer")
+        .is("read_at", null);
+
+      return new Response(
+        JSON.stringify({ ok: true, count: count || 0, thread_id: targetThreadId }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+
 
 
     if (action === "save_push_token") {
