@@ -118,7 +118,8 @@ export default function Home() {
 
     supabase.auth.getSession().then(({ data }) => {
       if (data?.session?.user) {
-        console.log('[Auth] Active Supabase session for rider uid:', data.session.user.id, 'phone:', data.session.user.phone);
+        const ph = data.session.user.phone || data.session.user.user_metadata?.phone || 'attached';
+        console.log('[Auth] Active Supabase session for rider uid:', data.session.user.id, 'phone:', ph);
       } else {
         console.log('[Auth] Warning: No active Supabase JWT session held by supabase-js');
       }

@@ -494,7 +494,29 @@ export default function OrderChatScreen() {
     };
   }, [thread?.id, isExpired]);
 
-  // Auto scroll to bottom when messages update
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  // Auto scroll to bottom when messages update or keyboard opens
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, () => {
+      setIsKeyboardVisible(true);
+      setTimeout(() => {
+        flatListRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setIsKeyboardVisible(false);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (messages.length > 0) {
       setTimeout(() => {
@@ -767,50 +789,50 @@ export default function OrderChatScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.root} edges={['top']}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Pressable
-          style={styles.backBtn}
-          onPress={() => router.back()}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Ionicons name="chevron-back" size={24} color={colors.charcoal} />
-        </Pressable>
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={0}
+    >
+      <SafeAreaView style={styles.root} edges={['top']}>
+        {/* Header */}
+        <View style={styles.header}>
+          <Pressable
+            style={styles.backBtn}
+            onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Ionicons name="chevron-back" size={24} color={colors.charcoal} />
+          </Pressable>
 
-        <View style={styles.headerTitleWrap}>
-          <View style={styles.customerRow}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {customerName}
-            </Text>
-            <View style={styles.roleBadge}>
-              <Text style={styles.roleBadgeText}>Customer</Text>
+          <View style={styles.headerTitleWrap}>
+            <View style={styles.customerRow}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {customerName}
+              </Text>
+              <View style={styles.roleBadge}>
+                <Text style={styles.roleBadgeText}>Customer</Text>
+              </View>
             </View>
+            <Text style={styles.headerSubtitle}>
+              {orderRef ? `Order ${orderRef}` : 'Delivery Chat'} · {isClosed ? 'Closed' : 'Active'}
+            </Text>
           </View>
-          <Text style={styles.headerSubtitle}>
-            {orderRef ? `Order ${orderRef}` : 'Delivery Chat'} · {isClosed ? 'Closed' : 'Active'}
-          </Text>
+
+          {!isClosed && !isExpired && (
+            <Pressable
+              style={styles.callHeaderBtn}
+              onPress={handleCallCustomer}
+              accessibilityRole="button"
+              accessibilityLabel="Call Customer"
+            >
+              <Ionicons name="call" size={18} color={colors.white} />
+            </Pressable>
+          )}
         </View>
 
-        {!isClosed && !isExpired && (
-          <Pressable
-            style={styles.callHeaderBtn}
-            onPress={handleCallCustomer}
-            accessibilityRole="button"
-            accessibilityLabel="Call Customer"
-          >
-            <Ionicons name="call" size={18} color={colors.white} />
-          </Pressable>
-        )}
-      </View>
-
-      {/* Main Chat Flow */}
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
+        {/* Main Chat Flow */}
         <View style={styles.chatArea}>
           <ChatDoodleBackground />
 
@@ -848,6 +870,7 @@ export default function OrderChatScreen() {
               data={messages}
               keyExtractor={(item, index) => (item?.id ? String(item.id) : `msg-${index}`)}
               renderItem={renderItem}
+              style={styles.flex}
               contentContainerStyle={styles.listContent}
               onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
               showsVerticalScrollIndicator={false}
@@ -858,7 +881,7 @@ export default function OrderChatScreen() {
 
           {/* Closed Delivery Notice Banner OR Input Composer */}
           {isClosed && !isExpired ? (
-            <View style={[styles.closedFooter, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+            <View style={[styles.closedFooter, { paddingBottom: isKeyboardVisible ? 10 : Math.max(insets.bottom, 14) }]}>
               <Ionicons name="lock-closed" size={16} color="#64748B" style={{ marginRight: 8 }} />
               <Text style={styles.closedFooterText}>
                 This delivery is completed · Conversation is view-only
@@ -888,7 +911,7 @@ export default function OrderChatScreen() {
 
               {/* Input Bar or Active Recording Bar */}
               {isRecording ? (
-                <View style={[styles.recordingBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+                <View style={[styles.recordingBar, { paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, spacing.sm) }]}>
                   <Pressable
                     style={styles.recordingCancelBtn}
                     onPress={cancelRecording}
@@ -911,7 +934,7 @@ export default function OrderChatScreen() {
                   </Pressable>
                 </View>
               ) : (
-                <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+                <View style={[styles.inputBar, { paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 10) }]}>
                   <Pressable
                     style={styles.actionBtn}
                     accessibilityLabel="Attach photo or document"
@@ -963,8 +986,8 @@ export default function OrderChatScreen() {
             </>
           )}
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </KeyboardAvoidingView>
   );
 }
 

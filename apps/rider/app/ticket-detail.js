@@ -281,16 +281,26 @@ export default function TicketDetailScreen() {
 
   const scrollViewRef = useRef(null);
 
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
   useEffect(() => {
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => {
-        setTimeout(() => {
-          scrollViewRef.current?.scrollToEnd({ animated: true });
-        }, 100);
-      }
-    );
-    return () => showSub.remove();
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, () => {
+      setIsKeyboardVisible(true);
+      setTimeout(() => {
+        scrollViewRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setIsKeyboardVisible(false);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
   }, []);
 
   const loadData = useCallback(async () => {
@@ -493,39 +503,39 @@ export default function TicketDetailScreen() {
   }, [messages]);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={12}
-          style={styles.backBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
-        </Pressable>
-        <View style={styles.headerTitles}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {ticket?.subject || 'Ticket Thread'}
-          </Text>
-          <Text style={styles.headerSub}>
-            Status: {ticket?.status ? ticket.status.replace(/_/g, ' ') : 'open'}
-          </Text>
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={0}
+    >
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        {/* Header */}
+        <View style={styles.header}>
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={12}
+            style={styles.backBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+          >
+            <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
+          </Pressable>
+          <View style={styles.headerTitles}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {ticket?.subject || 'Ticket Thread'}
+            </Text>
+            <Text style={styles.headerSub}>
+              Status: {ticket?.status ? ticket.status.replace(/_/g, ' ') : 'open'}
+            </Text>
+          </View>
+          {ticket?.status ? (
+            <StatusPill
+              label={ticket.status.replace(/_/g, ' ')}
+              variant={ticket.status === 'resolved' ? 'green' : ticket.status === 'open' ? 'orange' : 'blue'}
+            />
+          ) : null}
         </View>
-        {ticket?.status ? (
-          <StatusPill
-            label={ticket.status.replace(/_/g, ' ')}
-            variant={ticket.status === 'resolved' ? 'green' : ticket.status === 'open' ? 'orange' : 'blue'}
-          />
-        ) : null}
-      </View>
 
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
         {/* Chat Area containing Doodle Background and ScrollView */}
         <View style={styles.chatArea}>
           <ChatDoodleBackground />
@@ -624,7 +634,7 @@ export default function TicketDetailScreen() {
 
         {/* Input Bar or Active Recording Bar */}
         {isRecording ? (
-          <View style={[styles.recordingBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+          <View style={[styles.recordingBar, { paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, spacing.sm) }]}>
             <Pressable
               style={styles.recordingCancelBtn}
               onPress={cancelRecording}
@@ -647,7 +657,7 @@ export default function TicketDetailScreen() {
             </Pressable>
           </View>
         ) : (
-          <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+          <View style={[styles.inputBar, { paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 10) }]}>
             <Pressable
               style={styles.actionBtn}
               accessibilityLabel="Attach photo or document"
@@ -700,8 +710,8 @@ export default function TicketDetailScreen() {
             )}
           </View>
         )}
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </KeyboardAvoidingView>
   );
 }
 

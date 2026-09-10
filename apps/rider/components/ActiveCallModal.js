@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { colors, spacing, radius, typography } from '../lib/theme';
+import { colors, spacing, radius } from '../lib/theme';
 import { activeCallManager } from '../lib/activeCallManager';
 
 const { width } = Dimensions.get('window');
@@ -25,22 +25,32 @@ function formatDuration(totalSeconds) {
 
 export function ActiveCallModal() {
   const [callState, setCallState] = useState(activeCallManager.getState());
+  const [isMinimized, setIsMinimized] = useState(false);
 
-  // Animation refs
-  const pulseAnim1 = useRef(new Animated.Value(1)).current;
-  const pulseAnim2 = useRef(new Animated.Value(1)).current;
-  const pulseAnim3 = useRef(new Animated.Value(1)).current;
+  // Animation refs for ringing pulse
+  const pulse1 = useRef(new Animated.Value(1)).current;
+  const pulse2 = useRef(new Animated.Value(1)).current;
+  const pulse3 = useRef(new Animated.Value(1)).current;
 
-  // Waveform bar animated values
-  const wave1 = useRef(new Animated.Value(0.3)).current;
-  const wave2 = useRef(new Animated.Value(0.7)).current;
-  const wave3 = useRef(new Animated.Value(0.4)).current;
-  const wave4 = useRef(new Animated.Value(0.9)).current;
-  const wave5 = useRef(new Animated.Value(0.5)).current;
+  // 9-Bar Dynamic Audio Waveform values
+  const waves = [
+    useRef(new Animated.Value(0.3)).current,
+    useRef(new Animated.Value(0.7)).current,
+    useRef(new Animated.Value(0.4)).current,
+    useRef(new Animated.Value(0.9)).current,
+    useRef(new Animated.Value(1.0)).current,
+    useRef(new Animated.Value(0.6)).current,
+    useRef(new Animated.Value(0.8)).current,
+    useRef(new Animated.Value(0.4)).current,
+    useRef(new Animated.Value(0.5)).current,
+  ];
 
   useEffect(() => {
     const unsubscribe = activeCallManager.subscribe((state) => {
       setCallState({ ...state });
+      if (!state.visible) {
+        setIsMinimized(false);
+      }
     });
     return unsubscribe;
   }, []);
@@ -53,8 +63,8 @@ export function ActiveCallModal() {
           Animated.sequence([
             Animated.delay(delay),
             Animated.timing(anim, {
-              toValue: 1.45,
-              duration: 1600,
+              toValue: 1.5,
+              duration: 1700,
               useNativeDriver: true,
             }),
             Animated.timing(anim, {
@@ -66,9 +76,9 @@ export function ActiveCallModal() {
         );
       };
 
-      const loop1 = createPulse(pulseAnim1, 0);
-      const loop2 = createPulse(pulseAnim2, 400);
-      const loop3 = createPulse(pulseAnim3, 800);
+      const loop1 = createPulse(pulse1, 0);
+      const loop2 = createPulse(pulse2, 420);
+      const loop3 = createPulse(pulse3, 840);
 
       loop1.start();
       loop2.start();
@@ -80,50 +90,40 @@ export function ActiveCallModal() {
         loop3.stop();
       };
     } else {
-      pulseAnim1.setValue(1);
-      pulseAnim2.setValue(1);
-      pulseAnim3.setValue(1);
+      pulse1.setValue(1);
+      pulse2.setValue(1);
+      pulse3.setValue(1);
     }
   }, [callState.status]);
 
-  // Audio Waveform modulation when connected
+  // 9-Bar Audio Equalizer animation when connected
   useEffect(() => {
     if (callState.status === 'connected' || callState.status === 'accepted') {
-      const animateBar = (anim, minVal, maxVal, dur) => {
+      const durations = [320, 480, 360, 520, 410, 490, 370, 440, 390];
+      const maxHeights = [0.85, 1.0, 0.75, 0.95, 1.0, 0.8, 0.9, 0.7, 0.8];
+      const minHeights = [0.2, 0.3, 0.15, 0.25, 0.3, 0.2, 0.25, 0.15, 0.2];
+
+      const anims = waves.map((w, idx) => {
         return Animated.loop(
           Animated.sequence([
-            Animated.timing(anim, {
-              toValue: maxVal,
-              duration: dur,
+            Animated.timing(w, {
+              toValue: maxHeights[idx],
+              duration: durations[idx],
               useNativeDriver: true,
             }),
-            Animated.timing(anim, {
-              toValue: minVal,
-              duration: dur,
+            Animated.timing(w, {
+              toValue: minHeights[idx],
+              duration: durations[idx],
               useNativeDriver: true,
             }),
           ])
         );
-      };
+      });
 
-      const w1 = animateBar(wave1, 0.2, 0.9, 320);
-      const w2 = animateBar(wave2, 0.3, 1.0, 420);
-      const w3 = animateBar(wave3, 0.2, 0.7, 360);
-      const w4 = animateBar(wave4, 0.4, 1.0, 480);
-      const w5 = animateBar(wave5, 0.2, 0.8, 390);
-
-      w1.start();
-      w2.start();
-      w3.start();
-      w4.start();
-      w5.start();
+      anims.forEach((a) => a.start());
 
       return () => {
-        w1.stop();
-        w2.stop();
-        w3.stop();
-        w4.stop();
-        w5.stop();
+        anims.forEach((a) => a.stop());
       };
     }
   }, [callState.status]);
@@ -149,23 +149,23 @@ export function ActiveCallModal() {
 
   if (status === 'ringing') {
     statusText = 'Ringing Customer...';
-    statusBadgeBg = 'rgba(56, 189, 248, 0.15)';
+    statusBadgeBg = 'rgba(56, 189, 248, 0.16)';
     statusBadgeColor = '#38BDF8';
   } else if (isConnected) {
     statusText = `Connected • ${formatDuration(durationSeconds)}`;
-    statusBadgeBg = 'rgba(16, 185, 129, 0.16)';
+    statusBadgeBg = 'rgba(16, 185, 129, 0.18)';
     statusBadgeColor = '#34D399';
   } else if (status === 'declined') {
     statusText = 'Call Declined';
-    statusBadgeBg = 'rgba(239, 68, 68, 0.16)';
+    statusBadgeBg = 'rgba(239, 68, 68, 0.18)';
     statusBadgeColor = '#F87171';
   } else if (status === 'ended') {
     statusText = 'Call Ended';
-    statusBadgeBg = 'rgba(239, 68, 68, 0.16)';
+    statusBadgeBg = 'rgba(239, 68, 68, 0.18)';
     statusBadgeColor = '#F87171';
   } else if (status === 'failed') {
     statusText = errorMessage || 'Call Failed';
-    statusBadgeBg = 'rgba(239, 68, 68, 0.16)';
+    statusBadgeBg = 'rgba(239, 68, 68, 0.18)';
     statusBadgeColor = '#F87171';
   }
 
@@ -178,6 +178,46 @@ export function ActiveCallModal() {
     return name.slice(0, 2).toUpperCase();
   };
 
+  // If minimized, display a floating dynamic pill bar
+  if (isMinimized) {
+    return (
+      <View style={styles.minimizedContainer} pointerEvents="box-none">
+        <Pressable
+          style={styles.minimizedPill}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setIsMinimized(false);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Maximize call"
+        >
+          <View style={styles.minimizedLiveDot} />
+          <Ionicons name="call" size={15} color="#34D399" />
+          <View style={styles.minimizedMeta}>
+            <Text style={styles.minimizedName} numberOfLines={1}>
+              {customerName}
+            </Text>
+            <Text style={styles.minimizedTimer}>
+              {isConnected ? formatDuration(durationSeconds) : 'Ringing...'}
+            </Text>
+          </View>
+          <Pressable
+            style={styles.minimizedEndBtn}
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+              activeCallManager.endCurrentCall();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="End call"
+          >
+            <Ionicons name="call" size={16} color="#FFFFFF" style={styles.endCallIcon} />
+          </Pressable>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <Modal
       visible={callState.visible}
@@ -185,28 +225,43 @@ export function ActiveCallModal() {
       transparent={false}
       onRequestClose={() => activeCallManager.endCurrentCall()}
     >
-      <StatusBar barStyle="light-content" backgroundColor="#070D18" />
+      <StatusBar barStyle="light-content" backgroundColor="#060B14" />
       <SafeAreaView style={styles.container}>
-        {/* Background Ambient Glows */}
+        {/* Background Ambient Atmosphere */}
         <View style={styles.glowTop} />
         <View style={styles.glowBottom} />
 
-        {/* Top Header Information */}
+        {/* Top Header Navigation Bar */}
         <View style={styles.topBar}>
+          <Pressable
+            style={styles.minimizeBtn}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setIsMinimized(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Minimize call to view app"
+            hitSlop={12}
+          >
+            <Ionicons name="chevron-down" size={26} color="#E2E8F0" />
+          </Pressable>
+
           <View style={styles.securityPill}>
-            <Ionicons name="lock-closed" size={12} color="#34D399" />
-            <Text style={styles.securityText}>End-to-End Encrypted HD Voice</Text>
+            <Ionicons name="shield-checkmark" size={12} color="#34D399" />
+            <Text style={styles.securityText}>End-to-End HD Voice</Text>
           </View>
 
           {orderRef ? (
             <View style={styles.orderRefPill}>
               <Ionicons name="cube-outline" size={13} color="#94A3B8" />
-              <Text style={styles.orderRefText}>Order {orderRef}</Text>
+              <Text style={styles.orderRefText}>#{orderRef}</Text>
             </View>
-          ) : null}
+          ) : (
+            <View style={{ width: 40 }} />
+          )}
         </View>
 
-        {/* Center Caller Profile */}
+        {/* Center Caller Stage */}
         <View style={styles.centerArea}>
           {/* Animated Avatar with Concentric Pulse Rings */}
           <View style={styles.avatarContainer}>
@@ -216,9 +271,9 @@ export function ActiveCallModal() {
                   style={[
                     styles.pulseRing,
                     {
-                      transform: [{ scale: pulseAnim1 }],
-                      opacity: pulseAnim1.interpolate({
-                        inputRange: [1, 1.45],
+                      transform: [{ scale: pulse1 }],
+                      opacity: pulse1.interpolate({
+                        inputRange: [1, 1.5],
                         outputRange: [0.45, 0],
                       }),
                     },
@@ -228,9 +283,9 @@ export function ActiveCallModal() {
                   style={[
                     styles.pulseRing,
                     {
-                      transform: [{ scale: pulseAnim2 }],
-                      opacity: pulseAnim2.interpolate({
-                        inputRange: [1, 1.45],
+                      transform: [{ scale: pulse2 }],
+                      opacity: pulse2.interpolate({
+                        inputRange: [1, 1.5],
                         outputRange: [0.35, 0],
                       }),
                     },
@@ -240,9 +295,9 @@ export function ActiveCallModal() {
                   style={[
                     styles.pulseRing,
                     {
-                      transform: [{ scale: pulseAnim3 }],
-                      opacity: pulseAnim3.interpolate({
-                        inputRange: [1, 1.45],
+                      transform: [{ scale: pulse3 }],
+                      opacity: pulse3.interpolate({
+                        inputRange: [1, 1.5],
                         outputRange: [0.25, 0],
                       }),
                     },
@@ -274,10 +329,10 @@ export function ActiveCallModal() {
             </Text>
           </View>
 
-          {/* Live Audio Waveform when Connected */}
+          {/* 9-Bar Dynamic Audio Equalizer Visualizer */}
           {isConnected ? (
             <View style={styles.waveformRow}>
-              {[wave1, wave2, wave3, wave4, wave5].map((w, idx) => (
+              {waves.map((w, idx) => (
                 <Animated.View
                   key={idx}
                   style={[
@@ -335,9 +390,11 @@ export function ActiveCallModal() {
                 accessibilityRole="button"
                 accessibilityLabel="End call"
               >
-                <Ionicons name="call" size={34} color="#FFFFFF" style={styles.endCallIcon} />
+                <Ionicons name="call" size={36} color="#FFFFFF" style={styles.endCallIcon} />
               </Pressable>
-              <Text style={[styles.controlLabel, { color: '#F87171' }]}>End Call</Text>
+              <Text style={[styles.controlLabel, { color: '#F87171', fontWeight: '700' }]}>
+                End Call
+              </Text>
             </View>
 
             {/* Speaker Button */}
@@ -374,7 +431,7 @@ export function ActiveCallModal() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#070D18',
+    backgroundColor: '#060B14',
     justifyContent: 'space-between',
     position: 'relative',
     overflow: 'hidden',
@@ -386,8 +443,8 @@ const styles = StyleSheet.create({
     width: width * 1.2,
     height: 300,
     borderRadius: 150,
-    backgroundColor: 'rgba(11, 91, 79, 0.22)',
-    opacity: 0.7,
+    backgroundColor: 'rgba(11, 91, 79, 0.28)',
+    opacity: 0.8,
   },
   glowBottom: {
     position: 'absolute',
@@ -396,21 +453,33 @@ const styles = StyleSheet.create({
     width: width * 1.1,
     height: 260,
     borderRadius: 130,
-    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+    backgroundColor: 'rgba(15, 23, 42, 0.7)',
     opacity: 0.8,
   },
   topBar: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: spacing.md,
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    marginTop: spacing.sm,
     zIndex: 10,
+  },
+  minimizeBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   securityPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.07)',
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: radius.full,
     borderWidth: 1,
@@ -425,11 +494,13 @@ const styles = StyleSheet.create({
   orderRefPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
   },
   orderRefText: {
     fontSize: 12,
@@ -444,8 +515,8 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   avatarContainer: {
-    width: 170,
-    height: 170,
+    width: 175,
+    height: 175,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: spacing.lg,
@@ -459,31 +530,33 @@ const styles = StyleSheet.create({
     backgroundColor: '#00A884',
   },
   avatarCircle: {
-    width: 116,
-    height: 116,
-    borderRadius: 58,
-    backgroundColor: '#131F33',
+    width: 122,
+    height: 122,
+    borderRadius: 61,
+    backgroundColor: '#121E31',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 3,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.14)',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 16,
+    shadowOpacity: 0.45,
+    shadowRadius: 18,
     elevation: 8,
   },
   avatarCircleConnected: {
-    borderColor: '#00A884',
+    borderColor: '#34D399',
+    shadowColor: '#10B981',
+    shadowOpacity: 0.35,
   },
   avatarInitials: {
-    fontSize: 38,
+    fontSize: 40,
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: 1,
   },
   callerName: {
-    fontSize: 27,
+    fontSize: 28,
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: -0.4,
@@ -500,11 +573,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingVertical: 8,
     borderRadius: radius.full,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   pulsingLiveDot: {
     width: 8,
@@ -521,18 +594,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 28,
-    marginTop: spacing.md,
+    height: 32,
+    marginTop: spacing.lg,
   },
   waveBar: {
     width: 4,
-    height: 24,
+    height: 28,
     borderRadius: 2,
     backgroundColor: '#34D399',
   },
   bottomControls: {
     paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.xl + 10,
+    paddingBottom: spacing.xl + 12,
     zIndex: 10,
   },
   controlsRow: {
@@ -549,18 +622,18 @@ const styles = StyleSheet.create({
     width: 66,
     height: 66,
     borderRadius: 33,
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    backgroundColor: 'rgba(255, 255, 255, 0.09)',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   controlBtnMuted: {
-    backgroundColor: 'rgba(239, 68, 68, 0.2)',
+    backgroundColor: 'rgba(239, 68, 68, 0.22)',
     borderColor: '#EF4444',
   },
   controlBtnSpeakerActive: {
-    backgroundColor: 'rgba(16, 185, 129, 0.22)',
+    backgroundColor: 'rgba(16, 185, 129, 0.24)',
     borderColor: '#34D399',
   },
   controlBtnPressed: {
@@ -573,16 +646,16 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   endCallBtn: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
+    width: 78,
+    height: 78,
+    borderRadius: 39,
     backgroundColor: '#DC2626',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.5,
-    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.55,
+    shadowRadius: 16,
     elevation: 10,
   },
   endCallBtnPressed: {
@@ -591,5 +664,58 @@ const styles = StyleSheet.create({
   },
   endCallIcon: {
     transform: [{ rotate: '135deg' }],
+  },
+
+  // Minimized Floating Island Styles
+  minimizedContainer: {
+    position: 'absolute',
+    top: 50,
+    right: spacing.md,
+    zIndex: 9999,
+  },
+  minimizedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#0A1322',
+    borderWidth: 1.5,
+    borderColor: '#34D399',
+    borderRadius: 24,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    elevation: 10,
+  },
+  minimizedLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#34D399',
+  },
+  minimizedMeta: {
+    marginRight: 6,
+  },
+  minimizedName: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    maxWidth: 100,
+  },
+  minimizedTimer: {
+    fontSize: 10,
+    color: '#34D399',
+    fontWeight: '600',
+  },
+  minimizedEndBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

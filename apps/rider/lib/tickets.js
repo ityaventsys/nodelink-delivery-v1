@@ -1,5 +1,6 @@
 import { supabase } from './supabaseClient';
 import * as FileSystem from 'expo-file-system';
+import { ensureRiderSession } from './authSession';
 
 export const TICKET_CATEGORIES = [
   { key: 'payment_delay', label: 'Payment Delay' },
@@ -166,6 +167,8 @@ export async function sendTicketMessage(ticketId, messageText) {
  * This bypasses mobile fetch(file://) bugs and avoids RLS 403 errors on private buckets.
  */
 async function uploadFileViaEdgeFunction({ bucket, path, uri, contentType }) {
+  await ensureRiderSession();
+
   // Read local file as base64
   const base64 = await FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,

@@ -577,6 +577,7 @@ Deno.serve(async (req) => {
           email_confirm: true,
           user_metadata: {
             rider_id: riderRow.id,
+            phone: riderNorm.e164,
             first_name: riderRow.first_name || "Rider",
             role: "rider",
           },
@@ -588,12 +589,16 @@ Deno.serve(async (req) => {
         await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
           password: sessionSecret,
           email_confirm: true,
+          user_metadata: {
+            ...authUser.user_metadata,
+            phone: riderNorm.e164,
+          },
         });
       }
 
       if (!authUser) {
         return new Response(
-          JSON.stringify({ ok: false, error: "Could not create or link Supabase auth user." }),
+          JSON.stringify({ ok: false, error: "Could not link Supabase auth user." }),
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -616,10 +621,14 @@ Deno.serve(async (req) => {
         return new Response(
           JSON.stringify({
             ok: false,
-            error: "Could not establish session: " + (signInError?.message || "Unknown"),
+            error: "Could not mint Supabase session: " + (signInError?.message || "Unknown error"),
           }),
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
+      }
+
+      if (authSession.session.user && !authSession.session.user.phone) {
+        authSession.session.user.phone = riderNorm.e164;
       }
 
       return new Response(
@@ -993,6 +1002,7 @@ Deno.serve(async (req) => {
         email_confirm: true,
         user_metadata: {
           rider_id: riderId,
+          phone: e164,
           first_name: riderPayload.first_name || "Rider",
           role: "rider",
         },
@@ -1005,6 +1015,10 @@ Deno.serve(async (req) => {
       await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
         password: sessionSecret,
         email_confirm: true,
+        user_metadata: {
+          ...authUser.user_metadata,
+          phone: e164,
+        },
       });
     }
 
@@ -1036,6 +1050,10 @@ Deno.serve(async (req) => {
         }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    }
+
+    if (authSession.session.user && !authSession.session.user.phone) {
+      authSession.session.user.phone = e164;
     }
 
     return new Response(
