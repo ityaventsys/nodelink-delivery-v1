@@ -553,8 +553,8 @@ Deno.serve(async (req) => {
         );
       }
 
-      const riderNorm = normalizePhoneVariants(riderRow.phone);
-      const sessionSecret = "NL-Rider-" + riderRow.id + "-AuthSessionSecret!";
+      const riderEmail = "rider." + riderRow.id + "@nodelink.ng";
+      const sessionSecret = "NL-Rider-" + riderRow.id + "-AuthDedicatedSecret123!";
 
       let authUser: any = null;
       if (riderRow.auth_user_id) {
@@ -567,16 +567,14 @@ Deno.serve(async (req) => {
           page: 1,
           perPage: 100,
         });
-        authUser = usersList?.users?.find((u) =>
-          [riderNorm.e164, riderNorm.canonical, riderNorm.local, riderNorm.bare].includes(u.phone || "")
-        );
+        authUser = usersList?.users?.find((u) => u.email === riderEmail);
       }
 
       if (!authUser) {
         const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
-          phone: riderNorm.e164,
+          email: riderEmail,
           password: sessionSecret,
-          phone_confirm: true,
+          email_confirm: true,
           user_metadata: {
             rider_id: riderRow.id,
             first_name: riderRow.first_name || "Rider",
@@ -589,7 +587,7 @@ Deno.serve(async (req) => {
       } else {
         await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
           password: sessionSecret,
-          phone_confirm: true,
+          email_confirm: true,
         });
       }
 
@@ -600,7 +598,7 @@ Deno.serve(async (req) => {
         );
       }
 
-      // Link riders.auth_user_id
+      // Link riders.auth_user_id to dedicated rider auth user
       if (riderRow.auth_user_id !== authUser.id) {
         await supabaseAdmin
           .from("riders")
@@ -610,7 +608,7 @@ Deno.serve(async (req) => {
 
       const { data: authSession, error: signInError } =
         await supabaseAdmin.auth.signInWithPassword({
-          phone: riderNorm.e164,
+          email: riderEmail,
           password: sessionSecret,
         });
 
@@ -965,23 +963,34 @@ Deno.serve(async (req) => {
     }
 
     const riderId = riderPayload.rider_id || riderPayload.riderId || riderPayload.account_id;
-    const sessionSecret = "NL-Rider-" + (riderPayload.account_id || riderId) + "-" + String(pin).trim();
+    const riderEmail = "rider." + riderId + "@nodelink.ng";
+    const sessionSecret = "NL-Rider-" + riderId + "-AuthDedicatedSecret123!";
 
     let authUser: any = null;
-    const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
-      page: 1,
-      perPage: 100,
-    });
+    const { data: currentRiderRecord } = await supabaseAdmin
+      .from("riders")
+      .select("auth_user_id")
+      .eq("id", riderId)
+      .maybeSingle();
 
-    authUser = usersList?.users?.find((u) =>
-      [e164, canonical, local, bare].includes(u.phone || "")
-    );
+    if (currentRiderRecord?.auth_user_id) {
+      const { data: u } = await supabaseAdmin.auth.admin.getUserById(currentRiderRecord.auth_user_id);
+      if (u?.user) authUser = u.user;
+    }
+
+    if (!authUser) {
+      const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
+        page: 1,
+        perPage: 100,
+      });
+      authUser = usersList?.users?.find((u) => u.email === riderEmail);
+    }
 
     if (!authUser) {
       const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
-        phone: e164,
+        email: riderEmail,
         password: sessionSecret,
-        phone_confirm: true,
+        email_confirm: true,
         user_metadata: {
           rider_id: riderId,
           first_name: riderPayload.first_name || "Rider",
@@ -995,7 +1004,7 @@ Deno.serve(async (req) => {
     } else {
       await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
         password: sessionSecret,
-        phone_confirm: true,
+        email_confirm: true,
       });
     }
 
@@ -1015,7 +1024,7 @@ Deno.serve(async (req) => {
 
     const { data: authSession, error: signInError } =
       await supabaseAdmin.auth.signInWithPassword({
-        phone: e164,
+        email: riderEmail,
         password: sessionSecret,
       });
 

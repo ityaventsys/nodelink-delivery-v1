@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   Modal,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -64,6 +65,7 @@ export function IncomingCallModal() {
     } catch (err) {
       console.warn('[IncomingCall] accept error:', err.message);
       setVisible(false);
+      Alert.alert('Unable to Answer Call', err.message || 'The call could not be accepted. Please try again.');
     } finally {
       setAnswering(false);
     }

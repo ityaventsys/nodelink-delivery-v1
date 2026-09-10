@@ -143,7 +143,7 @@ class ActiveCallManager {
       callRow = await startOrderCall(orderId);
     } catch (ringErr) {
       // If a call is already in progress for this order, check existing call
-      if (ringErr.message?.includes('call is already in progress')) {
+      if (ringErr.message?.includes('call is already in progress') || ringErr.message?.includes('uq_calls_one_live_per_order')) {
         const { data: existingCalls } = await supabase
           .from('calls')
           .select('*')
@@ -160,24 +160,9 @@ class ActiveCallManager {
             return await this.acceptIncomingCall(existing, customerName);
           }
 
-          const ageMs = Date.now() - new Date(existing.created_at).getTime();
-          // If the existing call is older than 25 seconds, cancel it and re-ring
-          if (ageMs > 25000) {
-            if (existing.status === 'ringing') {
-              if (existing.initiator === 'rider') {
-                await cancelCall(existing.id).catch(() => {});
-              } else {
-                await declineCall(existing.id).catch(() => {});
-              }
-            } else {
-              await hangupCall(existing.id, 'failed').catch(() => {});
-            }
-            // Retry fresh ring
-            callRow = await startOrderCall(orderId);
-          } else {
-            // Re-attach to our live call
-            callRow = existing;
-          }
+          // Stale or abandoned live call - clean it up and re-ring
+          await this.clearStaleCall(orderId);
+          callRow = await startOrderCall(orderId);
         } else {
           throw ringErr;
         }
@@ -213,11 +198,22 @@ class ActiveCallManager {
 
   /**
    * Accepts an incoming call from customer and opens the active call UI.
-   * Crucial: must invoke acceptCall(callId) (RPC 'call_accept') first!
+   * Enforces PRD:
+   * 1. Callee validation: rejects if initiator is 'rider'.
+   * 2. Calls RPC 'call_accept' FIRST before transitioning state to connected or opening active modal.
+   * 3. On success, transitions UI, starts timer, and calls 'call_connected'.
    */
   async acceptIncomingCall(callRow, customerName) {
     if (!callRow?.id) return;
 
+    if (callRow.initiator === 'rider') {
+      throw new Error('Only the callee can accept an incoming call.');
+    }
+
+    // 1. MUST call RPC 'call_accept' so DB transitions status from 'ringing' to 'accepted'
+    await acceptCall(callRow.id);
+
+    // 2. Only proceed if acceptCall succeeded
     this._stopTimer();
     this._cleanupChannel();
     callSoundManager.stopAll().catch(() => {});
@@ -238,19 +234,12 @@ class ActiveCallManager {
     this._notify();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-    // 1. MUST call RPC 'call_accept' so DB transitions status from 'ringing' to 'accepted'
-    try {
-      await acceptCall(callRow.id);
-    } catch (err) {
-      console.warn('[ActiveCallManager] acceptCall error:', err.message);
-    }
-
-    // 2. Start timer once accepted
+    // 3. Start timer once accepted
     this._startTimer();
     this.state.status = 'connected';
     this._notify();
 
-    // 3. Subscribe to updates
+    // 4. Subscribe to updates
     this.unsubscribe = subscribeToCall(callRow.id, {
       onCallUpdate: (updatedCall) => {
         this.handleCallUpdate(updatedCall);
@@ -260,8 +249,10 @@ class ActiveCallManager {
       },
     });
 
-    // 4. Mark connected in DB
-    markCallConnected(callRow.id, false).catch(() => {});
+    // 5. Mark connected in DB
+    markCallConnected(callRow.id, false).catch((err) => {
+      console.warn('[ActiveCallManager] markCallConnected warning:', err.message);
+    });
   }
 
   handleCallUpdate(callRow) {
@@ -270,13 +261,21 @@ class ActiveCallManager {
     const newStatus = callRow.status;
     this.state.status = newStatus;
 
-    if (newStatus === 'accepted' || newStatus === 'connected') {
-      // Call is answered — stop dialing ringback tone
+    if (newStatus === 'accepted') {
+      // Call was accepted by the other party
       callSoundManager.stopAll().catch(() => {});
       if (!this.timer) {
         this._startTimer();
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      // If we initiated the call (rider), transition status to connected in DB
+      if (this.state.initiator === 'rider') {
         markCallConnected(callRow.id, false).catch(() => {});
+      }
+    } else if (newStatus === 'connected') {
+      callSoundManager.stopAll().catch(() => {});
+      if (!this.timer) {
+        this._startTimer();
       }
     } else if (
       newStatus === 'declined' ||
