@@ -10,6 +10,8 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
+  ImageBackground,
+  Keyboard,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -33,6 +35,20 @@ const QUICK_REPLIES = [
   "Traffic delay, will be there shortly ⏳",
   "Please come out for handoff 🔔",
 ];
+
+function dedupeMessages(list) {
+  const seen = new Set();
+  const result = [];
+  for (const item of list) {
+    if (!item) continue;
+    const key = item.id || ('temp-' + item.created_at);
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(item);
+    }
+  }
+  return result;
+}
 
 export default function OrderChatScreen() {
   const insets = useSafeAreaInsets();
@@ -72,7 +88,7 @@ export default function OrderChatScreen() {
         if (activeThread?.id) {
           const fetched = await fetchChatMessages(activeThread.id);
           if (isMounted) {
-            setMessages(fetched);
+            setMessages(dedupeMessages(fetched || []));
             markChatRead(activeThread.id);
           }
         }
@@ -99,8 +115,11 @@ export default function OrderChatScreen() {
       threadId: thread.id,
       onNewMessage: (newMsg) => {
         setMessages((prev) => {
-          if (prev.some((m) => m.id === newMsg.id)) return prev;
-          return [...prev, newMsg];
+          // Remove any temporary optimistic message that has matching text
+          const withoutDuplicate = prev.filter(
+            (m) => m.id !== newMsg.id && !(m.pending && m.body === newMsg.body)
+          );
+          return dedupeMessages([...withoutDuplicate, newMsg]);
         });
         if (newMsg.sender_role === 'customer') {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -109,7 +128,7 @@ export default function OrderChatScreen() {
       },
       onMessageUpdate: (upMsg) => {
         setMessages((prev) =>
-          prev.map((m) => (m.id === upMsg.id ? { ...m, ...upMsg } : m))
+          dedupeMessages(prev.map((m) => (m.id === upMsg.id ? { ...m, ...upMsg } : m)))
         );
       },
     });
@@ -120,8 +139,14 @@ export default function OrderChatScreen() {
         const fresh = await fetchChatMessages(thread.id);
         if (fresh && fresh.length > 0) {
           setMessages((prev) => {
+            const hasPending = prev.some((m) => m.pending);
+            if (hasPending) {
+              // Keep pending messages while updating confirmed ones
+              const pendingOnes = prev.filter((m) => m.pending);
+              return dedupeMessages([...fresh, ...pendingOnes]);
+            }
             if (fresh.length !== prev.length || fresh[fresh.length - 1]?.id !== prev[prev.length - 1]?.id) {
-              return fresh;
+              return dedupeMessages(fresh);
             }
             return prev;
           });
@@ -135,7 +160,7 @@ export default function OrderChatScreen() {
     };
   }, [thread?.id]);
 
-  // Auto scroll to bottom when messages update
+  // Auto scroll to bottom when messages update or keyboard opens
   useEffect(() => {
     if (messages.length > 0) {
       setTimeout(() => {
@@ -143,6 +168,20 @@ export default function OrderChatScreen() {
       }, 100);
     }
   }, [messages.length]);
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => {
+        setTimeout(() => {
+          flatListRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+      }
+    );
+    return () => {
+      showSub.remove();
+    };
+  }, []);
 
   // Handle Send Message
   const handleSend = async (textToSend) => {
@@ -154,7 +193,7 @@ export default function OrderChatScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     // Optimistic message
-    const tempId = 'temp-' + Date.now();
+    const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const optimisticMsg = {
       id: tempId,
       thread_id: thread.id,
@@ -165,7 +204,7 @@ export default function OrderChatScreen() {
       pending: true,
     };
 
-    setMessages((prev) => [...prev, optimisticMsg]);
+    setMessages((prev) => dedupeMessages([...prev, optimisticMsg]));
 
     try {
       const sent = await sendChatMessage({
@@ -175,9 +214,10 @@ export default function OrderChatScreen() {
       });
 
       if (sent) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === tempId ? sent : m))
-        );
+        setMessages((prev) => {
+          const replaced = prev.map((m) => (m.id === tempId ? sent : m));
+          return dedupeMessages(replaced);
+        });
       }
     } catch (err) {
       Alert.alert('Message failed', err?.message || 'Could not send message. Please retry.');
@@ -240,7 +280,7 @@ export default function OrderChatScreen() {
               <Ionicons
                 name={item.pending ? 'time-outline' : item.read_at ? 'checkmark-done' : 'checkmark'}
                 size={13}
-                color={item.read_at ? colors.green : 'rgba(255,255,255,0.6)'}
+                color={item.read_at ? '#22C55E' : 'rgba(255,255,255,0.65)'}
                 style={{ marginLeft: 3 }}
               />
             ) : null}
@@ -251,7 +291,7 @@ export default function OrderChatScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable
@@ -273,7 +313,7 @@ export default function OrderChatScreen() {
           </Text>
         </View>
 
-        {/* Call button */}
+        {/* Voice Call shortcut */}
         <Pressable
           onPress={handleCallFromChat}
           style={styles.callButton}
@@ -284,86 +324,93 @@ export default function OrderChatScreen() {
         </Pressable>
       </View>
 
+      {/* Main Container with KeyboardAvoidingView */}
       <KeyboardAvoidingView
-        style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
       >
-        {loading ? (
-          <View style={styles.centerContainer}>
-            <ActivityIndicator size="large" color={colors.green} />
-            <Text style={styles.loadingText}>Connecting to order chat...</Text>
-          </View>
-        ) : messages.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="chatbubbles-outline" size={36} color={colors.green} />
+        <ImageBackground
+          source={require('../assets/chat_bg.png')}
+          resizeMode="repeat"
+          style={styles.chatBackground}
+        >
+          {loading ? (
+            <View style={styles.centerContainer}>
+              <ActivityIndicator size="large" color={colors.green} />
+              <Text style={styles.loadingText}>Connecting to order chat...</Text>
             </View>
-            <Text style={styles.emptyTitle}>Chat with your customer</Text>
-            <Text style={styles.emptySubtitle}>
-              Send updates, ask for directions, or confirm delivery details.
-            </Text>
+          ) : messages.length === 0 ? (
+            <View style={styles.emptyContainer}>
+              <View style={styles.emptyIconCircle}>
+                <Ionicons name="chatbubbles-outline" size={36} color={colors.green} />
+              </View>
+              <Text style={styles.emptyTitle}>Chat with your customer</Text>
+              <Text style={styles.emptySubtitle}>
+                Send updates, ask for directions, or confirm delivery details.
+              </Text>
+            </View>
+          ) : (
+            <FlatList
+              ref={flatListRef}
+              data={messages}
+              keyExtractor={(item, index) => (item?.id ? String(item.id) : `msg-${index}`)}
+              renderItem={renderItem}
+              contentContainerStyle={styles.listContent}
+              onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+              showsVerticalScrollIndicator={false}
+            />
+          )}
+
+          {/* Quick Replies Carousel */}
+          <View style={styles.quickRepliesContainer}>
+            <FlatList
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              data={QUICK_REPLIES}
+              keyExtractor={(item, index) => `quick-${index}`}
+              contentContainerStyle={styles.quickRepliesList}
+              renderItem={({ item }) => (
+                <Pressable
+                  style={styles.quickReplyChip}
+                  onPress={() => handleSend(item)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.quickReplyText}>{item}</Text>
+                </Pressable>
+              )}
+            />
           </View>
-        ) : (
-          <FlatList
-            ref={flatListRef}
-            data={messages}
-            keyExtractor={(item) => item.id}
-            renderItem={renderItem}
-            contentContainerStyle={styles.listContent}
-            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-            showsVerticalScrollIndicator={false}
-          />
-        )}
 
-        {/* Quick Replies Carousel */}
-        <View style={styles.quickRepliesContainer}>
-          <FlatList
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            data={QUICK_REPLIES}
-            keyExtractor={(item, index) => String(index)}
-            contentContainerStyle={styles.quickRepliesList}
-            renderItem={({ item }) => (
-              <Pressable
-                style={styles.quickReplyChip}
-                onPress={() => handleSend(item)}
-                accessibilityRole="button"
-              >
-                <Text style={styles.quickReplyText}>{item}</Text>
-              </Pressable>
-            )}
-          />
-        </View>
-
-        {/* Input Bar */}
-        <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-          <TextInput
-            style={styles.input}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder="Type a message to customer..."
-            placeholderTextColor={colors.muted}
-            multiline
-            maxLength={500}
-          />
-          <Pressable
-            style={[
-              styles.sendButton,
-              (!inputText.trim() || sending) && styles.sendButtonDisabled,
-            ]}
-            onPress={() => handleSend()}
-            disabled={!inputText.trim() || sending}
-            accessibilityRole="button"
-            accessibilityLabel="Send message"
-          >
-            {sending ? (
-              <ActivityIndicator size="small" color={colors.white} />
-            ) : (
-              <Ionicons name="send" size={18} color={colors.white} />
-            )}
-          </Pressable>
-        </View>
+          {/* Input Bar */}
+          <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+            <TextInput
+              style={styles.input}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder="Type a message to customer..."
+              placeholderTextColor="#94A3B8"
+              multiline
+              maxLength={500}
+            />
+            <Pressable
+              style={[
+                styles.sendButton,
+                (!inputText.trim() || sending) && styles.sendButtonDisabled,
+              ]}
+              onPress={() => handleSend()}
+              disabled={!inputText.trim() || sending}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+            >
+              {sending ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Ionicons name="send" size={18} color={colors.white} />
+              )}
+            </Pressable>
+          </View>
+        </ImageBackground>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -372,7 +419,14 @@ export default function OrderChatScreen() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.white,
+  },
+  flex: {
+    flex: 1,
+  },
+  chatBackground: {
+    flex: 1,
+    backgroundColor: '#ece7de',
   },
   header: {
     flexDirection: 'row',
@@ -381,7 +435,8 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     backgroundColor: colors.white,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: '#E2E8F0',
+    zIndex: 10,
   },
   backButton: {
     padding: spacing.xs,
@@ -408,9 +463,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.green,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  container: {
-    flex: 1,
   },
   centerContainer: {
     flex: 1,
@@ -453,7 +505,7 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
-    gap: spacing.sm,
+    gap: 4,
   },
   messageRow: {
     flexDirection: 'row',
@@ -467,19 +519,22 @@ const styles = StyleSheet.create({
   },
   bubble: {
     maxWidth: '82%',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 2,
+    elevation: 1,
   },
   bubbleRider: {
-    backgroundColor: '#0F172A', // Premium dark slate bubble for rider
-    borderBottomRightRadius: 4,
+    backgroundColor: '#0F172A', // Crisp premium dark slate for rider
+    borderBottomRightRadius: 3,
   },
   bubbleCustomer: {
     backgroundColor: colors.white,
-    borderBottomLeftRadius: 4,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderBottomLeftRadius: 3,
   },
   bubbleText: {
     ...typography.body,
@@ -508,10 +563,10 @@ const styles = StyleSheet.create({
     color: colors.muted,
   },
   quickRepliesContainer: {
-    backgroundColor: '#F8FAFC',
-    paddingVertical: 6,
+    backgroundColor: 'rgba(248, 250, 252, 0.94)',
+    paddingVertical: 7,
     borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
+    borderTopColor: 'rgba(226, 232, 240, 0.8)',
   },
   quickRepliesList: {
     paddingHorizontal: spacing.md,
@@ -524,6 +579,11 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 7,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 1,
+    elevation: 1,
   },
   quickReplyText: {
     ...typography.caption,
@@ -537,7 +597,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     backgroundColor: colors.white,
     borderTopWidth: 1,
-    borderTopColor: colors.border,
+    borderTopColor: '#E2E8F0',
     gap: spacing.sm,
   },
   input: {

@@ -10,8 +10,9 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { session } from '../lib/session';
-import { subscribeToIncomingCalls, acceptCall, declineCall } from '../lib/calls';
+import { subscribeToIncomingCalls, declineCall, cancelCall } from '../lib/calls';
 import { activeCallManager } from '../lib/activeCallManager';
+import { callSoundManager } from '../lib/callSoundManager';
 
 export function IncomingCallModal() {
   const [incomingCall, setIncomingCall] = useState(null);
@@ -25,17 +26,26 @@ export function IncomingCallModal() {
     session.get().then((sess) => {
       if (sess?.riderId) {
         unsubscribe = subscribeToIncomingCalls(sess.riderId, (call) => {
-          if (call && call.status === 'ringing') {
-            setIncomingCall(call);
-            setVisible(true);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+          if (!call || call.status !== 'ringing') return;
+
+          // If the rider is already managing this call via ActiveCallModal, don't show incoming popup
+          const activeState = activeCallManager.getState();
+          if (activeState.visible && activeState.callId === call.id) {
+            return;
           }
+
+          // Incoming call from customer
+          setIncomingCall(call);
+          setVisible(true);
+          callSoundManager.playRingtone().catch(() => {});
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         });
       }
     });
 
     return () => {
       if (unsubscribe) unsubscribe();
+      callSoundManager.stopAll().catch(() => {});
     };
   }, []);
 
@@ -44,6 +54,8 @@ export function IncomingCallModal() {
   const handleAccept = async () => {
     if (answering || declining) return;
     setAnswering(true);
+    callSoundManager.stopAll().catch(() => {});
+
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       const callToAnswer = incomingCall;
@@ -60,9 +72,16 @@ export function IncomingCallModal() {
   const handleDecline = async () => {
     if (answering || declining) return;
     setDeclining(true);
+    callSoundManager.stopAll().catch(() => {});
+
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      await declineCall(incomingCall.id);
+      // Callee declines, caller cancels
+      if (incomingCall.initiator === 'customer') {
+        await declineCall(incomingCall.id).catch(() => {});
+      } else {
+        await cancelCall(incomingCall.id).catch(() => {});
+      }
       setVisible(false);
     } catch (err) {
       console.warn('[IncomingCall] decline error:', err.message);
@@ -99,6 +118,7 @@ export function IncomingCallModal() {
             >
               Answer Call
             </Button>
+
             <Button
               onPress={handleDecline}
               loading={declining}
@@ -107,7 +127,6 @@ export function IncomingCallModal() {
               size="md"
               block
               style={styles.declineBtn}
-              icon={<Ionicons name="close" size={18} color={colors.white} />}
             >
               Decline
             </Button>
@@ -121,16 +140,17 @@ export function IncomingCallModal() {
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    backgroundColor: 'rgba(0, 0, 0, 0.75)',
     justifyContent: 'flex-end',
     padding: spacing.md,
-    paddingBottom: spacing.xl,
   },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
     padding: spacing.lg,
     ...elevation.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   callerRow: {
     flexDirection: 'row',
@@ -145,30 +165,33 @@ const styles = StyleSheet.create({
     backgroundColor: colors.green,
     alignItems: 'center',
     justifyContent: 'center',
+    ...elevation.md,
   },
   callerMeta: {
     flex: 1,
   },
   incomingLabel: {
-    ...typography.micro,
+    ...typography.label,
     color: colors.green,
-    fontWeight: '700',
     letterSpacing: 0.8,
+    marginBottom: 2,
   },
   callerName: {
-    ...typography.titleSm,
+    ...typography.headline,
     color: colors.charcoal,
-    marginTop: 2,
+    fontSize: 18,
+    marginBottom: 2,
   },
   callerSub: {
     ...typography.caption,
     color: colors.muted,
-    marginTop: 2,
   },
   actions: {
     gap: spacing.sm,
   },
   declineBtn: {
-    marginTop: 2,
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: colors.red,
   },
 });

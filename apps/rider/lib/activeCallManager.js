@@ -2,11 +2,13 @@ import { supabase } from './supabaseClient';
 import {
   startOrderCall,
   acceptCall,
+  declineCall,
   cancelCall,
   hangupCall,
   markCallConnected,
   subscribeToCall,
 } from './calls';
+import { callSoundManager } from './callSoundManager';
 import * as Haptics from 'expo-haptics';
 
 class ActiveCallManager {
@@ -84,7 +86,7 @@ class ActiveCallManager {
     try {
       const { data: staleCalls } = await supabase
         .from('calls')
-        .select('id, status, created_at')
+        .select('id, status, created_at, initiator')
         .eq('order_id', orderId)
         .in('status', ['ringing', 'accepted', 'connected'])
         .limit(1);
@@ -92,7 +94,11 @@ class ActiveCallManager {
       if (staleCalls && staleCalls.length > 0) {
         const stale = staleCalls[0];
         if (stale.status === 'ringing') {
-          await cancelCall(stale.id).catch(() => {});
+          if (stale.initiator === 'rider') {
+            await cancelCall(stale.id).catch(() => {});
+          } else {
+            await declineCall(stale.id).catch(() => {});
+          }
         } else {
           await hangupCall(stale.id, 'failed').catch(() => {});
         }
@@ -109,6 +115,7 @@ class ActiveCallManager {
     // Reset previous state
     this._stopTimer();
     this._cleanupChannel();
+    callSoundManager.stopAll().catch(() => {});
 
     this.state = {
       visible: true,
@@ -126,13 +133,16 @@ class ActiveCallManager {
     this._notify();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
+    // Play "du-du-du..." dialing tone while ringing
+    callSoundManager.playDialing().catch(() => {});
+
     let callRow = null;
 
     try {
       // 1. Try placing the call via call_ring
       callRow = await startOrderCall(orderId);
     } catch (ringErr) {
-      // If a call is already in progress for this order, check if we can reuse or clear it
+      // If a call is already in progress for this order, check existing call
       if (ringErr.message?.includes('call is already in progress')) {
         const { data: existingCalls } = await supabase
           .from('calls')
@@ -144,19 +154,28 @@ class ActiveCallManager {
 
         if (existingCalls && existingCalls.length > 0) {
           const existing = existingCalls[0];
-          const ageMs = Date.now() - new Date(existing.created_at).getTime();
 
-          // If the existing call is older than 45 seconds, cancel it and re-ring
-          if (ageMs > 45000) {
+          // If the customer is ALREADY calling the rider on this order, seamlessly answer it!
+          if (existing.initiator === 'customer' && existing.status === 'ringing') {
+            return await this.acceptIncomingCall(existing, customerName);
+          }
+
+          const ageMs = Date.now() - new Date(existing.created_at).getTime();
+          // If the existing call is older than 25 seconds, cancel it and re-ring
+          if (ageMs > 25000) {
             if (existing.status === 'ringing') {
-              await cancelCall(existing.id).catch(() => {});
+              if (existing.initiator === 'rider') {
+                await cancelCall(existing.id).catch(() => {});
+              } else {
+                await declineCall(existing.id).catch(() => {});
+              }
             } else {
               await hangupCall(existing.id, 'failed').catch(() => {});
             }
             // Retry fresh ring
             callRow = await startOrderCall(orderId);
           } else {
-            // Fresh existing call — attach to it
+            // Re-attach to our live call
             callRow = existing;
           }
         } else {
@@ -168,6 +187,7 @@ class ActiveCallManager {
     }
 
     if (!callRow?.id) {
+      callSoundManager.stopAll().catch(() => {});
       this.state.status = 'failed';
       this.state.errorMessage = 'Could not place voice call.';
       this._notify();
@@ -176,6 +196,7 @@ class ActiveCallManager {
     }
 
     this.state.callId = callRow.id;
+    this.state.initiator = callRow.initiator || 'rider';
     this.state.status = callRow.status || 'ringing';
     this._notify();
 
@@ -192,12 +213,14 @@ class ActiveCallManager {
 
   /**
    * Accepts an incoming call from customer and opens the active call UI.
+   * Crucial: must invoke acceptCall(callId) (RPC 'call_accept') first!
    */
   async acceptIncomingCall(callRow, customerName) {
     if (!callRow?.id) return;
 
     this._stopTimer();
     this._cleanupChannel();
+    callSoundManager.stopAll().catch(() => {});
 
     this.state = {
       visible: true,
@@ -205,18 +228,29 @@ class ActiveCallManager {
       orderId: callRow.order_id,
       orderRef: null,
       customerName: customerName || 'Customer',
-      status: 'connected',
-      initiator: 'customer',
+      status: 'accepted',
+      initiator: callRow.initiator || 'customer',
       durationSeconds: 0,
       isMuted: false,
       isSpeaker: false,
       errorMessage: null,
     };
-    this._startTimer();
     this._notify();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-    // Subscribe to updates
+    // 1. MUST call RPC 'call_accept' so DB transitions status from 'ringing' to 'accepted'
+    try {
+      await acceptCall(callRow.id);
+    } catch (err) {
+      console.warn('[ActiveCallManager] acceptCall error:', err.message);
+    }
+
+    // 2. Start timer once accepted
+    this._startTimer();
+    this.state.status = 'connected';
+    this._notify();
+
+    // 3. Subscribe to updates
     this.unsubscribe = subscribeToCall(callRow.id, {
       onCallUpdate: (updatedCall) => {
         this.handleCallUpdate(updatedCall);
@@ -226,6 +260,7 @@ class ActiveCallManager {
       },
     });
 
+    // 4. Mark connected in DB
     markCallConnected(callRow.id, false).catch(() => {});
   }
 
@@ -236,6 +271,8 @@ class ActiveCallManager {
     this.state.status = newStatus;
 
     if (newStatus === 'accepted' || newStatus === 'connected') {
+      // Call is answered — stop dialing ringback tone
+      callSoundManager.stopAll().catch(() => {});
       if (!this.timer) {
         this._startTimer();
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -248,6 +285,7 @@ class ActiveCallManager {
       newStatus === 'missed' ||
       newStatus === 'failed'
     ) {
+      callSoundManager.stopAll().catch(() => {});
       this._stopTimer();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       this._notify();
@@ -261,12 +299,18 @@ class ActiveCallManager {
   }
 
   async endCurrentCall() {
-    const { callId, status } = this.state;
+    const { callId, status, initiator } = this.state;
+    callSoundManager.stopAll().catch(() => {});
     this._stopTimer();
 
     if (callId) {
       if (status === 'ringing') {
-        cancelCall(callId).catch(() => {});
+        // Caller cancels; callee declines
+        if (initiator === 'rider') {
+          cancelCall(callId).catch(() => {});
+        } else {
+          declineCall(callId).catch(() => {});
+        }
       } else {
         hangupCall(callId, 'hangup').catch(() => {});
       }
@@ -294,6 +338,7 @@ class ActiveCallManager {
   }
 
   close() {
+    callSoundManager.stopAll().catch(() => {});
     this._stopTimer();
     this._cleanupChannel();
     this.state.visible = false;
