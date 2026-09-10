@@ -6,9 +6,16 @@
     "orientation": "portrait",
     "scheme": "nodelink-rider",
     "userInterfaceStyle": "light",
+    "icon": "./assets/riderappicon.png",
+    "splash": {
+      "image": "./assets/riderappicon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F6F7F9"
+    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "ng.nodelink.rider",
+      "icon": "./assets/riderappicon.png",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "NodeLink Rider uses your location to clock into a service node and navigate jobs.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider needs background location while you are on a job."
@@ -16,15 +23,30 @@
     },
     "android": {
       "package": "ng.nodelink.rider",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/riderappicon.png",
+        "backgroundColor": "#000000"
+      },
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION"
+        "ACCESS_BACKGROUND_LOCATION",
+        "POST_NOTIFICATIONS"
       ]
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-location",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/riderappicon.png",
+          "color": "#111827",
+          "sounds": ["./assets/sounds/order_alert.wav"]
+        }
+      ]
     ],
     "extra": {
       "router": {},

@@ -11,6 +11,18 @@ config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),
   path.resolve(monorepoRoot, 'node_modules'),
 ];
-config.resolver.disableHierarchicalLookup = true;
+config.resolver.disableHierarchicalLookup = false;
+
+config.resolver.blockList = [
+  /.*\/supabase\/.*/,
+  /.*\\supabase\\.*/,
+];
+
+config.resolver.extraNodeModules = {
+  '@react-native/virtualized-lists': path.resolve(
+    monorepoRoot,
+    'node_modules/@react-native/virtualized-lists'
+  ),
+};
 
 module.exports = config;

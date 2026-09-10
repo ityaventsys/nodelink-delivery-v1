@@ -14,6 +14,14 @@ export const ORDER_STATUS_LABELS = {
   delivered: 'Delivered',
 };
 
+// Rider stepper only (no "created")
+export const RIDER_JOB_STATUSES = [
+  'assigned',
+  'picked_up',
+  'in_transit',
+  'delivered',
+];
+
 export function isValidOrderStatus(status) {
   return ORDER_STATUSES.includes(status);
 }
