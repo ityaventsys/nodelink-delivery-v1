@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { colors } from '@nodelink/shared';
 import { OrderAlertModal } from '../components/OrderAlertModal';
+import { IncomingCallModal } from '../components/IncomingCallModal';
 import { session } from '../lib/session';
 import {
   registerForPushNotificationsAsync,
@@ -62,6 +63,7 @@ export default function RootLayout() {
         <Stack.Screen name="ticket-detail" options={{ headerShown: false }} />
       </Stack>
       <OrderAlertModal />
+      <IncomingCallModal />
     </GestureHandlerRootView>
   );
 }
