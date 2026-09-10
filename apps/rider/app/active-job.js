@@ -237,24 +237,12 @@ export default function ActiveJobScreen() {
             if (!order?.id) return;
             try {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-              const { startOrderCall } = await import('../lib/calls');
-              const call = await startOrderCall(order.id);
-              Alert.alert(
-                'Calling Customer...',
-                'In-app voice call ringing. Customer will be connected shortly.',
-                [
-                  {
-                    text: 'End Call',
-                    style: 'destructive',
-                    onPress: async () => {
-                      if (call?.id) {
-                        const { hangupCall } = await import('../lib/calls');
-                        hangupCall(call.id).catch(() => {});
-                      }
-                    },
-                  },
-                ]
-              );
+              const { activeCallManager } = await import('../lib/activeCallManager');
+              await activeCallManager.startOutboundCall({
+                orderId: order.id,
+                orderRef: order.reference || null,
+                customerName: order.customer_name || 'Customer',
+              });
             } catch (err) {
               Alert.alert(
                 'Call initiation',

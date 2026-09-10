@@ -11,6 +11,7 @@ import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { session } from '../lib/session';
 import { subscribeToIncomingCalls, acceptCall, declineCall } from '../lib/calls';
+import { activeCallManager } from '../lib/activeCallManager';
 
 export function IncomingCallModal() {
   const [incomingCall, setIncomingCall] = useState(null);
@@ -45,8 +46,9 @@ export function IncomingCallModal() {
     setAnswering(true);
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      await acceptCall(incomingCall.id);
+      const callToAnswer = incomingCall;
       setVisible(false);
+      await activeCallManager.acceptIncomingCall(callToAnswer, 'Customer');
     } catch (err) {
       console.warn('[IncomingCall] accept error:', err.message);
       setVisible(false);

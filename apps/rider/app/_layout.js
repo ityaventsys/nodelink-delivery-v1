@@ -7,6 +7,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { colors } from '@nodelink/shared';
 import { OrderAlertModal } from '../components/OrderAlertModal';
 import { IncomingCallModal } from '../components/IncomingCallModal';
+import { ActiveCallModal } from '../components/ActiveCallModal';
 import { session } from '../lib/session';
 import {
   registerForPushNotificationsAsync,
@@ -64,6 +65,7 @@ export default function RootLayout() {
       </Stack>
       <OrderAlertModal />
       <IncomingCallModal />
+      <ActiveCallModal />
     </GestureHandlerRootView>
   );
 }
