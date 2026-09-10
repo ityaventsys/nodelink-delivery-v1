@@ -45,8 +45,8 @@ function decodePolyline(encoded) {
  * Fetches driving route coordinates between origin and destination
  * @param {{ latitude: number, longitude: number }} origin
  * @param {{ latitude: number, longitude: number }} destination
- * @param {string} apiKey
- * @returns {Promise<Array<{ latitude: number, longitude: number }>>}
+ * @returns {Promise<{ coordinates: Array<{ latitude: number, longitude: number }>, distanceKm: string, durationMins: number } | null>}
+ */
 async function fetchOsrmRoute(origin, destination) {
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}?overview=full&geometries=geojson`;
