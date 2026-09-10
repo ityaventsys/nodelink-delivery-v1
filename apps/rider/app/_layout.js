@@ -9,6 +9,7 @@ import { OrderAlertModal } from '../components/OrderAlertModal';
 import { IncomingCallModal } from '../components/IncomingCallModal';
 import { ActiveCallModal } from '../components/ActiveCallModal';
 import { session } from '../lib/session';
+import { ensureRiderSession } from '../lib/authSession';
 import {
   registerForPushNotificationsAsync,
   setupNotificationListeners,
@@ -32,7 +33,8 @@ export default function RootLayout() {
       },
     });
 
-    // 2. Request push notification permissions and register token for active rider
+    // 2. Ensure active Supabase Auth session & register push token for active rider
+    ensureRiderSession().catch(() => {});
     session.get().then((sess) => {
       if (sess?.riderId) {
         registerForPushNotificationsAsync(sess.riderId).catch((err) => {

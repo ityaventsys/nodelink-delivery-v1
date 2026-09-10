@@ -31,6 +31,29 @@ async function sha256Hex(text: string): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function checkThreadIsClosed(supabaseAdmin: any, threadId: string): Promise<boolean> {
+  try {
+    const { data: threadRow } = await supabaseAdmin
+      .from("chat_threads")
+      .select("kind, order_id")
+      .eq("id", threadId)
+      .maybeSingle();
+
+    if (threadRow?.kind === "rider" && threadRow?.order_id) {
+      const { data: ord } = await supabaseAdmin
+        .from("orders")
+        .select("status")
+        .eq("id", threadRow.order_id)
+        .maybeSingle();
+
+      if (ord && ["delivered", "failed", "cancelled"].includes(ord.status)) {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -69,17 +92,22 @@ Deno.serve(async (req) => {
         );
       }
 
-      // If customer_id not passed, fetch from orders
-      if (!customerId) {
-        const { data: ord } = await supabaseAdmin
-          .from("orders")
-          .select("customer_id, assigned_rider_id")
-          .eq("id", orderId)
-          .maybeSingle();
-        if (ord?.customer_id) {
-          customerId = ord.customer_id;
-        }
+      // Fetch order to check status and customer/rider assignment
+      const { data: ord } = await supabaseAdmin
+        .from("orders")
+        .select("id, customer_id, assigned_rider_id, status, reference_id")
+        .eq("id", orderId)
+        .maybeSingle();
+
+      if (!ord) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "order not found" }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
+
+      customerId = customerId || ord.customer_id;
+      const isClosed = ["delivered", "failed", "cancelled"].includes(ord.status);
 
       // 1. Try to find existing thread for this order
       const { data: existingThread } = await supabaseAdmin
@@ -91,17 +119,26 @@ Deno.serve(async (req) => {
 
       if (existingThread) {
         return new Response(
-          JSON.stringify({ ok: true, thread: existingThread }),
+          JSON.stringify({ ok: true, thread: { ...existingThread, is_closed: isClosed } }),
           { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
 
-      // 2. Create new thread
+      // If delivery is closed and no thread exists, it means either none was ever created
+      // or the 7-day retention purge (0037) removed it.
+      if (isClosed) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "this conversation is no longer available" }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // 2. Create new thread for active delivery
       const { data: newThread, error: createErr } = await supabaseAdmin
         .from("chat_threads")
         .insert({
           order_id: orderId,
-          rider_id: riderId || null,
+          rider_id: riderId || ord.assigned_rider_id || null,
           customer_id: customerId,
           kind: "rider",
         })
@@ -116,7 +153,7 @@ Deno.serve(async (req) => {
       }
 
       return new Response(
-        JSON.stringify({ ok: true, thread: newThread }),
+        JSON.stringify({ ok: true, thread: { ...newThread, is_closed: false } }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -158,6 +195,13 @@ Deno.serve(async (req) => {
       if (!threadId || !messageBody) {
         return new Response(
           JSON.stringify({ ok: false, error: "thread_id and body are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      if (await checkThreadIsClosed(supabaseAdmin, threadId)) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "this delivery is closed" }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -370,6 +414,13 @@ Deno.serve(async (req) => {
         );
       }
 
+      if (await checkThreadIsClosed(supabaseAdmin, threadId)) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "this delivery is closed" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
       const { data: insertedMsg, error: sendErr } = await supabaseAdmin
         .from("chat_messages")
         .insert({
@@ -420,6 +471,13 @@ Deno.serve(async (req) => {
         );
       }
 
+      if (await checkThreadIsClosed(supabaseAdmin, threadId)) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "this delivery is closed" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
       const { data: insertedMsg, error: sendErr } = await supabaseAdmin
         .from("chat_messages")
         .insert({
@@ -450,6 +508,128 @@ Deno.serve(async (req) => {
 
       return new Response(
         JSON.stringify({ ok: true, message: insertedMsg }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // =========================================================================
+    // ENSURE RIDER AUTH SESSION (Solves unauthenticated session & current_rider_id)
+    // =========================================================================
+    if (action === "ensure_rider_session") {
+      const riderId = body.rider_id || body.riderId;
+      const phoneInput = body.phone || body.whatsapp_phone;
+
+      if (!riderId && !phoneInput) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "rider_id or phone is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let riderRow: any = null;
+      if (riderId) {
+        const { data } = await supabaseAdmin
+          .from("riders")
+          .select("id, phone, first_name, surname, auth_user_id, status")
+          .eq("id", riderId)
+          .maybeSingle();
+        riderRow = data;
+      }
+
+      if (!riderRow && phoneInput) {
+        const norm = normalizePhoneVariants(phoneInput);
+        const { data } = await supabaseAdmin
+          .from("riders")
+          .select("id, phone, first_name, surname, auth_user_id, status")
+          .in("phone", [norm.canonical, norm.e164, norm.local, norm.bare])
+          .limit(1);
+        if (data && data.length > 0) riderRow = data[0];
+      }
+
+      if (!riderRow) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "Rider not found." }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const riderNorm = normalizePhoneVariants(riderRow.phone);
+      const sessionSecret = "NL-Rider-" + riderRow.id + "-AuthSessionSecret!";
+
+      let authUser: any = null;
+      if (riderRow.auth_user_id) {
+        const { data: u } = await supabaseAdmin.auth.admin.getUserById(riderRow.auth_user_id);
+        if (u?.user) authUser = u.user;
+      }
+
+      if (!authUser) {
+        const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
+          page: 1,
+          perPage: 100,
+        });
+        authUser = usersList?.users?.find((u) =>
+          [riderNorm.e164, riderNorm.canonical, riderNorm.local, riderNorm.bare].includes(u.phone || "")
+        );
+      }
+
+      if (!authUser) {
+        const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
+          phone: riderNorm.e164,
+          password: sessionSecret,
+          phone_confirm: true,
+          user_metadata: {
+            rider_id: riderRow.id,
+            first_name: riderRow.first_name || "Rider",
+            role: "rider",
+          },
+        });
+        if (!createError && created?.user) {
+          authUser = created.user;
+        }
+      } else {
+        await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+          password: sessionSecret,
+          phone_confirm: true,
+        });
+      }
+
+      if (!authUser) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "Could not create or link Supabase auth user." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // Link riders.auth_user_id
+      if (riderRow.auth_user_id !== authUser.id) {
+        await supabaseAdmin
+          .from("riders")
+          .update({ auth_user_id: authUser.id })
+          .eq("id", riderRow.id);
+      }
+
+      const { data: authSession, error: signInError } =
+        await supabaseAdmin.auth.signInWithPassword({
+          phone: riderNorm.e164,
+          password: sessionSecret,
+        });
+
+      if (signInError || !authSession?.session) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: "Could not establish session: " + (signInError?.message || "Unknown"),
+          }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: authSession.session,
+          rider_id: riderRow.id,
+        }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }

@@ -95,11 +95,11 @@ export function ChatDoodleBackground() {
 const styles = StyleSheet.create({
   container: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#EBE5DE',
+    backgroundColor: '#EFEAE2',
     overflow: 'hidden',
   },
   doodle: {
     position: 'absolute',
-    opacity: 0.28,
+    opacity: 0.38,
   },
 });

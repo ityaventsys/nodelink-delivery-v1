@@ -12,6 +12,7 @@ import * as Font from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, motion } from '../lib/theme';
 import { session } from '../lib/session';
+import { ensureRiderSession } from '../lib/authSession';
 import { onboardingStore } from '../lib/onboardingStore';
 import { routeForStep } from '../lib/onboarding/steps';
 import { BrandText } from '../components/BrandText';
@@ -36,6 +37,7 @@ export default function Splash() {
       const state = await onboardingStore.get();
 
       if (sess) {
+        ensureRiderSession().catch(() => {});
         router.replace('/(main)');
       } else if (state.currentStep && state.currentStep !== 'phone_pending') {
         router.replace(routeForStep(state.currentStep));

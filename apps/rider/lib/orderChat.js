@@ -1,11 +1,50 @@
 import { supabase } from './supabaseClient';
 import { session } from './session';
+import { ensureRiderSession } from './authSession';
+import * as FileSystem from 'expo-file-system';
 
 /**
- * Gets or creates the 1:1 chat thread for an active order between customer and rider.
+ * Gets or creates the 1:1 chat thread for an order between customer and rider.
+ * Follows Portal Migration 0036: chat_open_rider_thread(p_order_id).
  */
 export async function getOrderChatThread({ orderId, customerId, riderId }) {
+  if (!orderId) throw new Error('Order ID is required to open chat thread');
+
   try {
+    await ensureRiderSession();
+
+    // 1. Try native RPC chat_open_rider_thread (Migration 0036)
+    let { data: rpcThread, error: rpcErr } = await supabase.rpc('chat_open_rider_thread', {
+      p_order_id: orderId,
+    });
+
+    if (rpcErr && (rpcErr.message?.includes('not a participant') || rpcErr.message?.includes('authenticated session'))) {
+      console.log('[orderChat] Auth session refresh before chat_open_rider_thread...');
+      const reauthed = await ensureRiderSession(true);
+      if (reauthed) {
+        const retry = await supabase.rpc('chat_open_rider_thread', { p_order_id: orderId });
+        rpcThread = retry.data;
+        rpcErr = retry.error;
+      }
+    }
+
+    if (!rpcErr && rpcThread?.id) {
+      return {
+        ...rpcThread,
+        is_closed: !!rpcThread.closed,
+      };
+    }
+
+    if (rpcErr?.message?.includes('this conversation is no longer available')) {
+      return {
+        id: null,
+        order_id: orderId,
+        isExpired: true,
+        is_closed: true,
+      };
+    }
+
+    // 2. Fallback to rider-auth Edge Function
     let currentRiderId = riderId;
     if (!currentRiderId) {
       const sess = await session.get();
@@ -22,6 +61,14 @@ export async function getOrderChatThread({ orderId, customerId, riderId }) {
     });
 
     if (error || !data?.ok) {
+      if (data?.error?.includes('this conversation is no longer available')) {
+        return {
+          id: null,
+          order_id: orderId,
+          isExpired: true,
+          is_closed: true,
+        };
+      }
       throw new Error(data?.error || error?.message || 'Could not load chat thread');
     }
 
@@ -38,33 +85,76 @@ export async function getOrderChatThread({ orderId, customerId, riderId }) {
 export async function fetchChatMessages(threadId) {
   if (!threadId) return [];
   try {
-    const { data, error } = await supabase.functions.invoke('rider-auth', {
+    // 1. Direct table select with RLS
+    const { data, error } = await supabase
+      .from('chat_messages')
+      .select('*')
+      .eq('thread_id', threadId)
+      .order('created_at', { ascending: true });
+
+    if (!error && Array.isArray(data)) {
+      return data;
+    }
+
+    // 2. Fallback to rider-auth
+    const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
       body: {
         action: 'get_chat_messages',
         thread_id: threadId,
       },
     });
 
-    if (error || !data?.ok) {
-      throw new Error(data?.error || error?.message || 'Could not fetch messages');
+    if (edgeErr || !edgeData?.ok) {
+      throw new Error(edgeData?.error || edgeErr?.message || 'Could not fetch messages');
     }
 
-    return data.messages || [];
+    return edgeData.messages || [];
   } catch (err) {
     console.warn('[orderChat] fetchChatMessages error:', err.message);
     return [];
   }
 }
 
-import * as FileSystem from 'expo-file-system';
-
 /**
- * Sends a message in the thread from the rider.
+ * Sends a text message in the thread from the rider.
+ * Body capped at 4000 chars as enforced by Migration 0036.
  */
-export async function sendChatMessage({ threadId, riderId, text, kind = 'text' }) {
+export async function sendChatMessage({ threadId, riderId, text }) {
   if (!threadId || !text?.trim()) return null;
+  const content = text.trim().slice(0, 4000);
 
   try {
+    await ensureRiderSession();
+
+    // 1. Try native RPC chat_send_message (Migration 0036)
+    let { data: rpcMsg, error: rpcErr } = await supabase.rpc('chat_send_message', {
+      p_thread_id: threadId,
+      p_body: content,
+    });
+
+    if (rpcErr && (rpcErr.message?.includes('not a participant') || rpcErr.message?.includes('authenticated session'))) {
+      const reauthed = await ensureRiderSession(true);
+      if (reauthed) {
+        const retry = await supabase.rpc('chat_send_message', {
+          p_thread_id: threadId,
+          p_body: content,
+        });
+        rpcMsg = retry.data;
+        rpcErr = retry.error;
+      }
+    }
+
+    if (rpcErr) {
+      if (rpcErr.message?.includes('this delivery is closed')) {
+        const err = new Error('This delivery is closed and conversation is view-only.');
+        err.isClosed = true;
+        throw err;
+      }
+    } else if (rpcMsg?.id) {
+      return rpcMsg;
+    }
+
+    // 2. Fallback to rider-auth Edge Function
     let currentRiderId = riderId;
     if (!currentRiderId) {
       const sess = await session.get();
@@ -76,12 +166,17 @@ export async function sendChatMessage({ threadId, riderId, text, kind = 'text' }
         action: 'send_chat_message',
         thread_id: threadId,
         rider_id: currentRiderId,
-        body: text.trim(),
-        kind,
+        body: content,
+        kind: 'text',
       },
     });
 
     if (error || !data?.ok) {
+      if (data?.error?.includes('this delivery is closed')) {
+        const err = new Error('This delivery is closed and conversation is view-only.');
+        err.isClosed = true;
+        throw err;
+      }
       throw new Error(data?.error || error?.message || 'Failed to send message');
     }
 
@@ -99,6 +194,8 @@ export async function sendChatVoiceNote({ threadId, riderId, uri, durationMs, ca
   if (!threadId || !uri) return null;
 
   try {
+    await ensureRiderSession();
+
     let currentRiderId = riderId;
     if (!currentRiderId) {
       const sess = await session.get();
@@ -106,14 +203,15 @@ export async function sendChatVoiceNote({ threadId, riderId, uri, durationMs, ca
     }
 
     const ext = uri.split('.').pop() || 'm4a';
-    const path = `${threadId}/${Date.now()}_voice.${ext}`;
+    const randomId = Math.random().toString(36).slice(2, 10);
+    const path = `${threadId}/${Date.now()}_${randomId}.${ext}`;
 
     // Read local file as base64
     const base64 = await FileSystem.readAsStringAsync(uri, {
       encoding: FileSystem.EncodingType.Base64,
     });
 
-    // 1. Upload to chat-voice storage via edge function
+    // 1. Upload to chat-voice storage via edge function (service role ensures reliable upload)
     const uploadRes = await supabase.functions.invoke('rider-auth', {
       body: {
         action: 'upload_chat_attachment',
@@ -128,25 +226,68 @@ export async function sendChatVoiceNote({ threadId, riderId, uri, durationMs, ca
       throw new Error(uploadRes.data?.error || uploadRes.error?.message || 'Voice upload failed');
     }
 
-    // 2. Announce chat_messages row
-    const { data, error } = await supabase.functions.invoke('rider-auth', {
-      body: {
-        action: 'send_chat_voice',
-        thread_id: threadId,
-        rider_id: currentRiderId,
-        audio_path: uploadRes.data.path || path,
-        duration_ms: Math.round(durationMs || 0),
-        mime: 'audio/m4a',
-        caption: caption || null,
-      },
+    const effectivePath = uploadRes.data.path || path;
+    const dur = Math.round(durationMs || 0);
+
+    // 2. Announce chat_send_voice_message RPC
+    let { data: rpcMsg, error: rpcErr } = await supabase.rpc('chat_send_voice_message', {
+      p_thread_id: threadId,
+      p_audio_path: effectivePath,
+      p_duration_ms: Math.max(1, dur),
+      p_mime: 'audio/m4a',
+      p_size_bytes: null,
+      p_caption: caption || null,
     });
 
-    if (error || !data?.ok) {
-      throw new Error(data?.error || error?.message || 'Failed to send voice message');
+    if (rpcErr && (rpcErr.message?.includes('not a participant') || rpcErr.message?.includes('authenticated session'))) {
+      const reauthed = await ensureRiderSession(true);
+      if (reauthed) {
+        const retry = await supabase.rpc('chat_send_voice_message', {
+          p_thread_id: threadId,
+          p_audio_path: effectivePath,
+          p_duration_ms: Math.max(1, dur),
+          p_mime: 'audio/m4a',
+          p_size_bytes: null,
+          p_caption: caption || null,
+        });
+        rpcMsg = retry.data;
+        rpcErr = retry.error;
+      }
+    }
+
+    if (rpcErr) {
+      if (rpcErr.message?.includes('this delivery is closed')) {
+        const err = new Error('This delivery is closed and conversation is view-only.');
+        err.isClosed = true;
+        throw err;
+      }
+      // Edge function fallback for inserting message
+      const edgeRes = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'send_chat_voice',
+          thread_id: threadId,
+          rider_id: currentRiderId,
+          audio_path: effectivePath,
+          duration_ms: dur,
+          mime: 'audio/m4a',
+          caption: caption || null,
+        },
+      });
+
+      if (edgeRes.error || !edgeRes.data?.ok) {
+        if (edgeRes.data?.error?.includes('this delivery is closed')) {
+          const err = new Error('This delivery is closed and conversation is view-only.');
+          err.isClosed = true;
+          throw err;
+        }
+        throw new Error(edgeRes.data?.error || edgeRes.error?.message || 'Failed to send voice message');
+      }
+
+      rpcMsg = edgeRes.data.message;
     }
 
     return {
-      ...data.message,
+      ...rpcMsg,
       signedUrl: uploadRes.data.signedUrl,
     };
   } catch (err) {
@@ -162,6 +303,8 @@ export async function sendChatAttachment({ threadId, riderId, uri, name, mimeTyp
   if (!threadId || !uri) return null;
 
   try {
+    await ensureRiderSession();
+
     let currentRiderId = riderId;
     if (!currentRiderId) {
       const sess = await session.get();
@@ -169,8 +312,9 @@ export async function sendChatAttachment({ threadId, riderId, uri, name, mimeTyp
     }
 
     const ext = (name && name.includes('.')) ? name.split('.').pop() : (uri.split('.').pop() || 'bin');
-    const fileName = name || `file_${Date.now()}.${ext}`;
-    const path = `${threadId}/${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const randomId = Math.random().toString(36).slice(2, 10);
+    const cleanName = (name || `file_${Date.now()}.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `${threadId}/${Date.now()}_${randomId}_${cleanName}`;
 
     // Read local file as base64
     const base64 = await FileSystem.readAsStringAsync(uri, {
@@ -192,26 +336,68 @@ export async function sendChatAttachment({ threadId, riderId, uri, name, mimeTyp
       throw new Error(uploadRes.data?.error || uploadRes.error?.message || 'File upload failed');
     }
 
-    // 2. Announce chat_messages row
-    const { data, error } = await supabase.functions.invoke('rider-auth', {
-      body: {
-        action: 'send_chat_file',
-        thread_id: threadId,
-        rider_id: currentRiderId,
-        file_path: uploadRes.data.path || path,
-        file_mime: mimeType || 'application/octet-stream',
-        file_name: fileName,
-        file_size_bytes: size || null,
-        caption: caption || null,
-      },
+    const effectivePath = uploadRes.data.path || path;
+
+    // 2. Announce chat_send_file_message RPC
+    let { data: rpcMsg, error: rpcErr } = await supabase.rpc('chat_send_file_message', {
+      p_thread_id: threadId,
+      p_file_path: effectivePath,
+      p_file_mime: mimeType || 'application/octet-stream',
+      p_file_size_bytes: size || null,
+      p_file_name: cleanName,
+      p_caption: caption || null,
     });
 
-    if (error || !data?.ok) {
-      throw new Error(data?.error || error?.message || 'Failed to send file message');
+    if (rpcErr && (rpcErr.message?.includes('not a participant') || rpcErr.message?.includes('authenticated session'))) {
+      const reauthed = await ensureRiderSession(true);
+      if (reauthed) {
+        const retry = await supabase.rpc('chat_send_file_message', {
+          p_thread_id: threadId,
+          p_file_path: effectivePath,
+          p_file_mime: mimeType || 'application/octet-stream',
+          p_file_size_bytes: size || null,
+          p_file_name: cleanName,
+          p_caption: caption || null,
+        });
+        rpcMsg = retry.data;
+        rpcErr = retry.error;
+      }
+    }
+
+    if (rpcErr) {
+      if (rpcErr.message?.includes('this delivery is closed')) {
+        const err = new Error('This delivery is closed and conversation is view-only.');
+        err.isClosed = true;
+        throw err;
+      }
+      // Fallback to rider-auth Edge Function
+      const edgeRes = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'send_chat_file',
+          thread_id: threadId,
+          rider_id: currentRiderId,
+          file_path: effectivePath,
+          file_mime: mimeType || 'application/octet-stream',
+          file_name: cleanName,
+          file_size_bytes: size || null,
+          caption: caption || null,
+        },
+      });
+
+      if (edgeRes.error || !edgeRes.data?.ok) {
+        if (edgeRes.data?.error?.includes('this delivery is closed')) {
+          const err = new Error('This delivery is closed and conversation is view-only.');
+          err.isClosed = true;
+          throw err;
+        }
+        throw new Error(edgeRes.data?.error || edgeRes.error?.message || 'Failed to send file message');
+      }
+
+      rpcMsg = edgeRes.data.message;
     }
 
     return {
-      ...data.message,
+      ...rpcMsg,
       signedUrl: uploadRes.data.signedUrl,
     };
   } catch (err) {
@@ -222,20 +408,32 @@ export async function sendChatAttachment({ threadId, riderId, uri, name, mimeTyp
 
 /**
  * Marks unread customer messages in the thread as read.
+ * Gracefully ignores "this delivery is closed" if the delivery has ended.
  */
 export async function markChatRead(threadId) {
   if (!threadId) return;
   try {
-    const sess = await session.get();
-    await supabase.functions.invoke('rider-auth', {
-      body: {
-        action: 'mark_chat_read',
-        thread_id: threadId,
-        rider_id: sess?.riderId,
-      },
+    await ensureRiderSession();
+
+    const { error: rpcErr } = await supabase.rpc('chat_mark_read', {
+      p_thread_id: threadId,
     });
-  } catch (err) {
-    console.warn('[orderChat] markChatRead error:', err.message);
+
+    if (rpcErr) {
+      if (rpcErr.message?.includes('this delivery is closed')) {
+        return; // Normal behavior when delivery ended
+      }
+      const sess = await session.get();
+      await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'mark_chat_read',
+          thread_id: threadId,
+          rider_id: sess?.riderId,
+        },
+      });
+    }
+  } catch (_) {
+    // Non-blocking
   }
 }
 

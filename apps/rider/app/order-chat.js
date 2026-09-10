@@ -22,6 +22,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Audio } from 'expo-av';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { session } from '../lib/session';
+import { supabase } from '../lib/supabaseClient';
 import { ChatDoodleBackground } from '../components/ChatDoodleBackground';
 import {
   getOrderChatThread,
@@ -140,10 +141,10 @@ function VoiceBubblePlayer({ payload, isRider }) {
         (status) => {
           if (status.isLoaded) {
             setPositionMs(status.positionMillis);
+            setIsPlaying(status.isPlaying);
             if (status.didJustFinish) {
               setIsPlaying(false);
               setPositionMs(0);
-              newSound.setPositionAsync(0).catch(() => {});
             }
           }
         }
@@ -152,51 +153,73 @@ function VoiceBubblePlayer({ payload, isRider }) {
       setSound(newSound);
       setIsPlaying(true);
     } catch (err) {
-      console.warn('Playback error:', err.message);
+      console.warn('Voice play error:', err.message);
+      Alert.alert('Playback error', 'Could not play voice note.');
     } finally {
       setLoadingAudio(false);
     }
   };
 
-  const totalDuration = payload?.durationMs || 0;
-  const displayTime = isPlaying && positionMs > 0 ? positionMs : totalDuration;
-  const progressRatio = totalDuration > 0 ? Math.min(positionMs / totalDuration, 1) : 0;
+  const dur = payload?.duration_ms || payload?.audio_duration_ms || 0;
+  const currentPos = isPlaying ? positionMs : dur;
 
   return (
-    <View style={styles.voiceNoteWrap}>
+    <View style={styles.voicePlayerWrap}>
       <Pressable
-        onPress={togglePlay}
         style={[
           styles.voicePlayBtn,
           isRider ? styles.voicePlayBtnRider : styles.voicePlayBtnCustomer,
         ]}
+        onPress={togglePlay}
         accessibilityRole="button"
-        accessibilityLabel={isPlaying ? 'Pause voice note' : 'Play voice note'}
+        accessibilityLabel={isPlaying ? 'Pause voice message' : 'Play voice message'}
       >
         {loadingAudio ? (
-          <ActivityIndicator size="small" color={isRider ? colors.white : colors.green} />
+          <ActivityIndicator size="small" color={isRider ? colors.green : colors.white} />
         ) : (
           <Ionicons
             name={isPlaying ? 'pause' : 'play'}
             size={18}
-            color={isRider ? colors.white : colors.green}
+            color={isRider ? '#0B5B4F' : colors.white}
+            style={{ marginLeft: isPlaying ? 0 : 2 }}
           />
         )}
       </Pressable>
 
       <View style={styles.voiceProgressWrap}>
-        <View style={[styles.voiceWaveBar, isRider && styles.voiceWaveBarRider]}>
-          <View
+        <View style={styles.waveformContainer}>
+          {[4, 9, 14, 8, 16, 11, 6, 15, 12, 7, 13, 9, 17, 10, 5, 12, 8, 14, 11, 6].map(
+            (h, idx) => (
+              <View
+                key={idx}
+                style={[
+                  styles.waveformBar,
+                  {
+                    height: h,
+                    backgroundColor: isRider
+                      ? 'rgba(255, 255, 255, 0.7)'
+                      : 'rgba(15, 23, 42, 0.35)',
+                  },
+                ]}
+              />
+            )
+          )}
+        </View>
+        <View style={styles.voiceTimeRow}>
+          <Text
             style={[
-              styles.voiceWaveFill,
-              isRider && styles.voiceWaveFillRider,
-              { width: `${Math.round(progressRatio * 100)}%` },
+              styles.voiceTimeText,
+              isRider ? styles.voiceTimeTextRider : styles.voiceTimeTextCustomer,
             ]}
+          >
+            {formatDuration(currentPos)}
+          </Text>
+          <Ionicons
+            name="mic"
+            size={12}
+            color={isRider ? 'rgba(255, 255, 255, 0.7)' : colors.muted}
           />
         </View>
-        <Text style={[styles.voiceDurationText, isRider ? styles.voiceDurationTextRider : styles.voiceDurationTextCustomer]}>
-          {formatDuration(displayTime)}
-        </Text>
       </View>
     </View>
   );
@@ -207,7 +230,9 @@ function FileBubbleAttachment({ payload, isRider }) {
   const [signedUrl, setSignedUrl] = useState(payload?.signedUrl || null);
   const [loading, setLoading] = useState(false);
 
-  const isImage = payload?.mime?.startsWith('image/');
+  const mime = payload?.mime || payload?.file_mime || '';
+  const isImage = mime.startsWith('image/');
+  const path = payload?.path || payload?.file_path;
 
   const fetchUrl = async () => {
     if (signedUrl) return signedUrl;
@@ -216,8 +241,8 @@ function FileBubbleAttachment({ payload, isRider }) {
       return payload.signedUrl;
     }
     try {
-      const bucket = payload?.bucket || (isImage ? 'chat-files' : 'rider-documents');
-      const url = await getStorageSignedUrl(bucket, payload?.path);
+      const bucket = payload?.bucket || 'chat-files';
+      const url = await getStorageSignedUrl(bucket, path);
       if (url) {
         setSignedUrl(url);
         return url;
@@ -237,24 +262,19 @@ function FileBubbleAttachment({ payload, isRider }) {
   const handleOpen = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setLoading(true);
-    try {
-      const url = await fetchUrl();
-      if (!url) {
-        Alert.alert('File unavailable', 'Could not retrieve file URL.');
-        return;
-      }
-      const canOpen = await Linking.canOpenURL(url);
-      if (canOpen) {
-        await Linking.openURL(url);
-      } else {
-        Alert.alert('Cannot open file', 'No application installed to open this link.');
-      }
-    } catch (err) {
-      console.warn('Open file error:', err.message);
-    } finally {
-      setLoading(false);
+    const url = await fetchUrl();
+    setLoading(false);
+    if (url) {
+      Linking.openURL(url).catch(() => {
+        Alert.alert('Unable to open', 'Cannot open attachment.');
+      });
+    } else {
+      Alert.alert('Attachment unavailable', 'Could not open file link.');
     }
   };
+
+  const name = payload?.name || payload?.file_name || (isImage ? 'Photo' : 'Document');
+  const size = payload?.size || payload?.file_size_bytes;
 
   if (isImage) {
     return (
@@ -263,34 +283,65 @@ function FileBubbleAttachment({ payload, isRider }) {
           <Image source={{ uri: signedUrl }} style={styles.attachImage} resizeMode="cover" />
         ) : (
           <View style={styles.imageLoadingBox}>
-            <ActivityIndicator size="small" color={colors.green} />
+            <ActivityIndicator size="small" color={isRider ? colors.white : colors.green} />
           </View>
         )}
-        <Text style={[styles.attachFileName, isRider && styles.attachFileNameRider]} numberOfLines={1}>
-          {payload?.name || 'Photo'}
+        <Text
+          style={[
+            styles.attachImageName,
+            isRider ? styles.attachTextRider : styles.attachTextCustomer,
+          ]}
+          numberOfLines={1}
+        >
+          {name}
         </Text>
       </Pressable>
     );
   }
 
   return (
-    <Pressable onPress={handleOpen} style={[styles.fileAttachCard, isRider && styles.fileAttachCardRider]}>
-      <View style={[styles.fileIconWrap, isRider && styles.fileIconWrapRider]}>
+    <Pressable
+      onPress={handleOpen}
+      style={[
+        styles.fileAttachCard,
+        isRider ? styles.fileAttachCardRider : styles.fileAttachCardCustomer,
+      ]}
+    >
+      <View
+        style={[
+          styles.fileIconWrap,
+          isRider ? styles.fileIconWrapRider : styles.fileIconWrapCustomer,
+        ]}
+      >
         {loading ? (
-          <ActivityIndicator size="small" color={isRider ? colors.white : colors.green} />
+          <ActivityIndicator size="small" color={isRider ? colors.white : colors.charcoal} />
         ) : (
-          <Ionicons name="document-text" size={22} color={isRider ? colors.white : colors.green} />
+          <Ionicons
+            name="document-text"
+            size={22}
+            color={isRider ? colors.white : colors.green}
+          />
         )}
       </View>
-      <View style={styles.fileMeta}>
-        <Text style={[styles.attachFileName, isRider && styles.attachFileNameRider]} numberOfLines={1}>
-          {payload?.name || 'Document.pdf'}
+      <View style={styles.fileMetaWrap}>
+        <Text
+          style={[
+            styles.fileNameText,
+            isRider ? styles.attachTextRider : styles.attachTextCustomer,
+          ]}
+          numberOfLines={1}
+        >
+          {name}
         </Text>
-        <Text style={[styles.attachFileSize, isRider && styles.attachFileSizeRider]}>
-          {formatBytes(payload?.sizeBytes)} • Attachment
+        <Text
+          style={[
+            styles.fileSubText,
+            isRider ? styles.fileSubTextRider : styles.fileSubTextCustomer,
+          ]}
+        >
+          {formatBytes(size) || 'Attachment'} · Tap to view
         </Text>
       </View>
-      <Ionicons name="download-outline" size={18} color={isRider ? 'rgba(255,255,255,0.7)' : '#667781'} />
     </Pressable>
   );
 }
@@ -309,6 +360,8 @@ export default function OrderChatScreen() {
   const [loading, setLoading] = useState(true);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
+  const [isClosed, setIsClosed] = useState(false);
+  const [isExpired, setIsExpired] = useState(false);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -337,6 +390,33 @@ export default function OrderChatScreen() {
           if (isMounted) setThread(activeThread);
         }
 
+        if (activeThread?.isExpired) {
+          if (isMounted) {
+            setIsExpired(true);
+            setIsClosed(true);
+          }
+          return;
+        }
+
+        if (activeThread?.is_closed || activeThread?.closed) {
+          if (isMounted) setIsClosed(true);
+        }
+
+        // Also check if order status is terminal
+        if (orderId) {
+          supabase
+            .from('orders')
+            .select('status')
+            .eq('id', orderId)
+            .maybeSingle()
+            .then(({ data: ord }) => {
+              if (isMounted && ord?.status && ['delivered', 'failed', 'cancelled'].includes(ord.status)) {
+                setIsClosed(true);
+              }
+            })
+            .catch(() => {});
+        }
+
         if (activeThread?.id) {
           const fetched = await fetchChatMessages(activeThread.id);
           if (isMounted) {
@@ -346,6 +426,12 @@ export default function OrderChatScreen() {
         }
       } catch (err) {
         console.warn('[OrderChat] Init error:', err.message);
+        if (err.message?.includes('this conversation is no longer available')) {
+          if (isMounted) {
+            setIsExpired(true);
+            setIsClosed(true);
+          }
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -360,7 +446,7 @@ export default function OrderChatScreen() {
 
   // 2. Realtime Subscription + 3s Background Polling fallback
   useEffect(() => {
-    if (!thread?.id) return;
+    if (!thread?.id || isExpired) return;
 
     const sub = subscribeToOrderChat({
       threadId: thread.id,
@@ -406,9 +492,9 @@ export default function OrderChatScreen() {
       sub.unsubscribe();
       clearInterval(pollTimer);
     };
-  }, [thread?.id]);
+  }, [thread?.id, isExpired]);
 
-  // Auto scroll to bottom when messages update or keyboard opens
+  // Auto scroll to bottom when messages update
   useEffect(() => {
     if (messages.length > 0) {
       setTimeout(() => {
@@ -417,24 +503,10 @@ export default function OrderChatScreen() {
     }
   }, [messages.length]);
 
-  useEffect(() => {
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => {
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({ animated: true });
-        }, 100);
-      }
-    );
-    return () => {
-      showSub.remove();
-    };
-  }, []);
-
   // Handle Send Text Message
   const handleSend = async (textToSend) => {
     const content = (textToSend || inputText).trim();
-    if (!content || sending || !thread?.id) return;
+    if (!content || sending || !thread?.id || isClosed) return;
 
     setInputText('');
     setSending(true);
@@ -468,7 +540,11 @@ export default function OrderChatScreen() {
         });
       }
     } catch (err) {
-      Alert.alert('Message failed', err?.message || 'Could not send message. Please retry.');
+      if (err?.isClosed || err?.message?.includes('this delivery is closed')) {
+        setIsClosed(true);
+      } else {
+        Alert.alert('Message failed', err?.message || 'Could not send message. Please retry.');
+      }
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
     } finally {
       setSending(false);
@@ -477,7 +553,7 @@ export default function OrderChatScreen() {
 
   // Handle Attach Photo or PDF Document
   const handlePickDocument = async () => {
-    if (sending || isRecording || !thread?.id) return;
+    if (sending || isRecording || !thread?.id || isClosed) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
@@ -506,8 +582,12 @@ export default function OrderChatScreen() {
       }
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 200);
     } catch (err) {
-      console.warn('Attachment upload failed:', err.message);
-      Alert.alert('Upload failed', err?.message || 'Unable to attach file.');
+      if (err?.isClosed || err?.message?.includes('this delivery is closed')) {
+        setIsClosed(true);
+      } else {
+        console.warn('Attachment upload failed:', err.message);
+        Alert.alert('Upload failed', err?.message || 'Unable to attach file.');
+      }
     } finally {
       setSending(false);
     }
@@ -515,7 +595,7 @@ export default function OrderChatScreen() {
 
   // Voice Note Recording
   const startRecording = async () => {
-    if (sending || isRecording || !thread?.id) return;
+    if (sending || isRecording || !thread?.id || isClosed) return;
     try {
       const perm = await Audio.requestPermissionsAsync();
       if (perm.status !== 'granted') {
@@ -564,7 +644,7 @@ export default function OrderChatScreen() {
   };
 
   const stopAndSendRecording = async () => {
-    if (!recordingRef.current || !thread?.id) return;
+    if (!recordingRef.current || !thread?.id || isClosed) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
     if (timerRef.current) clearInterval(timerRef.current);
@@ -580,9 +660,8 @@ export default function OrderChatScreen() {
       const uri = recordingRef.current.getURI();
       recordingRef.current = null;
 
-      if (!uri || duration < 800) {
-        setSending(false);
-        return;
+      if (!uri) {
+        throw new Error('Recording failed to produce an audio file');
       }
 
       const msg = await sendChatVoiceNote({
@@ -598,151 +677,157 @@ export default function OrderChatScreen() {
       }
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 200);
     } catch (err) {
-      console.warn('Voice upload failed:', err.message);
-      Alert.alert('Voice upload failed', err?.message || 'Unable to upload voice note.');
+      if (err?.isClosed || err?.message?.includes('this delivery is closed')) {
+        setIsClosed(true);
+      } else {
+        console.warn('Voice send failed:', err.message);
+        Alert.alert('Voice failed', err?.message || 'Could not send voice note.');
+      }
     } finally {
       setSending(false);
     }
   };
 
-  // Header Call Customer button
-  const handleCallFromChat = async () => {
-    if (!orderId) {
-      Alert.alert('Voice Call', 'Order information is missing.');
-      return;
-    }
+  // Trigger outbound voice call to customer
+  const handleCallCustomer = async () => {
+    if (!orderId) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       await activeCallManager.startOutboundCall({
         orderId,
         orderRef,
         customerName,
       });
     } catch (err) {
-      Alert.alert('Call Error', err?.message || 'Unable to place call.');
+      Alert.alert('Call Failed', err?.message || 'Unable to initiate voice call.');
     }
   };
 
-  const renderItem = ({ item }) => {
-    const isRider = item.sender_role === 'rider';
-    const timeStr = item.created_at
-      ? new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : '';
+  // Render individual message
+  const renderItem = useCallback(
+    ({ item }) => {
+      const isRider = item.sender_role === 'rider';
+      const timeStr = item.created_at
+        ? new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '';
 
-    const isVoice = item.kind === 'voice' || (item.audio_path && !item.file_path);
-    const isFile = item.kind === 'file' || (item.file_path && !item.audio_path);
+      let voicePayload = null;
+      if (item.kind === 'voice' || item.audio_path) {
+        voicePayload = {
+          type: 'voice',
+          path: item.audio_path,
+          duration_ms: item.audio_duration_ms,
+          signedUrl: item.signedUrl,
+        };
+      }
 
-    return (
-      <View
-        style={[
-          styles.messageRow,
-          isRider ? styles.messageRowRider : styles.messageRowCustomer,
-        ]}
-      >
-        <View
-          style={[
-            styles.bubble,
-            isRider ? styles.bubbleRider : styles.bubbleCustomer,
-          ]}
-        >
-          {isVoice ? (
-            <VoiceBubblePlayer
-              payload={{
-                path: item.audio_path,
-                durationMs: item.audio_duration_ms,
-                mime: item.audio_mime,
-                signedUrl: item.signedUrl,
-                bucket: 'chat-voice',
-              }}
-              isRider={isRider}
-            />
-          ) : isFile ? (
-            <FileBubbleAttachment
-              payload={{
-                path: item.file_path,
-                name: item.file_name,
-                mime: item.file_mime,
-                sizeBytes: item.file_size_bytes,
-                signedUrl: item.signedUrl,
-                bucket: 'chat-files',
-              }}
-              isRider={isRider}
-            />
-          ) : null}
+      let filePayload = null;
+      if (item.kind === 'file' || item.file_path) {
+        filePayload = {
+          type: 'file',
+          path: item.file_path,
+          mime: item.file_mime,
+          name: item.file_name,
+          size: item.file_size_bytes,
+          signedUrl: item.signedUrl,
+        };
+      }
 
-          {item.body ? (
-            <Text style={[styles.bubbleText, isRider ? styles.bubbleTextRider : styles.bubbleTextCustomer]}>
-              {item.body}
-            </Text>
-          ) : null}
+      return (
+        <View style={[styles.bubbleWrapper, isRider ? styles.bubbleRiderAlign : styles.bubbleCustomerAlign]}>
+          <View style={[styles.bubble, isRider ? styles.bubbleRider : styles.bubbleCustomer]}>
+            {voicePayload ? (
+              <VoiceBubblePlayer payload={voicePayload} isRider={isRider} />
+            ) : filePayload ? (
+              <FileBubbleAttachment payload={filePayload} isRider={isRider} />
+            ) : (
+              <Text style={[styles.bubbleText, isRider ? styles.bubbleTextRider : styles.bubbleTextCustomer]}>
+                {item.body}
+              </Text>
+            )}
 
-          <View style={styles.bubbleFooter}>
-            <Text
-              style={[
-                styles.bubbleTime,
-                isRider ? styles.bubbleTimeRider : styles.bubbleTimeCustomer,
-              ]}
-            >
-              {timeStr}
-            </Text>
-            {isRider ? (
-              <Ionicons
-                name={item.pending ? 'time-outline' : item.read_at ? 'checkmark-done' : 'checkmark'}
-                size={13}
-                color={item.read_at ? '#86EFAC' : 'rgba(255,255,255,0.75)'}
-                style={{ marginLeft: 3 }}
-              />
-            ) : null}
+            <View style={styles.bubbleFooter}>
+              <Text style={[styles.bubbleTime, isRider ? styles.bubbleTimeRider : styles.bubbleTimeCustomer]}>
+                {timeStr}
+              </Text>
+              {isRider && (
+                <Ionicons
+                  name={item.read_at ? 'checkmark-done' : item.pending ? 'time-outline' : 'checkmark'}
+                  size={14}
+                  color={item.read_at ? '#53BDEB' : 'rgba(255, 255, 255, 0.7)'}
+                  style={{ marginLeft: 3 }}
+                />
+              )}
+            </View>
           </View>
         </View>
-      </View>
-    );
-  };
+      );
+    },
+    []
+  );
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable
+          style={styles.backBtn}
           onPress={() => router.back()}
-          style={styles.backButton}
-          hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel="Back"
         >
-          <Ionicons name="arrow-back" size={24} color={colors.charcoal} />
+          <Ionicons name="chevron-back" size={24} color={colors.charcoal} />
         </Pressable>
 
-        <View style={styles.headerInfo}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {customerName}
-          </Text>
+        <View style={styles.headerTitleWrap}>
+          <View style={styles.customerRow}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {customerName}
+            </Text>
+            <View style={styles.roleBadge}>
+              <Text style={styles.roleBadgeText}>Customer</Text>
+            </View>
+          </View>
           <Text style={styles.headerSubtitle}>
-            {orderRef ? `Order ${orderRef} • Assigned` : 'Active Delivery'}
+            {orderRef ? `Order ${orderRef}` : 'Delivery Chat'} · {isClosed ? 'Closed' : 'Active'}
           </Text>
         </View>
 
-        {/* Voice Call shortcut */}
-        <Pressable
-          onPress={handleCallFromChat}
-          style={styles.callButton}
-          accessibilityRole="button"
-          accessibilityLabel="Call customer"
-        >
-          <Ionicons name="call" size={18} color={colors.white} />
-        </Pressable>
+        {!isClosed && !isExpired && (
+          <Pressable
+            style={styles.callHeaderBtn}
+            onPress={handleCallCustomer}
+            accessibilityRole="button"
+            accessibilityLabel="Call Customer"
+          >
+            <Ionicons name="call" size={18} color={colors.white} />
+          </Pressable>
+        )}
       </View>
 
-      {/* Main Container with KeyboardAvoidingView */}
+      {/* Main Chat Flow */}
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
       >
         <View style={styles.chatArea}>
           <ChatDoodleBackground />
 
-          {loading ? (
+          {isExpired ? (
+            <View style={styles.expiredContainer}>
+              <View style={styles.expiredIconCircle}>
+                <Ionicons name="time-outline" size={38} color={colors.muted} />
+              </View>
+              <Text style={styles.expiredTitle}>Conversation Expired</Text>
+              <Text style={styles.expiredSubtitle}>
+                This conversation is no longer available as the delivery completed over 7 days ago.
+              </Text>
+              <Pressable style={styles.expiredBackBtn} onPress={() => router.back()}>
+                <Text style={styles.expiredBackText}>Return to Dashboard</Text>
+              </Pressable>
+            </View>
+          ) : loading ? (
             <View style={styles.centerContainer}>
               <ActivityIndicator size="large" color={colors.green} />
               <Text style={styles.loadingText}>Connecting to order chat...</Text>
@@ -766,106 +851,116 @@ export default function OrderChatScreen() {
               contentContainerStyle={styles.listContent}
               onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
             />
           )}
 
-          {/* Quick Replies Carousel */}
-          <View style={styles.quickRepliesContainer}>
-            <FlatList
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              data={QUICK_REPLIES}
-              keyExtractor={(item, index) => `quick-${index}`}
-              contentContainerStyle={styles.quickRepliesList}
-              renderItem={({ item }) => (
-                <Pressable
-                  style={styles.quickReplyChip}
-                  onPress={() => handleSend(item)}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.quickReplyText}>{item}</Text>
-                </Pressable>
-              )}
-            />
-          </View>
-
-          {/* Input Bar or Active Recording Bar */}
-          {isRecording ? (
-            <View style={[styles.recordingBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
-              <Pressable
-                style={styles.recordingCancelBtn}
-                onPress={cancelRecording}
-                accessibilityLabel="Discard recording"
-              >
-                <Ionicons name="trash-outline" size={22} color={colors.danger} />
-              </Pressable>
-              <View style={styles.recordingTimerWrap}>
-                <View style={styles.recordingPulseDot} />
-                <Text style={styles.recordingTimerText}>
-                  {formatDuration(recordingDuration)}
-                </Text>
+          {/* Closed Delivery Notice Banner OR Input Composer */}
+          {isClosed && !isExpired ? (
+            <View style={[styles.closedFooter, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+              <Ionicons name="lock-closed" size={16} color="#64748B" style={{ marginRight: 8 }} />
+              <Text style={styles.closedFooterText}>
+                This delivery is completed · Conversation is view-only
+              </Text>
+            </View>
+          ) : !isExpired && (
+            <>
+              {/* Quick Replies Carousel */}
+              <View style={styles.quickRepliesContainer}>
+                <FlatList
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  data={QUICK_REPLIES}
+                  keyExtractor={(item, index) => `quick-${index}`}
+                  contentContainerStyle={styles.quickRepliesList}
+                  renderItem={({ item }) => (
+                    <Pressable
+                      style={styles.quickReplyChip}
+                      onPress={() => handleSend(item)}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.quickReplyText}>{item}</Text>
+                    </Pressable>
+                  )}
+                />
               </View>
-              <Pressable
-                style={styles.recordingSendBtn}
-                onPress={stopAndSendRecording}
-                accessibilityLabel="Send voice note"
-              >
-                <Ionicons name="arrow-up" size={20} color={colors.white} />
-              </Pressable>
-            </View>
-          ) : (
-            <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-              <Pressable
-                style={styles.actionBtn}
-                accessibilityLabel="Attach photo or document"
-                onPress={handlePickDocument}
-                disabled={sending}
-              >
-                <Ionicons name="attach" size={22} color="#54656F" />
-              </Pressable>
-              <TextInput
-                style={styles.input}
-                placeholder="Message customer..."
-                placeholderTextColor="#8696A0"
-                value={inputText}
-                onChangeText={setInputText}
-                multiline
-                maxLength={500}
-                onFocus={() => {
-                  setTimeout(() => {
-                    flatListRef.current?.scrollToEnd({ animated: true });
-                  }, 120);
-                }}
-              />
-              {inputText.trim() ? (
-                <Pressable
-                  style={styles.sendButton}
-                  onPress={() => handleSend()}
-                  disabled={sending}
-                  accessibilityRole="button"
-                  accessibilityLabel="Send message"
-                >
-                  {sending ? (
-                    <ActivityIndicator size="small" color={colors.white} />
-                  ) : (
-                    <Ionicons name="send" size={18} color={colors.white} />
-                  )}
-                </Pressable>
+
+              {/* Input Bar or Active Recording Bar */}
+              {isRecording ? (
+                <View style={[styles.recordingBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+                  <Pressable
+                    style={styles.recordingCancelBtn}
+                    onPress={cancelRecording}
+                    accessibilityLabel="Discard recording"
+                  >
+                    <Ionicons name="trash-outline" size={22} color={colors.danger} />
+                  </Pressable>
+                  <View style={styles.recordingTimerWrap}>
+                    <View style={styles.recordingPulseDot} />
+                    <Text style={styles.recordingTimerText}>
+                      {formatDuration(recordingDuration)}
+                    </Text>
+                  </View>
+                  <Pressable
+                    style={styles.recordingSendBtn}
+                    onPress={stopAndSendRecording}
+                    accessibilityLabel="Send voice note"
+                  >
+                    <Ionicons name="arrow-up" size={20} color={colors.white} />
+                  </Pressable>
+                </View>
               ) : (
-                <Pressable
-                  style={styles.micBtn}
-                  accessibilityLabel="Record voice note"
-                  onPress={startRecording}
-                  disabled={sending}
-                >
-                  {sending ? (
-                    <ActivityIndicator size="small" color={colors.white} />
+                <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+                  <Pressable
+                    style={styles.actionBtn}
+                    accessibilityLabel="Attach photo or document"
+                    onPress={handlePickDocument}
+                    disabled={sending}
+                  >
+                    <Ionicons name="attach" size={22} color="#54656F" />
+                  </Pressable>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Message customer..."
+                    placeholderTextColor="#8696A0"
+                    value={inputText}
+                    onChangeText={setInputText}
+                    multiline
+                    maxLength={4000}
+                    onFocus={() => {
+                      setTimeout(() => {
+                        flatListRef.current?.scrollToEnd({ animated: true });
+                      }, 120);
+                    }}
+                  />
+                  {inputText.trim() ? (
+                    <Pressable
+                      style={styles.sendButton}
+                      onPress={() => handleSend()}
+                      disabled={sending}
+                      accessibilityRole="button"
+                      accessibilityLabel="Send message"
+                    >
+                      {sending ? (
+                        <ActivityIndicator size="small" color={colors.white} />
+                      ) : (
+                        <Ionicons name="send" size={18} color={colors.white} />
+                      )}
+                    </Pressable>
                   ) : (
-                    <Ionicons name="mic" size={20} color={colors.white} />
+                    <Pressable
+                      style={styles.micBtn}
+                      accessibilityLabel="Record voice note"
+                      onPress={startRecording}
+                      disabled={sending}
+                    >
+                      <Ionicons name="mic" size={20} color={colors.white} />
+                    </Pressable>
                   )}
-                </Pressable>
+                </View>
               )}
-            </View>
+            </>
           )}
         </View>
       </KeyboardAvoidingView>
@@ -874,9 +969,9 @@ export default function OrderChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: {
+  root: {
     flex: 1,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
   },
   flex: {
     flex: 1,
@@ -885,36 +980,52 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm + 2,
-    backgroundColor: colors.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E2E8F0',
+    paddingVertical: 10,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(0,0,0,0.06)',
     gap: spacing.sm,
     zIndex: 10,
   },
-  backButton: {
-    width: 36,
-    height: 36,
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: '#F1F5F9',
   },
-  headerInfo: {
+  headerTitleWrap: {
     flex: 1,
+  },
+  customerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   headerTitle: {
     ...typography.titleSm,
     color: colors.charcoal,
     fontWeight: '700',
-    fontSize: 16,
+  },
+  roleBadge: {
+    backgroundColor: 'rgba(11, 91, 79, 0.1)',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  roleBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: colors.green,
+    textTransform: 'uppercase',
   },
   headerSubtitle: {
     ...typography.caption,
-    color: colors.green,
-    fontWeight: '600',
-    fontSize: 12,
+    color: colors.muted,
     marginTop: 1,
   },
-  callButton: {
+  callHeaderBtn: {
     width: 38,
     height: 38,
     borderRadius: 19,
@@ -969,14 +1080,14 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     gap: 4,
   },
-  messageRow: {
+  bubbleWrapper: {
+    marginVertical: 2,
     flexDirection: 'row',
-    marginBottom: 6,
   },
-  messageRowRider: {
+  bubbleRiderAlign: {
     justifyContent: 'flex-end',
   },
-  messageRowCustomer: {
+  bubbleCustomerAlign: {
     justifyContent: 'flex-start',
   },
   bubble: {
@@ -1061,50 +1172,57 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#E2E8F0',
   },
   input: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 38,
     maxHeight: 100,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.white,
     borderRadius: 20,
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 8,
+    ...typography.body,
     fontSize: 14.5,
-    color: '#111B21',
+    color: colors.charcoal,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#E2E8F0',
   },
   sendButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#00A884',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.green,
     alignItems: 'center',
     justifyContent: 'center',
-    ...elevation.sm,
+    ...elevation.xs,
   },
   micBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#00A884',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.green,
     alignItems: 'center',
     justifyContent: 'center',
-    ...elevation.sm,
+    ...elevation.xs,
   },
   recordingBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    backgroundColor: '#FFFFFF',
+    paddingVertical: 10,
+    backgroundColor: '#F0F2F5',
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
+    borderTopColor: 'rgba(0,0,0,0.08)',
   },
   recordingCancelBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
+    backgroundColor: '#FEE2E2',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1120,9 +1238,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.danger,
   },
   recordingTimerText: {
-    ...typography.body,
-    fontWeight: '700',
+    ...typography.titleSm,
     color: colors.charcoal,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   recordingSendBtn: {
     width: 40,
@@ -1131,14 +1250,67 @@ const styles = StyleSheet.create({
     backgroundColor: colors.green,
     alignItems: 'center',
     justifyContent: 'center',
-    ...elevation.sm,
+    ...elevation.xs,
   },
-  voiceNoteWrap: {
+  closedFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F8FAFC',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingTop: 12,
+    paddingHorizontal: spacing.lg,
+  },
+  closedFooterText: {
+    ...typography.caption,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  expiredContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+  },
+  expiredIconCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.md,
+  },
+  expiredTitle: {
+    ...typography.title,
+    color: colors.charcoal,
+    marginBottom: spacing.xs,
+  },
+  expiredSubtitle: {
+    ...typography.body,
+    color: colors.muted,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: spacing.lg,
+  },
+  expiredBackBtn: {
+    backgroundColor: colors.green,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  expiredBackText: {
+    ...typography.body,
+    color: colors.white,
+    fontWeight: '600',
+  },
+  voicePlayerWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingVertical: 4,
-    minWidth: 180,
+    minWidth: 200,
   },
   voicePlayBtn: {
     width: 36,
@@ -1148,99 +1320,112 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   voicePlayBtnRider: {
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundColor: colors.white,
   },
   voicePlayBtnCustomer: {
-    backgroundColor: 'rgba(0, 168, 132, 0.12)',
+    backgroundColor: colors.green,
   },
   voiceProgressWrap: {
     flex: 1,
-    justifyContent: 'center',
   },
-  voiceWaveBar: {
-    height: 4,
-    backgroundColor: 'rgba(0,0,0,0.12)',
-    borderRadius: 2,
-    overflow: 'hidden',
-    marginBottom: 4,
+  waveformContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    height: 20,
   },
-  voiceWaveBarRider: {
-    backgroundColor: 'rgba(255,255,255,0.25)',
+  waveformBar: {
+    width: 2.5,
+    borderRadius: 1.5,
   },
-  voiceWaveFill: {
-    height: '100%',
-    backgroundColor: colors.green,
-    borderRadius: 2,
+  voiceTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
   },
-  voiceWaveFillRider: {
-    backgroundColor: colors.white,
-  },
-  voiceDurationText: {
+  voiceTimeText: {
     fontSize: 11,
-    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
-  voiceDurationTextRider: {
+  voiceTimeTextRider: {
     color: 'rgba(255, 255, 255, 0.8)',
   },
-  voiceDurationTextCustomer: {
-    color: '#667781',
+  voiceTimeTextCustomer: {
+    color: colors.muted,
   },
   imageAttachWrap: {
-    borderRadius: 8,
+    borderRadius: 10,
     overflow: 'hidden',
     marginBottom: 4,
-    maxWidth: 220,
   },
   attachImage: {
-    width: 220,
-    height: 150,
+    width: 210,
+    height: 160,
     borderRadius: 8,
+    backgroundColor: '#E2E8F0',
   },
   imageLoadingBox: {
-    width: 220,
-    height: 150,
-    backgroundColor: '#F0F2F5',
+    width: 210,
+    height: 160,
+    borderRadius: 8,
+    backgroundColor: '#E2E8F0',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 8,
+  },
+  attachImageName: {
+    fontSize: 12,
+    marginTop: 4,
+    fontWeight: '500',
+  },
+  attachTextRider: {
+    color: '#FFFFFF',
+  },
+  attachTextCustomer: {
+    color: colors.charcoal,
   },
   fileAttachCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 6,
-    paddingHorizontal: 4,
-    minWidth: 180,
+    padding: 8,
+    borderRadius: 10,
+    maxWidth: 240,
   },
-  fileAttachCardRider: {},
+  fileAttachCardRider: {
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  fileAttachCardCustomer: {
+    backgroundColor: '#F1F5F9',
+  },
   fileIconWrap: {
     width: 38,
     height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(0, 168, 132, 0.12)',
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   fileIconWrapRider: {
     backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
-  fileMeta: {
+  fileIconWrapCustomer: {
+    backgroundColor: '#E2E8F0',
+  },
+  fileMetaWrap: {
     flex: 1,
   },
-  attachFileName: {
+  fileNameText: {
     fontSize: 13,
     fontWeight: '600',
-    color: colors.charcoal,
   },
-  attachFileNameRider: {
-    color: colors.white,
-  },
-  attachFileSize: {
+  fileSubText: {
     fontSize: 11,
-    color: '#667781',
-    marginTop: 2,
+    marginTop: 1,
   },
-  attachFileSizeRider: {
+  fileSubTextRider: {
     color: 'rgba(255, 255, 255, 0.75)',
+  },
+  fileSubTextCustomer: {
+    color: colors.muted,
   },
 });

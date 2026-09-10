@@ -1,4 +1,21 @@
 import { supabase } from './supabaseClient';
+import { ensureRiderSession } from './authSession';
+
+/**
+ * Executes a call RPC with automatic session verification and retry.
+ */
+async function runCallRpc(rpcName, params) {
+  await ensureRiderSession();
+  let res = await supabase.rpc(rpcName, params);
+  if (res.error && (res.error.message?.includes('not a participant') || res.error.message?.includes('authenticated') || res.error.message?.includes('permission denied'))) {
+    console.log(`[Calls] Session mismatch in ${rpcName}. Refreshing auth session and retrying...`);
+    const reauthed = await ensureRiderSession(true);
+    if (reauthed) {
+      res = await supabase.rpc(rpcName, params);
+    }
+  }
+  return res;
+}
 
 /**
  * Initiates an in-app WebRTC voice call to the customer for an active order.
@@ -10,7 +27,7 @@ import { supabase } from './supabaseClient';
 export async function startOrderCall(orderId) {
   if (!orderId) throw new Error('Order ID is required to start a call.');
 
-  const { data, error } = await supabase.rpc('call_ring', {
+  const { data, error } = await runCallRpc('call_ring', {
     p_order_id: orderId,
   });
 
@@ -30,7 +47,7 @@ export async function startOrderCall(orderId) {
 export async function acceptCall(callId) {
   if (!callId) throw new Error('Call ID is required.');
 
-  const { data, error } = await supabase.rpc('call_accept', {
+  const { data, error } = await runCallRpc('call_accept', {
     p_call_id: callId,
   });
 
@@ -50,7 +67,7 @@ export async function acceptCall(callId) {
 export async function declineCall(callId) {
   if (!callId) throw new Error('Call ID is required.');
 
-  const { data, error } = await supabase.rpc('call_decline', {
+  const { data, error } = await runCallRpc('call_decline', {
     p_call_id: callId,
   });
 
@@ -70,7 +87,7 @@ export async function declineCall(callId) {
 export async function cancelCall(callId) {
   if (!callId) throw new Error('Call ID is required.');
 
-  const { data, error } = await supabase.rpc('call_cancel', {
+  const { data, error } = await runCallRpc('call_cancel', {
     p_call_id: callId,
   });
 
@@ -91,7 +108,7 @@ export async function cancelCall(callId) {
 export async function markCallConnected(callId, relayUsed = false) {
   if (!callId) return null;
 
-  const { data, error } = await supabase.rpc('call_connected', {
+  const { data, error } = await runCallRpc('call_connected', {
     p_call_id: callId,
     p_relay_used: relayUsed,
   });
@@ -113,7 +130,7 @@ export async function markCallConnected(callId, relayUsed = false) {
 export async function hangupCall(callId, reason = 'hangup') {
   if (!callId) return null;
 
-  const { data, error } = await supabase.rpc('call_hangup', {
+  const { data, error } = await runCallRpc('call_hangup', {
     p_call_id: callId,
     p_reason: reason,
   });
