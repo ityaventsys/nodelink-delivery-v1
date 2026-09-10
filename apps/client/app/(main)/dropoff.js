@@ -1,86 +1,109 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
-import * as Location from 'expo-location';
-import {
-  colors,
-  radius,
-  looksLikePhoneNumber,
-  distanceMeters,
-  estimatePriceKobo,
-  NIGERIA_STATES,
-} from '@nodelink/shared';
+import { colors, radius, looksLikePhoneNumber, NIGERIA_STATES } from '@nodelink/shared';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
-
-const NIGERIA_WIDE_REGION = {
-  latitude: 9.082,
-  longitude: 8.6753,
-  latitudeDelta: 8,
-  longitudeDelta: 8,
-};
+import { estimateDurationSeconds } from '../../lib/routeDuration';
 
 const DEBOUNCE_MS = 350;
+const QUOTE_DEBOUNCE_MS = 400;
+
+const PACKAGE_TYPES = [
+  { value: 'dry', label: 'Dry', hint: 'Documents, electronics, general items' },
+  { value: 'wet', label: 'Wet', hint: 'Food, liquids, perishables' },
+  { value: 'fragile', label: 'Fragile', hint: 'Glass, ceramics, anything breakable' },
+];
 
 function naira(kobo) {
   if (kobo == null) return null;
   return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
 }
 
+function friendlyQuoteError(error) {
+  const msg = error?.message ?? '';
+  if (/pickup node not found or has no coordinates/i.test(msg)) {
+    return 'That pickup point is no longer valid. Go back and pick again.';
+  }
+  if (/package_weight_kg must be greater than zero/i.test(msg)) {
+    return 'Enter a valid package weight.';
+  }
+  if (/duration_seconds must be zero or greater/i.test(msg)) {
+    return 'Could not estimate price. Try again.';
+  }
+  if (/pricing_config is not set up/i.test(msg)) {
+    return 'Pricing isn’t configured yet. Try again shortly.';
+  }
+  return msg || 'Could not get a price. Try again.';
+}
+
 export default function DropoffScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
-  const mapRef = useRef(null);
-  const [mapReady, setMapReady] = useState(false);
   const [mode, setMode] = useState('search'); // 'search' | 'state'
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [searching, setSearching] = useState(false);
   const [resolvingDetails, setResolvingDetails] = useState(false);
   const [placesError, setPlacesError] = useState(null);
-  const [reverseGeocoding, setReverseGeocoding] = useState(false);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteError, setQuoteError] = useState(null);
   const sessionTokenRef = useRef(newSessionToken());
   const debounceRef = useRef(null);
+  const quoteDebounceRef = useRef(null);
 
-  const hasPickupPoint = draft.pickupLat != null && draft.pickupLng != null;
   const hasDropoffPoint = draft.dropoffLat != null && draft.dropoffLng != null;
+  const weightNum = parseFloat(draft.packageWeightKg);
+  const hasValidWeight = Number.isFinite(weightNum) && weightNum > 0;
 
-  const pickupCoord = hasPickupPoint
-    ? { latitude: draft.pickupLat, longitude: draft.pickupLng }
-    : null;
-  const dropoffCoord = hasDropoffPoint
-    ? { latitude: draft.dropoffLat, longitude: draft.dropoffLng }
-    : null;
-
-  useEffect(() => {
-    if (!mapReady) return;
-    if (pickupCoord && dropoffCoord) {
-      mapRef.current?.fitToCoordinates([pickupCoord, dropoffCoord], {
-        edgePadding: { top: 80, right: 60, bottom: 80, left: 60 },
-        animated: true,
-      });
-    } else if (pickupCoord) {
-      mapRef.current?.animateToRegion(
-        { ...pickupCoord, latitudeDelta: 0.05, longitudeDelta: 0.05 },
-        400
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng]);
-
-  const applyDropoffPoint = (lat, lng, label) => {
-    let quoteKobo;
-    if (hasPickupPoint) {
-      const km = distanceMeters(draft.pickupLat, draft.pickupLng, lat, lng) / 1000;
-      quoteKobo = estimatePriceKobo(km);
-    } else {
-      quoteKobo = estimatePriceKobo(0);
-    }
-    patch({ dropoffAddress: label, dropoffLat: lat, dropoffLng: lng, quoteKobo });
+  const applyDropoffPoint = (lat, lng, label, city) => {
+    patch({ dropoffAddress: label, dropoffCity: city ?? '', dropoffLat: lat, dropoffLng: lng, quoteKobo: null });
   };
+
+  // Re-quotes whenever the inputs quote_price actually depends on change —
+  // dropoff point, weight, or the pickup node. Distance is computed
+  // server-side now (quote_price takes coordinates, not a distance), so
+  // there's nothing left to compute locally.
+  useEffect(() => {
+    if (quoteDebounceRef.current) clearTimeout(quoteDebounceRef.current);
+    setQuoteError(null);
+
+    if (!draft.nodeId || !hasDropoffPoint || !hasValidWeight) {
+      patch({ quoteKobo: null });
+      return;
+    }
+
+    quoteDebounceRef.current = setTimeout(async () => {
+      setQuoting(true);
+      const durationSeconds = await estimateDurationSeconds(
+        draft.pickupLat,
+        draft.pickupLng,
+        draft.dropoffLat,
+        draft.dropoffLng
+      );
+      const { data, error } = await supabase.rpc('quote_price', {
+        p_pickup_node_id: draft.nodeId,
+        p_dropoff_lat: draft.dropoffLat,
+        p_dropoff_lng: draft.dropoffLng,
+        p_package_weight_kg: weightNum,
+        p_duration_seconds: durationSeconds,
+        p_dropoff_city: draft.dropoffCity || null,
+      });
+      setQuoting(false);
+
+      if (error) {
+        setQuoteError(friendlyQuoteError(error));
+        patch({ quoteKobo: null });
+        return;
+      }
+      patch({ quoteKobo: data });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, QUOTE_DEBOUNCE_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.nodeId, draft.dropoffLat, draft.dropoffLng, draft.dropoffCity, weightNum, hasDropoffPoint, hasValidWeight]);
 
   function handleQueryChange(text) {
     setQuery(text);
@@ -111,7 +134,7 @@ export default function DropoffScreen() {
     setResolvingDetails(true);
     setPlacesError(null);
 
-    const { formattedAddress, latitude, longitude, error } = await getPlaceDetails(
+    const { formattedAddress, latitude, longitude, city, error } = await getPlaceDetails(
       suggestion.placeId,
       sessionTokenRef.current
     );
@@ -122,67 +145,30 @@ export default function DropoffScreen() {
       return;
     }
 
-    applyDropoffPoint(latitude, longitude, formattedAddress || suggestion.mainText);
+    applyDropoffPoint(latitude, longitude, formattedAddress || suggestion.mainText, city);
     sessionTokenRef.current = newSessionToken(); // session ends once details are fetched
   }
 
   function handleStateSelect(state) {
-    applyDropoffPoint(state.lat, state.lng, `${state.name} (approximate — no exact address)`);
+    applyDropoffPoint(state.lat, state.lng, `${state.name} (approximate — no exact address)`, state.name);
     setQuery(state.name);
     setMode('search'); // collapse the state list back, same as picking a search suggestion
   }
 
-  async function handleMapPress(e) {
-    const { latitude, longitude } = e.nativeEvent.coordinate;
-    setPlacesError(null);
-    setReverseGeocoding(true);
-    let label = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-    try {
-      const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
-      if (place) {
-        label = [place.street, place.district || place.city].filter(Boolean).join(', ') || label;
-      }
-    } catch {
-      // Best-effort — keep the coordinate label on failure.
-    }
-    setReverseGeocoding(false);
-    setQuery(label);
-    applyDropoffPoint(latitude, longitude, label);
-  }
-
   const ready =
-    draft.dropoffLat != null &&
-    draft.dropoffLng != null &&
-    looksLikePhoneNumber(draft.receiverPhone);
+    !!draft.quoteKobo &&
+    !quoting &&
+    looksLikePhoneNumber(draft.receiverPhone) &&
+    !!draft.packageType;
 
   const estimate = useMemo(() => naira(draft.quoteKobo), [draft.quoteKobo]);
 
   return (
     <View style={styles.wrap}>
       <Stack.Screen options={{ title: 'Dropoff' }} />
-      <MapView
-        ref={mapRef}
-        style={styles.map}
-        provider={PROVIDER_GOOGLE}
-        initialRegion={pickupCoord ? { ...pickupCoord, latitudeDelta: 0.05, longitudeDelta: 0.05 } : NIGERIA_WIDE_REGION}
-        onMapReady={() => setMapReady(true)}
-        onPress={handleMapPress}
-      >
-        {pickupCoord ? <Marker coordinate={pickupCoord} pinColor={colors.blue} title="Pickup" /> : null}
-        {dropoffCoord ? <Marker coordinate={dropoffCoord} pinColor={colors.green} title="Dropoff" /> : null}
-        {pickupCoord && dropoffCoord ? (
-          <Polyline
-            coordinates={[pickupCoord, dropoffCoord]}
-            strokeColor={colors.blue}
-            strokeWidth={3}
-            lineDashPattern={[8, 6]}
-          />
-        ) : null}
-      </MapView>
-
       <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <Text style={styles.label}>Dropoff address</Text>
-        <Text style={styles.hint}>Search below, or tap the map to drop a pin directly</Text>
+        <Text style={styles.hint}>Search for a street, area, or landmark</Text>
 
         {mode === 'search' ? (
           <>
@@ -234,20 +220,46 @@ export default function DropoffScreen() {
         )}
 
         {placesError ? <Text style={styles.error}>{placesError}</Text> : null}
-        {reverseGeocoding || resolvingDetails ? (
+        {resolvingDetails ? (
           <Text style={styles.chosen}>Locating…</Text>
         ) : draft.dropoffAddress ? (
           <Text style={styles.chosen}>{draft.dropoffAddress}</Text>
         ) : null}
-        {estimate ? (
-          <View style={styles.estimateCard}>
-            <Text style={styles.estimateLabel}>Estimated price</Text>
-            <Text style={styles.estimateValue}>{estimate}</Text>
-            <Text style={styles.estimateNote}>
-              Straight-line distance estimate — not a routed distance yet, not final until confirmed.
-            </Text>
-          </View>
-        ) : null}
+
+        <Text style={[styles.label, styles.sectionSpacing]}>Package details</Text>
+
+        <Field
+          label="Weight (kg)"
+          placeholder="e.g. 2.5"
+          keyboardType="decimal-pad"
+          value={draft.packageWeightKg}
+          onChangeText={(packageWeightKg) => patch({ packageWeightKg })}
+        />
+
+        <Text style={styles.chipsLabel}>Package type</Text>
+        <View style={styles.chipsRow}>
+          {PACKAGE_TYPES.map((type) => (
+            <Pressable
+              key={type.value}
+              style={[styles.chip, draft.packageType === type.value && styles.chipActive]}
+              onPress={() => patch({ packageType: type.value })}
+            >
+              <Text style={[styles.chipText, draft.packageType === type.value && styles.chipTextActive]}>
+                {type.label}
+              </Text>
+              <Text style={[styles.chipHint, draft.packageType === type.value && styles.chipHintActive]}>
+                {type.hint}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Field
+          label="Description (optional)"
+          placeholder="e.g. Small box, handle with care"
+          value={draft.packageDescription}
+          onChangeText={(packageDescription) => patch({ packageDescription })}
+        />
 
         <Field
           label="Receiver phone"
@@ -256,6 +268,22 @@ export default function DropoffScreen() {
           value={draft.receiverPhone}
           onChangeText={(receiverPhone) => patch({ receiverPhone })}
         />
+
+        {quoting ? (
+          <View style={styles.estimateCard}>
+            <ActivityIndicator size="small" color={colors.blue} />
+          </View>
+        ) : quoteError ? (
+          <Text style={styles.error}>{quoteError}</Text>
+        ) : estimate ? (
+          <View style={styles.estimateCard}>
+            <Text style={styles.estimateLabel}>Estimated price</Text>
+            <Text style={styles.estimateValue}>{estimate}</Text>
+            <Text style={styles.estimateNote}>
+              Not final until confirmed — price may shift slightly by the time you confirm.
+            </Text>
+          </View>
+        ) : null}
 
         <Button
           label="See price"
@@ -268,17 +296,11 @@ export default function DropoffScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.charcoal },
-  map: { height: '38%' },
-  sheet: {
-    flex: 1,
-    backgroundColor: colors.canvas,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    marginTop: -radius.lg,
-  },
+  wrap: { flex: 1, backgroundColor: colors.canvas },
+  sheet: { flex: 1 },
   scroll: { padding: 24, paddingBottom: 48, gap: 8 },
   label: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
+  sectionSpacing: { marginTop: 20 },
   hint: { color: colors.muted, fontSize: 13, marginBottom: 6 },
   switchLink: { color: colors.blue, fontSize: 13, marginTop: 10, marginBottom: 4 },
   stateList: {
@@ -303,4 +325,20 @@ const styles = StyleSheet.create({
   estimateLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
   estimateValue: { color: colors.charcoal, fontSize: 28, fontWeight: '700', marginTop: 4 },
   estimateNote: { color: colors.muted, fontSize: 13, marginTop: 4 },
+  chipsLabel: { color: colors.charcoal, fontSize: 13, fontWeight: '600', marginBottom: 8 },
+  chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radius.sm,
+    backgroundColor: colors.white,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    minWidth: 140,
+  },
+  chipActive: { backgroundColor: colors.green, borderColor: colors.green },
+  chipText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
+  chipTextActive: { color: colors.white },
+  chipHint: { color: colors.muted, fontSize: 11, marginTop: 2 },
+  chipHintActive: { color: 'rgba(255,255,255,0.85)' },
 });

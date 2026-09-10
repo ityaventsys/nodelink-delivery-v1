@@ -11,14 +11,18 @@
       "supportsTablet": false,
       "bundleIdentifier": "ng.nodelink.client",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "NodeLink uses your location to find the nearest service node for pickup."
+        "NSLocationWhenInUseUsageDescription": "NodeLink uses your location to find the nearest service node for pickup.",
+        "UIBackgroundModes": ["audio"]
       }
     },
     "android": {
       "package": "ng.nodelink.client",
       "permissions": [
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "RECORD_AUDIO",
+        "CAMERA",
+        "MODIFY_AUDIO_SETTINGS"
       ],
       "config": {
         "googleMaps": {
@@ -34,13 +38,34 @@
       "expo-router",
       "expo-secure-store",
       [
+        "expo-audio",
+        {
+          "microphonePermission": "NodeLink uses your microphone for voice notes in chat and voice calls with your rider."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NodeLink needs access to your photos so you can attach images in chat.",
+          "cameraPermission": "NodeLink uses your camera so you can take a photo to send in chat."
+        }
+      ],
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/adaptive-icon-padded.png",
           "imageWidth": 200,
           "backgroundColor": "#008751"
         }
-      ]
+      ],
+      "expo-web-browser"
     ],
     "extra": {
       "router": {},

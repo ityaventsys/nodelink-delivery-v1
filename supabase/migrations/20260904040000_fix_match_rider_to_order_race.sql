@@ -1,3 +1,14 @@
+-- ⚠️ SUPERSEDED / HISTORICAL — do NOT treat this as the live definition.
+-- match_rider_to_order became PORTAL-owned in portal migration 0027
+-- (premature-check-out fix: no rider_node_presence write at match time,
+-- no-raise on an empty node, rejection-ledger exclusion via
+-- order_rider_rejections). The live function is the portal's. This file is
+-- kept only as the record of what mobile shipped at the time. See
+-- DEVELOPMENT.md → "Rider matching" and
+-- supabase/PORTAL_REQUEST_rider_accept_reject.md.
+-- If you are rebuilding from these migrations alone: the portal migrations
+-- (0016, 0026, 0027, …) are NOT in this tree — reconcile with the portal.
+
 -- Fixes a real race condition in match_rider_to_order (20260904010000),
 -- found while answering the portal thread's pre-confirmation review
 -- questions — not hypothetical, a genuine gap the original version had.

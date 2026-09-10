@@ -278,13 +278,20 @@ Flow:
 
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
-3. Home — Send a package / Track an order
+3. Home — Send a package / Track an order / Pick up at a node / Contact Node Agent (nearest-node contact + realtime chat with the node's agents) / Order history
 4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check + rider count via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
-7. Track — real status via a one-time fetch (`orders` has a direct SELECT grant, see "Orders" below); auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
+7. Track — dropdown of the customer's orders (direct SELECT on `orders`, RLS-scoped, see "Orders" below), each shown as `reference · shortened dropoff` (`NL-XXXXXXXXXX · 92 Bimbo Akintola, Utako`) + a `MapView` plotting the selected order's pickup→dropoff route (real routed polyline via `places-proxy`'s `directions` action, straight dashed line as fallback) + the status stepper + a "Message your rider" button (rider chat, live — portal `0036`) + a "Call your rider" button (voice call — see "Voice calls"), both shown while the order is an active delivery with an `assigned_rider_id`; still a one-time fetch, no Realtime yet. **`orders.reference` (`NL-XXXXXXXXXX`, unique/not-null) exists as of portal migration 0035** — `maskOrderId()` is now a defensive fallback only. Auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
 
 State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
+
+**Stack header** — the `(main)` stack uses a **custom header** (`components/StackHeader.js`, wired in `app/(main)/_layout.js` via `screenOptions.header`) instead of the native one. Reason: native-stack ignores `headerStyle.height`, and we want the title sitting lower than the OS default. `HEADER_TOP_MARGIN` (on top of the safe-area inset) is the single knob for how far down every header sits — canvas background, no shadow, bold charcoal title.
+
+- **Chevron** (`‹`) pops one screen — plain `navigation.goBack()`, no confirm.
+- **Close (`✕`) top-right** shows only when the current screen is more than one hop from Home (`navigation.getState().index >= 2`, or the stack's first route isn't `index`) — i.e. where the chevron would land mid-flow, not on Home. Tapping it opens a `ConfirmModal` ("Leave this screen? … Okay / Stay"); confirming calls `navigation.popToTop()` back to Home. On a screen one hop above Home the chevron already *is* the way home, so no `✕`.
+- `components/ConfirmModal.js` — reusable blocking confirm (RN `<Modal>`, dim backdrop, white card, `Button` pair). Distinct from the toast (transient) and inline errors; caller owns `visible`.
+- Screens with `headerShown: false` (Home) are unaffected. The chat `KeyboardAvoidingView` offset (`ChatThread.js`) is tuned to this header's height on iOS.
 
 ### Maps (`apps/client/app/(main)/pickup.js`)
 
@@ -300,13 +307,209 @@ Three ways to set the dropoff point, all converging on the same `applyDropoffPoi
 - **Tap the map** — same reverse-geocode pattern as `pickup.js`, no service-node/geofence concept here since any point is valid for dropoff.
 - **State selection** (`packages/shared/src/nigeriaStates.js`) — fallback for when the sender doesn't know the exact address, which comes up more with distant recipients but isn't exclusive to interstate. Resolves to a state centroid, clearly labeled "(approximate — no exact address)" so it's never confused with a real pin.
 
+Package-type picker (`PACKAGE_TYPES` in `dropoff.js`) offers **Dry / Wet / Fragile** — a single value, not a combination (`orders.package_type`, portal-validated; `fragile` added portal-side, no client-visible pricing effect — `quote_price` is weight/distance/duration only). The `friendlyError` match in `confirm-price.js` keys on `/package_type must be wet/` since the portal text became "wet, dry or fragile".
+
 **Why a server-side proxy instead of calling Google directly (which is how this was first built):** Android's "Android apps" key restriction (package + SHA-1) only works for calls made through Google's native Play Services SDK, which attaches special identifying headers automatically. A plain HTTP call from JS — which is what any client-side Places-autocomplete library does, not specific to one library — never gets those headers attached, so Google sees an anonymous caller and blocks it: `Requests from this Android client application <empty> are blocked`. Confirmed against a real device, not theoretical. The only way to keep the real Places key genuinely restricted is to never ship it to the client at all — same reasoning, same pattern, as `send-sms-hook` for the Termii key. See `supabase/functions/places-proxy/index.ts` for the full writeup and setup steps.
 
 One real difference from `send-sms-hook` worth knowing: `places-proxy` is deployed **with** default JWT verification (no `--no-verify-jwt`) — calls come directly from the app with a real user session, so Supabase's platform rejects unauthenticated requests before the function code even runs. `send-sms-hook` needed that flag because GoTrue calls it with its own signed payload, not a user JWT; this function has no such caller.
 
-The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do needs the **Google Directions API** (a fourth Google API beyond Maps SDK, Places, and whatever else — not yet enabled anywhere in this project) to fetch a real route polyline — noted as a future step, not built yet. If that's ever built, route it through this same proxy pattern from the start rather than repeating the direct-from-client mistake.
+The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do uses the **Google Routes API** (`computeRoutes`), already proxied through `places-proxy`'s `directions` action (originally added for `routeDuration.js`'s duration estimate — same call, now also returns `routes.polyline.encodedPolyline`, a Basic-tier field, no SKU bump). `track-order.js` decodes it (`apps/client/lib/polyline.js`, `getRoutePolyline()` in `placesProxy.js`) and draws it as a solid `Polyline`, falling back to a dashed straight geodesic line if directions fails. **Redeploy `places-proxy` after pulling the field-mask change** or the polyline comes back null and every route silently shows the straight-line fallback. Anything else routed still goes through this same proxy pattern, never direct-from-client.
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
+
+### Chat (`apps/client/lib/chat.js`, `components/ChatThread.js`)
+
+Two conversations, one engine:
+
+- **Customer ↔ node agent** — `node-chat.js`, reached from `contact-agent.js`
+  → "Message the node agent" (`nodeId` + `nodeName`). **Live.**
+- **Customer ↔ rider** — `rider-chat.js`, reached from `track-order.js` →
+  "Message your rider" (shown while the order is an active delivery with an
+  `assigned_rider_id`; passes `orderId`). **Live** as of portal migration
+  `0036` — see below.
+
+Shared design (`lib/chat.js`):
+
+- Portal backend: `chat_threads` / `chat_messages`, RLS-gated, delivered over
+  Supabase Realtime `postgres_changes`. Tables 401 for anon, RPCs `42501` —
+  proper RLS, unlike `orders`.
+- Identity is the existing customer session (`auth.uid()` = `clients.id`) —
+  no new auth. Realtime needs the JWT on the socket: `useChatThread` calls
+  `supabase.realtime.setAuth(session.access_token)` after `getSession()`
+  because it isn't always picked up automatically.
+- **Writes go through RPCs only** (`chat_messages` has no insert grant):
+  `chat_send_message(p_thread_id, p_body)` (body 1–4000, server-validated),
+  `chat_mark_read(p_thread_id)`. History is a direct `select` on
+  `chat_messages`. Sending appends the returned row optimistically;
+  `upsertMessage` dedupes by `id` when the realtime echo lands. `sender_role
+  = 'customer'` renders as the outgoing bubble.
+- `useChatThread(open)` does the orchestration (open → history → subscribe →
+  send) and returns everything `ChatThread` needs — spread it:
+  `<ChatThread {...chat} />`. The composer callback is keyed **`onSend`**
+  (not `send`) precisely so the spread wires it. `ChatThread` is the
+  presentational list + composer.
+- Per-conversation differences are just the `open` function and the
+  `starters` prop — prewritten opener lines shown as tappable pills on a
+  fresh thread (empty, not loading/stub/error); tapping one sends it.
+  `node-chat.js` / `rider-chat.js` each define their own `STARTERS`.
+- Background: `components/ChatBackground.js` — a WhatsApp-style tiled doodle
+  wallpaper (delivery motifs in faint brand green over `colors.canvas`), one
+  `<Svg>` with a `<Pattern>` fill, absolutely behind the message list.
+  **This is why `react-native-svg` (`15.11.2`, `expo install`ed) is a
+  dependency** — a native module, so a dev-client rebuild is needed, not
+  just a Metro reload.
+
+**Node chat:** `chat_open_thread(p_node_id, p_order_id?)` — one thread per
+(customer, node), a shared node inbox, any agent at that node can reply.
+`chat_my_threads()` exists for a future "my conversations" list — unused.
+
+**Rider chat — LIVE.** Portal migration `0036_rider_client_chat.sql` (applied
+2026-09-10, verified — `chat_open_rider_thread` + the rewritten write RPCs all
+resolve). It extends the node-agent chat tables with a second thread
+`kind = 'rider'` (one per order, keyed on `order_id`, participants = the
+order's customer + its `assigned_rider_id`) and a third `sender_role = 'rider'`.
+The write RPCs (`chat_send_message` / `chat_mark_read` /
+`chat_send_voice_message` / `chat_send_file_message`) and both storage buckets
+were rewritten to resolve the rider role, so **the whole `lib/chat.js` engine
+is reused verbatim** — the only rider-specific call is
+`chat_open_rider_thread(p_order_id)`. It's gated to `ACTIVE_DELIVERY_STATUSES`
+server-side (same gate as `call_ring` / `order_assigned_rider`), so
+`openRiderThread` maps its raised errors via `friendlyRiderThreadError`, and
+the "Message your rider" entry points only show for those statuses.
+`RIDER_CHAT_ENABLED` (`lib/chat.js`) is `true`. `rider-chat.js` fetches the
+rider name via `order_assigned_rider` for the incoming bubbles.
+
+Full round-trip still needs the **rider app** to open/send as the `rider` role
+(other team) — the client half is done and tested against the schema.
+
+**Retention / read-only — portal migration `0037_order_comms_retention.sql`
+(applied 2026-09-10).** After an order reaches a terminal status the rider
+thread is **read-only for 7 days**, then `purge_expired_order_comms()` (daily
+cron, pending pg_cron) deletes the thread + messages + `chat-voice` /
+`chat-files` objects + the order's `calls` / `call_signals`. Client handling
+(all built):
+
+- **Live delivery** → "Message your rider" on Track, full read/write.
+- **Finished, ≤ 7 days** → "View conversation with rider" on Track (passes
+  `closed=1`). `openRiderThread(orderId, { closed: true })` returns the
+  transcript; `useChatThread` skips `chat_mark_read` (it rejects with
+  `this delivery is closed`); `ChatThread` shows a "conversation closed"
+  banner and hides the composer. A `this delivery is closed` error from any
+  send RPC also flips `closed` on (covers a mid-session status change).
+- **After the purge** → `chat_open_rider_thread` raises
+  `this conversation is no longer available`; `friendlyRiderThreadError`
+  maps it and `ChatThread` renders the error state.
+- Markers matched as substrings: `CLOSED_MARKER` / `PURGED_MARKER` in
+  `lib/chat.js`.
+
+Other 0036/0037 notes:
+
+- **`chat_send_message` 4000-char cap** — restored in 0036 (`message too
+  long (max 4000)`), matches the client's `MAX_BODY`.
+- No new-message push (Realtime-only, like node chat and the 0033 voice
+  path) — an `AFTER INSERT` trigger → Edge Function if wanted for launch.
+- Rider reassignment repoints `rider_id`; old messages stay visible to the
+  new rider (portal's documented tradeoff — fine, useful handoff context).
+- Node-agent threads have a **separate lifetime** — not purged with the
+  order.
+- `chat_my_threads()` gained columns (`kind`, `rider_id`, `rider_name`,
+  `order_reference`; `node_id`/`node_name` now nullable) — the client
+  doesn't call it, no impact.
+
+### Voice calls (`apps/client/lib/calls.js`, `lib/rtc/*`, `lib/callController.js`, `lib/callContext.js`)
+
+Live customer↔rider audio on an active order. **In-app WebRTC**, not phone
+calls — media is a direct phone-to-phone Opus stream (~0.4 MB/min total, the
+user's own mobile data), relayed through Cloudflare TURN only when NAT
+traversal fails. **Recurring cost to NodeLink ≈ $0.** Signaling reuses the
+exact Supabase Realtime + SECURITY DEFINER RPC pattern chat uses.
+
+Backend is **portal-owned** — migration `0033_rider_client_calls.sql`
+(`calls`, `call_signals`, `device_tokens`; `call_ring` / `call_accept` /
+`call_decline` / `call_cancel` / `call_connected` / `call_hangup` /
+`call_signal` RPCs; `register_device_token`; `expire_stale_calls` sweeper),
+the `POST/GET /api/rtc/ice` TURN-credential route, and the `call-notify` edge
+function. No feature flag in the app — it calls the RPCs directly.
+
+**Architecture** (mirrors chat's layering):
+
+- `packages/shared/src/calls.js` — **pure**, no imports. `callReducer` state
+  machine, `CALL_STATUS` / `SIGNAL_KIND` / `CALL_PHASE`, `RING_TIMEOUT_MS`.
+  The one piece the rider app will run verbatim.
+- `apps/client/lib/calls.js` — RPC wrappers + RLS-scoped `fetchCall` /
+  `fetchSignals` selects.
+- `apps/client/lib/rtc/ice.js` — `getIceServers()`, GETs
+  `EXPO_PUBLIC_RTC_ICE_URL` with the Supabase access token; falls back to
+  public STUN (no relay) if unset/unreachable.
+- `apps/client/lib/rtc/peer.js` — audio-only `RTCPeerConnection` wrapper,
+  Opus SDP munge (`usedtx=1;maxaveragebitrate=24000`), `detectRelayUsed`
+  via `getStats()`.
+- `apps/client/lib/rtc/signaling.js` — the two per-call channels: `calls`
+  row (UPDATE, source of truth) + `call_signals` (INSERT, backlog drained
+  first, own-role rows ignored).
+- `apps/client/lib/callController.js` — `useCallController()`, binds the
+  reducer + peer + channels + 45s ring timers + `InCallManager` audio route.
+- `apps/client/lib/callContext.js` — `<CallProvider>` (mounted in
+  `app/_layout.js` above the router) owns the app-wide incoming-call
+  subscription (`calls` INSERT, `customer_id=eq.<uid>`) and renders
+  `components/CallOverlay.js`. `components/CallButton.js` ("Call your rider")
+  sits on `track-order.js`, shown for `assigned`/`picked_up`/`in_transit`
+  orders with a rider.
+
+**Native deps** (dev build required, same as when `react-native-svg` landed):
+`react-native-webrtc` + `@config-plugins/react-native-webrtc`,
+`react-native-incall-manager`. `app.json`: webrtc config plugin, Android
+`MODIFY_AUDIO_SETTINGS`, iOS `UIBackgroundModes: ["audio"]`.
+
+**SCOPE OF THIS PASS — foreground only, client side only.**
+
+- A call connects only while **both apps are open**. The callee discovers an
+  incoming call via the Realtime `calls` INSERT subscription — no wake from
+  a killed/backgrounded phone.
+- **Deferred follow-up** (spec §4.2–4.4): `react-native-callkeep`,
+  `react-native-voip-push-notification`, `@react-native-firebase/messaging`,
+  the `push.js` token-registration path, iOS PushKit + CallKit wiring, the
+  Android data-only FCM + `displayIncomingCall` handler, and the
+  APNs `.p8` / `FCM_SERVICE_ACCOUNT_JSON` secrets. Needs a fresh EAS build
+  to test at all. `register_device_token` is wired (`kind: 'expo'`) but
+  nothing calls it yet.
+- **Rider side not built** — the rider app has no finished auth session
+  (see "Rider matching" → Still open). So there is currently **no way to
+  place the other end of a real call**; the client half is written, compiles,
+  and is ready to connect when the rider app can call `call_ring` /
+  `call_signal` as the `rider` role. The shared reducer is the mirror point.
+
+**Backend verified live** (2026-09-10, anon probe against `/rest/v1/rpc/*` —
+each returned `42501 permission denied`, i.e. the function exists and is
+`authenticated`-only): `call_ring(p_order_id)`, `call_accept(p_call_id)`,
+`call_decline(p_call_id)`, `call_cancel(p_call_id)`,
+`call_connected(p_call_id, p_relay_used)`, `call_hangup(p_call_id, p_reason)`,
+`call_signal(p_call_id, p_kind, p_payload)`,
+`register_device_token(p_token, p_platform, p_kind, p_app)`. Tables `calls` /
+`call_signals` / `device_tokens` exist. **Param names in `lib/calls.js` match.**
+
+**Open questions for the portal thread** (non-blocking):
+
+1. ~~`/api/rtc/ice` method~~ — **resolved: `POST`** (portal reply 2026-09-10).
+   `lib/rtc/ice.js` sends `POST` + bearer token + `{}` body. Route URL still
+   to be handed over (`EXPO_PUBLIC_RTC_ICE_URL`).
+2. `call_ring` / `call_connected` return shape (row vs `table(...)`) — can't
+   see it from an anon probe; `lib/calls.js` unwraps defensively either way.
+3. Whether `register_device_token` accepts `kind='expo'` (vs only
+   `fcm`/`apns_voip`) — matters for the deferred push work, not now.
+4. Rider `auth_user_id` backfill — `call-notify` targets the rider push by
+   `riders.auth_user_id`, often null per portal 0027. Confirm before relying
+   on rider-side push in the follow-up.
+
+**Rider identity for the call UI** — the portal shipped
+`order_assigned_rider(p_order_id)` (migration 0034, verified live): array of
+0/1 row with `rider_id`, `name` (nullable → fall back to "Your rider"),
+`bike_make` / `bike_model` / `plate_number`, `service_node_id`, `status`.
+Returns a row only while the order is `assigned`/`picked_up`/`in_transit`,
+no phone number by design. Wired: `fetchAssignedRider()` in `lib/calls.js`,
+loaded by `callController` on `startCall` / `onIncoming`, shown in
+`CallOverlay` (name + "make model · plate"). Track Order does **not** show a
+rider card yet — separate follow-up.
 
 ### Orders (`supabase/migrations/20260904000000_orders_and_create_order.sql`)
 
@@ -314,15 +517,23 @@ Real table, real RPC, schema designed jointly with the portal thread specificall
 
 **Notable, and different from the rest of this project's access model:** `orders` gets a **direct `grant select` to `authenticated`**, not RPC-only. RLS still scopes it (`customer_id = auth.uid()` for customers, `assigned_rider_id = current_rider_id()` for riders — **not** `auth.uid()` directly, since `riders.id` is independently generated on the portal side, unlike `clients.id`). This is why `track-order.js` can do a plain `supabase.from('orders').select(...)` again.
 
+**Portal migration `0035` (applied 2026-09-10, run from the Supabase SQL editor):** dropped the stale rider-era anon policies (`riders_can_read_open_and_assigned_orders`, `riders_can_update_orders`, `"Riders can unassign orders"`) and **`revoke … on orders from anon`** — so the anon/publishable key now gets `permission denied for table orders` (verified). Remaining policies are exactly `"Customers see their own orders"` (SELECT `customer_id = auth.uid()`) and `"Riders see orders assigned to them"` (SELECT `assigned_rider_id = current_rider_id()`); all writes stay on the RPCs. Also **restored `orders.reference`** (`NL-XXXXXXXXXX`, `unique not null`, existing rows backfilled, default on insert) — `track-order.js` reads it as the human-facing id.
+
 `create_order(...)` is the only insert path (`SECURITY DEFINER`, no other insert/update policy exists). What it actually does: validates the session, upserts `clients` as a fallback if the post-OTP upsert was somehow missed (`otpAuth.js` does this properly now — see below), validates the pickup node is real and `active`, validates price > 0, inserts, returns the full row (`returns orders`, not a `table(...)` — unwrapped defensively client-side anyway, `Array.isArray(data) ? data[0] : data`, same caution as `nearby_service_node`).
 
-**Rider matching — mobile-owned, per explicit product decision** (mobile has read access to presence data at a node, so mobile does matching; portal just observes order status). `create_order` itself still doesn't match anyone — that's `match_rider_to_order(order_id)` (`20260904010000_match_rider_to_order.sql`), called right after `create_order` succeeds (`confirm-price.js`), best-effort — a failed match doesn't fail the order itself, it just stays `created`/unassigned.
+**Rider matching — `match_rider_to_order(p_order_id)`, now PORTAL-OWNED as of portal migration `0027`.** It started mobile-owned (`20260904010000_match_rider_to_order.sql`, race fix `20260904040000_fix_match_rider_to_order_race.sql` — both now **historical, superseded, not authoritative**; the live function is the portal's). The client still calls it exactly the same way — right after `create_order` succeeds (`confirm-price.js`), best-effort, unwrapped defensively (`Array.isArray(data) ? data[0] : data`).
 
-Matching reads and writes `rider_node_presence` — a **portal-owned** table, schema confirmed directly against a live definition before writing anything against it (columns: `rider_id`, `node_id`, `status` — enum `rider_node_presence_status`, at least `checked_in`/`dispatched` confirmed, full member list not needed since only `checked_in` is queried — `checked_in_at`, `checked_out_at`, `order_id`, `last_seen_lat`/`last_seen_lng`). Two real constraints on that table shaped the function, not incidental: `chk_closed_fields_consistent` requires `checked_out_at` set whenever `status != 'checked_in'`, and `chk_dispatched_has_order` requires `order_id` set whenever `status = 'dispatched'` — dispatching a rider is genuinely a presence-session-ending event, not just a label change, and the function does both writes together in one `update`.
+New semantics under portal `0027` (this is the "premature check-out" fix — see `supabase/PORTAL_REQUEST_rider_accept_reject.md`):
 
-Matching policy is deliberately simple: first rider who checked in at the node (`order by checked_in_at asc`), no smart matching (nearest-by-location, rating, etc.) — matches the "mock" scope this was asked for. `last_seen_lat`/`last_seen_lng` already exist on `rider_node_presence` for a future nearest-rider upgrade without a schema change. `for update skip locked` guards against two concurrent match calls double-assigning the same rider.
+- **No `rider_node_presence` write at match time.** The matched rider stays `checked_in` and on-site. Check-out (`dispatched` + `checked_out_at`) now happens on the `picked_up` transition, via a rider-side RPC.
+- **No-raise when nobody's available.** Previously raised `no riders currently checked in at this node`; now it just returns the order unchanged (`status` stays `created`, unassigned). `confirm-price.js` already handled the old error path as non-fatal, so no client change was needed.
+- **Auto-match excludes** riders already holding a live order (`assigned`/`picked_up`/`in_transit`) **and** riders who rejected *this* order — the latter via `order_rider_rejections`, a portal-owned ledger written by `rider_reject_order`. A rejecter can still take the job **manually** from the rider app if it's still open (`rider_accept_order` ignores the ledger); otherwise they see it's taken.
+- `assigned` now means "offered, awaiting the rider." `orders.confirmed_by_rider_at` (already on the table) is set when the rider accepts — no separate `matched` status was added.
 
-**Race condition fixed in `20260904040000_fix_match_rider_to_order_race.sql`, found while answering the portal thread's pre-confirmation review, not after shipping.** Original only checked `assigned_rider_id is not null` — correct for a sequential retry, but two genuinely overlapping calls (client timeout firing mid-transaction, not just a delayed retry) could both pass that check on a stale read, each lock a different rider, and orphan the losing rider's presence row in `dispatched` with no real order behind it. Fix: `select ... for update` on the order row itself first, so a second concurrent call blocks until the first commits instead of racing it.
+**Still open (not client-blocking):**
+1. **Rider app** — needs its auth-session + new-RPC wiring (`rider_accept_order` / `rider_reject_order` / `rider_mark_picked_up` + the offer read path) before accept/reject works end-to-end. Portal spec: `2026-09-08_rider_app_requirements.md` (portal-side doc).
+2. **`pg_cron`** — enable it, then the portal uncomments the `cron.schedule` line in `0027` for offer-expiry auto-reject.
+3. ~~**`orders` RLS cleanup**~~ — done in portal `0035` (see the paragraph above). The rider app must be on an authed session + the `rider_*` RPCs (no bare anon key) — this is now mandatory, not optional.
 
 `price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
 
@@ -334,7 +545,7 @@ Matching policy is deliberately simple: first rider who checked in at the node (
 
 **Service node lookup — real as of `MOBILE_GEOFENCE_DISPLAY_GUIDE.md` / portal migration `0016_mobile_geofence_display.sql`.** Two read-only, `SECURITY DEFINER` RPCs, `authenticated`-only:
 
-- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters`, `within_geofence`, and `rider_count` (added later — see the incident note in "Errors we already hit" for why it lives here instead of a separate function) already computed server-side. This is what `pickup.js` calls on every point pick (GPS fix or map tap). Returns a single row or none — read-only, does not check anyone in.
+- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters`, `within_geofence`, `rider_count`, and (portal migration `0026`) `city` + `contact_phone` (`contact_phone` nullable) already computed server-side. Same "fold it into the existing working RPC rather than ship a new one" call as `rider_count` — see the incident note in "Errors we already hit". `pickup.js` calls it on every point pick (GPS fix or map tap); `contact-agent.js` calls it once for the node name / city / phone. Returns a single row or none — read-only, does not check anyone in. `get_service_node_geofence` was **not** given the contact fields — if a by-node-id contact lookup is ever needed, that's a follow-up ask (`supabase/PORTAL_REQUEST_node_agent_contact.md`).
 - `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data), also returns `rider_count`. Not used by the client app yet — no screen needs it until rider presence is wired for the rider app specifically.
 
 Both expose columns that already existed on `service_nodes` (`latitude`, `longitude`, `geofence_radius_meters`) — no schema changes were needed on the portal side, just a safe read path around the project's zero-RLS-policy default-deny.
@@ -349,29 +560,28 @@ App-wide, mounted once in `app/_layout.js` (`<ToastProvider>`, inside `OrderDraf
 
 ### OTP auth (`apps/client/lib/otpAuth.js`)
 
-Sign-up's UI has gone through two design passes now — currently: logo header (`assets/logo-horizontal.png`, the real wordmark+tagline lockup), title/subtitle, a single form card (phone field, Send OTP, privacy-policy consent checkbox linking to `https://www.nodelink.ng/privacy`). The earlier hero-card-with-feature-list version was replaced, not layered on top of. Real `sendOtp()` call, loading/error states, and the `__DEV__` bypass buttons have carried through both redesigns unchanged — if restyling this screen again, keep those working, don't regress to a placeholder that just navigates without actually sending anything. **Send OTP is enabled on phone validity alone — the privacy-checkbox gate happens inside the handler, not via `disabled`**: tapping it without agreeing shows a toast ("Please agree to the Privacy Policy to continue") instead of the button just sitting greyed out with no explanation. This was a deliberate correction from the first version (which disabled the button outright) — per direct feedback, silently-disabled buttons are worse UX than a live button that explains what's missing when tapped.
+Sign-up's UI has gone through two design passes now — currently: logo header (`assets/logo-horizontal.png`, the real wordmark+tagline lockup), title/subtitle, a single form card (phone field, Send OTP, privacy-policy consent checkbox linking to `https://www.nodelink.ng/privacy`). The earlier hero-card-with-feature-list version was replaced, not layered on top of. **Send OTP is enabled on phone validity alone — the privacy-checkbox gate happens inside the handler, not via `disabled`**: tapping it without agreeing shows a toast ("Please agree to the Privacy Policy to continue") instead of the button just sitting greyed out with no explanation. This was a deliberate correction from the first version (which disabled the button outright) — per direct feedback, silently-disabled buttons are worse UX than a live button that explains what's missing when tapped.
 
 `sendOtp(phone)` calls `supabase.auth.signInWithOtp({ phone })`; `verifyOtp(phone, token)` calls `supabase.auth.verifyOtp({ phone, token, type: 'sms' })`. Supabase generates and checks the code — delivery happens via the `send-sms-hook` Edge Function, which forwards to Termii. Neither screen nor `otpAuth.js` ever sees a Termii key.
 
-### Dev login (no SMS)
+The `__DEV__` bypass buttons (`apps/client/lib/devAuth.js` — Skip OTP / Console login) that used to sit on this screen are gone now that real OTP delivery is confirmed working end-to-end — removed, not just hidden, once dev-only bypasses stopped being needed for local iteration.
 
-`apps/client/lib/devAuth.js`, buttons on Sign in when `__DEV__`:
+### Session persistence (`apps/client/app/index.js`, `lib/supabaseClient.js`)
 
-- **Skip OTP (dev)** — no Supabase session, opens Home.
-- **Console login (dev user)** — `signInWithPassword` using `EXPO_PUBLIC_DEV_EMAIL` / `EXPO_PUBLIC_DEV_PASSWORD`. Create that user in the Supabase dashboard (Auth → Users). Session id prints in Metro.
+The Supabase client has always persisted sessions to `expo-secure-store` (`persistSession: true`), but until now `app/index.js` unconditionally redirected to `/(auth)/sign-up` on every launch regardless of whether a valid session existed — meaning session persistence had no effect on the actual login flow, and every app open re-sent an OTP SMS. Fixed: `app/index.js` now calls `supabase.auth.getSession()` (which resolves only after SecureStore restore/refresh completes) and redirects to `/(main)` or `/(auth)/sign-up` based on the result, showing a brief spinner while checking.
 
-Remove both buttons before preview/store.
+`supabaseClient.js` also now wires the `AppState`-driven `startAutoRefresh()`/`stopAutoRefresh()` pattern Supabase's own docs call for on React Native — without it, the auto-refresh timer stalls while backgrounded and a reopened app can find its access token already expired with no refresh in flight, which (before the fix above even mattered) could otherwise force a re-OTP despite a still-valid refresh token.
 
 ---
 
 ## Not implemented yet
 
 - ~~Rider presence on the client.~~ Done — `nearby_service_node()`/`get_service_node_geofence()` now return `rider_count` directly (portal-added, see incident note below). Pickup shows "N riders waiting for packages" alongside distance-to-node.
-- Rider matching/assignment — ~~done~~, see "Orders" above (`match_rider_to_order`). Still simple FIFO, not smart matching — fine for now.
+- Rider matching/assignment — ~~done~~, see "Orders" above (`match_rider_to_order`, portal-owned as of portal `0027`). Still simple FIFO, not smart matching — fine for now.
 - ~~Rider presence read RPC.~~ Done, though not the way first attempted — see incident note below.
 - Pricing is a simple client-side distance-tiered estimate (`packages/shared/src/pricing.js`), not portal-owned — same category of thing as the old `service_nodes` guess, flagged explicitly so it doesn't quietly become permanent. Replace with a real `quote_price()`-style RPC once the portal owns rates.
 - Realtime track — one-time fetch only, not a subscription
-- Order status transitions (assign / picked up / in transit / delivered) — no RPCs for these yet, so a real order's status never changes after creation
+- Order status transitions — matching (`created → assigned`) is live and portal `0027` fixed the premature check-out. The rest (`picked_up` / `in_transit` / `delivered`, and the rider accept/reject RPCs) are blocked on the rider app — see `supabase/PORTAL_REQUEST_rider_accept_reject.md` "Still open". A client-created order still can't progress past `assigned` yet.
 - Rider product UI — blocked on a presence read path, same as above
 - Push / notification icon
 
@@ -447,10 +657,11 @@ Twice: a mobile migration did `create table if not exists` / `drop table` on `cl
 4. ~~Get a read path for real service node data from the portal side.~~ Done — `nearby_service_node()` / `get_service_node_geofence()`, pickup screen wired to the former.
 5. Get a read path for rider presence data from the portal side — real check-in data exists now, still need the RPC to read it (see brief in the retirement migration's follow-up, or just ask the portal thread directly).
 6. ~~Settle whether `orders` is mobile-owned or portal-owned.~~ Done — mobile-owned. ~~Rebuild `create_order`, Confirm, and Track.~~ Done — real table, real RPC, both screens reconnected.
-7. ~~Rider matching/assignment.~~ Done — mobile-owned, `match_rider_to_order()`, simple FIFO against `rider_node_presence`.
+7. ~~Rider matching/assignment.~~ Done — `match_rider_to_order()`, simple FIFO. Started mobile-owned, **moved to portal in portal `0027`** (premature-check-out fix + rejection ledger + no-raise). `supabase/PORTAL_REQUEST_rider_accept_reject.md` tracks what's left (rider app, `pg_cron`, `orders` RLS).
 8. ~~Dropoff map/geocoding.~~ Done — real map, address search (proxied through `places-proxy`), tap-to-pin, state-selection fallback, straight-line distance estimate.
 9. Rider home on `rider/…` — blocked on the same presence read path as #5.
-10. Preview builds last.
+10. ~~Get a read path for a service node's contact info from the portal side.~~ Done — portal migration `0026` added `city` + `contact_phone` to `nearby_service_node()`; "Contact Node Agent" (`contact-agent.js`) is wired to it. ~~`orders` RLS gap / order reference~~ — both closed in portal `0035` (anon revoked from `orders`, `orders.reference` restored).
+11. Preview builds last.
 
 ---
 

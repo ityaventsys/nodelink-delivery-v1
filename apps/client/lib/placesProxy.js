@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import { decodePolyline } from './polyline';
 
 function randomToken() {
   // Good enough for a client-side session token (billing grouping only,
@@ -34,14 +35,57 @@ export async function autocompletePlaces(input, sessionToken) {
 /**
  * @param {string} placeId
  * @param {string} sessionToken
- * @returns {Promise<{ formattedAddress: string|null, latitude: number|null, longitude: number|null, error: string|null }>}
+ * @returns {Promise<{ formattedAddress: string|null, latitude: number|null, longitude: number|null, city: string|null, error: string|null }>}
  */
 export async function getPlaceDetails(placeId, sessionToken) {
   const { data, error } = await supabase.functions.invoke('places-proxy', {
     body: { action: 'details', placeId, sessionToken },
   });
   if (error) {
-    return { formattedAddress: null, latitude: null, longitude: null, error: error.message ?? 'Could not get place details' };
+    return { formattedAddress: null, latitude: null, longitude: null, city: null, error: error.message ?? 'Could not get place details' };
   }
   return { ...data, error: null };
+}
+
+/**
+ * Road-time estimate for the pickup-node → dropoff leg, for quote_price()'s
+ * p_duration_seconds. Best-effort — callers should fall back to 0 on error
+ * rather than block pricing on it (the portal's guide confirms 0 is a safe,
+ * documented fallback: route-matched quotes ignore duration entirely, and
+ * the fallback tier's time term just comes out as 0).
+ *
+ * @returns {Promise<{ durationSeconds: number|null, distanceMeters: number|null, error: string|null }>}
+ */
+export async function getRouteDuration(originLat, originLng, destLat, destLng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'directions', originLat, originLng, destLat, destLng },
+  });
+  if (error) {
+    return { durationSeconds: null, distanceMeters: null, error: error.message ?? 'Could not get route duration' };
+  }
+  return { ...data, error: null };
+}
+
+/**
+ * Road-following route geometry for the pickup → dropoff leg, for drawing an
+ * actual routed line on a map (track-order.js) rather than a straight geodesic.
+ * Same `directions` action / proxy as getRouteDuration — just also reads back
+ * the encoded polyline. Best-effort: callers should fall back to a straight
+ * two-point line when `coordinates` comes back empty.
+ *
+ * @returns {Promise<{ coordinates: {latitude: number, longitude: number}[], distanceMeters: number|null, durationSeconds: number|null, error: string|null }>}
+ */
+export async function getRoutePolyline(originLat, originLng, destLat, destLng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'directions', originLat, originLng, destLat, destLng },
+  });
+  if (error) {
+    return { coordinates: [], distanceMeters: null, durationSeconds: null, error: error.message ?? 'Could not get route' };
+  }
+  return {
+    coordinates: decodePolyline(data?.encodedPolyline),
+    distanceMeters: data?.distanceMeters ?? null,
+    durationSeconds: data?.durationSeconds ?? null,
+    error: null,
+  };
 }

@@ -26,3 +26,13 @@ export const ORDER_STATUS_LABELS = {
 export function isValidOrderStatus(status) {
   return ORDER_STATUSES.includes(status) || TERMINAL_ORDER_STATUSES.includes(status);
 }
+
+// The order is with a rider, mid-delivery — the window where customer↔rider
+// contact is available (voice call `call_ring`, rider chat
+// `chat_open_rider_thread`, `order_assigned_rider`). All three portal RPCs
+// gate on exactly this set, so the buttons should too.
+export const ACTIVE_DELIVERY_STATUSES = ['assigned', 'picked_up', 'in_transit'];
+
+export function isActiveDelivery(status) {
+  return ACTIVE_DELIVERY_STATUSES.includes(status);
+}

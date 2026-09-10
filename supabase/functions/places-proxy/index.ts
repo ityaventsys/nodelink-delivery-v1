@@ -18,12 +18,16 @@
 // Setup:
 //   supabase functions deploy places-proxy
 //   supabase secrets set GOOGLE_PLACES_SERVER_KEY=...
-// The key itself should be restricted (Cloud Console) to "IP addresses" —
+//   supabase secrets set GOOGLE_ROUTES_SERVER_KEY=...
+// Each key should be restricted (Cloud Console) to "IP addresses" —
 // Supabase Edge Functions run from a known, stable set of egress IPs — or
 // left with no application restriction if that's impractical, but always
-// API-restricted to just "Places API (New)" to limit blast radius.
+// API-restricted to just the one API it's for (Places API (New) / Routes
+// API) to limit blast radius. Deliberately a separate key from Places,
+// not a shared one with both APIs enabled — same reasoning, narrower scope.
 
 const GOOGLE_PLACES_SERVER_KEY = Deno.env.get('GOOGLE_PLACES_SERVER_KEY');
+const GOOGLE_ROUTES_SERVER_KEY = Deno.env.get('GOOGLE_ROUTES_SERVER_KEY');
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -42,12 +46,16 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: CORS_HEADERS });
   }
 
-  if (!GOOGLE_PLACES_SERVER_KEY) {
-    console.error('Missing GOOGLE_PLACES_SERVER_KEY secret');
-    return jsonResponse({ error: 'server not configured' }, 500);
-  }
-
-  let payload: { action?: string; input?: string; placeId?: string; sessionToken?: string };
+  let payload: {
+    action?: string;
+    input?: string;
+    placeId?: string;
+    sessionToken?: string;
+    originLat?: number;
+    originLng?: number;
+    destLat?: number;
+    destLng?: number;
+  };
   try {
     payload = await req.json();
   } catch {
@@ -55,6 +63,10 @@ Deno.serve(async (req) => {
   }
 
   if (payload.action === 'autocomplete') {
+    if (!GOOGLE_PLACES_SERVER_KEY) {
+      console.error('Missing GOOGLE_PLACES_SERVER_KEY secret');
+      return jsonResponse({ error: 'server not configured' }, 500);
+    }
     if (!payload.input || payload.input.trim().length < 2) {
       return jsonResponse({ suggestions: [] });
     }
@@ -92,6 +104,10 @@ Deno.serve(async (req) => {
   }
 
   if (payload.action === 'details') {
+    if (!GOOGLE_PLACES_SERVER_KEY) {
+      console.error('Missing GOOGLE_PLACES_SERVER_KEY secret');
+      return jsonResponse({ error: 'server not configured' }, 500);
+    }
     if (!payload.placeId) {
       return jsonResponse({ error: 'placeId is required' }, 400);
     }
@@ -100,7 +116,7 @@ Deno.serve(async (req) => {
       method: 'GET',
       headers: {
         'X-Goog-Api-Key': GOOGLE_PLACES_SERVER_KEY,
-        'X-Goog-FieldMask': 'formattedAddress,location',
+        'X-Goog-FieldMask': 'formattedAddress,location,addressComponents',
       },
     });
 
@@ -111,12 +127,87 @@ Deno.serve(async (req) => {
     }
 
     const data = await googleRes.json();
+    // quote_price() (portal RPC) needs a dropoff city string — Google's
+    // closest equivalent is the "locality" component; some rural/edge
+    // results don't have one, so fall back to the next-broadest admin area
+    // rather than leaving it null outright.
+    const components: any[] = data.addressComponents ?? [];
+    const findComponent = (type: string) =>
+      components.find((c) => c.types?.includes(type))?.longText ?? null;
+    const city =
+      findComponent('locality') ??
+      findComponent('administrative_area_level_2') ??
+      findComponent('administrative_area_level_1') ??
+      null;
+
     return jsonResponse({
       formattedAddress: data.formattedAddress ?? null,
       latitude: data.location?.latitude ?? null,
       longitude: data.location?.longitude ?? null,
+      city,
     });
   }
 
-  return jsonResponse({ error: 'unknown action, expected "autocomplete" or "details"' }, 400);
+  if (payload.action === 'directions') {
+    if (!GOOGLE_ROUTES_SERVER_KEY) {
+      console.error('Missing GOOGLE_ROUTES_SERVER_KEY secret');
+      return jsonResponse({ error: 'server not configured' }, 500);
+    }
+    const { originLat, originLng, destLat, destLng } = payload;
+    if (
+      typeof originLat !== 'number' ||
+      typeof originLng !== 'number' ||
+      typeof destLat !== 'number' ||
+      typeof destLng !== 'number'
+    ) {
+      return jsonResponse({ error: 'originLat, originLng, destLat, destLng are required numbers' }, 400);
+    }
+
+    const googleRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': GOOGLE_ROUTES_SERVER_KEY,
+        // routes.polyline.encodedPolyline is a Compute Routes *Basic* field,
+        // same billing tier as duration/distanceMeters — it does not bump the
+        // SKU the way routes.legs.steps / routes.travelAdvisory would. Used by
+        // track-order.js to draw the real road-following route on the map;
+        // routeDuration.js just ignores it.
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
+        destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
+        travelMode: 'DRIVE',
+        // TRAFFIC_UNAWARE is the Essentials-tier default — deliberate, so
+        // this doesn't silently bump the project into the pricier Advanced
+        // SKU (TRAFFIC_AWARE/TRAFFIC_AWARE_OPTIMAL). Revisit if the portal
+        // wants live-traffic-adjusted durations badly enough to pay for it.
+        routingPreference: 'TRAFFIC_UNAWARE',
+      }),
+    });
+
+    if (!googleRes.ok) {
+      const body = await googleRes.text();
+      console.error('Routes computeRoutes failed', googleRes.status, body);
+      return jsonResponse({ error: 'directions failed' }, 502);
+    }
+
+    const data = await googleRes.json();
+    const route = data.routes?.[0];
+    // duration comes back as a string like "812s".
+    const durationSeconds = route?.duration ? parseInt(route.duration, 10) : null;
+
+    if (!route || durationSeconds == null || Number.isNaN(durationSeconds)) {
+      return jsonResponse({ error: 'no route found' }, 502);
+    }
+
+    return jsonResponse({
+      durationSeconds,
+      distanceMeters: route.distanceMeters ?? null,
+      encodedPolyline: route.polyline?.encodedPolyline ?? null,
+    });
+  }
+
+  return jsonResponse({ error: 'unknown action, expected "autocomplete", "details", or "directions"' }, 400);
 });

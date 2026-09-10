@@ -1,3 +1,9 @@
+-- ⚠️ SUPERSEDED / HISTORICAL — match_rider_to_order is PORTAL-owned as of
+-- portal migration 0027 (and was already amended by 20260904040000 before
+-- that). Live definition lives on the portal side, not here. Kept only as
+-- the record of the original mobile implementation. See DEVELOPMENT.md →
+-- "Rider matching".
+
 -- match_rider_to_order(order_id) — mobile-owned matching, per explicit
 -- product decision: mobile has read access to rider presence at a node,
 -- so mobile is responsible for matching/tracking; portal just observes

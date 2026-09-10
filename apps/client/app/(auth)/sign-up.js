@@ -16,7 +16,6 @@ import { colors, radius, looksLikePhoneNumber, toE164Ng } from '@nodelink/shared
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp } from '../../lib/otpAuth';
-import { skipOtp, consoleLogin } from '../../lib/devAuth';
 import { useToast } from '../../lib/toast';
 
 const PRIVACY_URL = 'https://www.nodelink.ng/privacy';
@@ -27,7 +26,6 @@ export default function SignUpScreen() {
   const [phone, setPhone] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [sending, setSending] = useState(false);
-  const [consoleLoggingIn, setConsoleLoggingIn] = useState(false);
   const [error, setError] = useState(null);
   const e164 = toE164Ng(phone);
   const validPhone = looksLikePhoneNumber(e164);
@@ -49,14 +47,6 @@ export default function SignUpScreen() {
     router.push({ pathname: '/(auth)/verify-otp', params: { phone: e164 } });
   }
 
-  async function handleConsoleLogin() {
-    setError(null);
-    setConsoleLoggingIn(true);
-    const { error: loginError } = await consoleLogin(router);
-    setConsoleLoggingIn(false);
-    if (loginError) setError(loginError);
-  }
-
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -64,6 +54,7 @@ export default function SignUpScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          style={styles.flex}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -104,21 +95,12 @@ export default function SignUpScreen() {
                 </Text>
               </Text>
             </Pressable>
-
-            {__DEV__ ? (
-              <View style={styles.devRow}>
-                <Text style={styles.devLabel}>Dev only — remove before preview/store</Text>
-                <Button label="Skip OTP (dev)" variant="ghost" onPress={() => skipOtp(router)} />
-                <Button
-                  label="Console login (dev user)"
-                  variant="ghost"
-                  loading={consoleLoggingIn}
-                  onPress={handleConsoleLogin}
-                />
-              </View>
-            ) : null}
           </View>
         </ScrollView>
+
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>Product by NodeLink Global Service</Text>
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -157,6 +139,6 @@ const styles = StyleSheet.create({
   checkboxDot: { width: 10, height: 10, borderRadius: 2, backgroundColor: colors.white },
   agreeText: { color: colors.charcoal, fontSize: 14, flexShrink: 1 },
   agreeLink: { color: colors.blue, textDecorationLine: 'underline' },
-  devRow: { marginTop: 16, gap: 8 },
-  devLabel: { color: colors.muted, fontSize: 11, textAlign: 'center', marginBottom: 4 },
+  footer: { paddingVertical: 16, paddingHorizontal: 24 },
+  footerText: { color: colors.muted, fontSize: 12, textAlign: 'center' },
 });
