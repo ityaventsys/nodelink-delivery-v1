@@ -34,29 +34,47 @@ export default function NewPin() {
     setError('');
 
     try {
-      // 1. Try server-side set_rider_pin_from_plain
-      let res = await supabase.rpc('set_rider_pin_from_plain', {
-        p_account_id: accountId,
-        p_pin: pin,
-      });
-
-      // 2. If function not found, try set_rider_pin
-      if (res.error) {
-        let pinHash = pin;
-        try {
-          const msgBuffer = new TextEncoder().encode(pin);
-          const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-          const hashArray = Array.from(new Uint8Array(hashBuffer));
-          pinHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-        } catch (_) {}
-
-        res = await supabase.rpc('set_rider_pin', {
-          p_account_id: accountId,
-          p_pin_hash: pinHash,
+      // 1. Primary path: Use rider-auth Edge Function
+      try {
+        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+          body: {
+            action: 'set_new_pin',
+            account_id: accountId,
+            phone,
+            pin: String(pin).trim(),
+          },
         });
+
+        if (!edgeErr && edgeData?.ok) {
+          setSuccess(true);
+          setTimeout(() => {
+            router.replace('/(auth)/sign-in');
+          }, 1500);
+          return;
+        }
+
+        if (edgeData?.error) {
+          setError(edgeData.error);
+          return;
+        }
+      } catch (_) {
+        // Fall back to direct RPC below
       }
 
-      // 3. Fallback: direct update on riders_account or riders table
+      // 2. Direct set_rider_pin RPC fallback
+      let pinHash = pin;
+      try {
+        const msgBuffer = new TextEncoder().encode(pin);
+        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        pinHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+      } catch (_) {}
+
+      const res = await supabase.rpc('set_rider_pin', {
+        p_account_id: accountId,
+        p_pin_hash: pinHash,
+      });
+
       if (res.error) {
         await supabase
           .from('riders_account')

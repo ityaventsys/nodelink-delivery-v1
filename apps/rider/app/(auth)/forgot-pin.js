@@ -35,33 +35,42 @@ export default function ForgotPin() {
       const canonicalPhone = toNgPhone(phone);
       const e164Phone = toE164Ng(phone);
 
-      // 1. Locate rider account
-      let { data: rider } = await supabase
-        .from('riders')
-        .select('id, phone, account_id')
-        .or(`phone.eq.${canonicalPhone},phone.eq.${e164Phone}`)
-        .maybeSingle();
+      // 1. Primary path: Use rider-auth Edge Function (runs with service-role, handles all Nigerian phone normalization)
+      try {
+        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+          body: {
+            action: 'forgot_pin',
+            phone,
+          },
+        });
 
-      let accountId = rider?.account_id || null;
-
-      if (!accountId) {
-        const { data: acc } = await supabase
-          .from('riders_account')
-          .select('id, whatsapp_phone')
-          .or(`whatsapp_phone.eq.${canonicalPhone},whatsapp_phone.eq.${e164Phone}`)
-          .maybeSingle();
-        if (acc) {
-          accountId = acc.id;
+        if (!edgeErr && edgeData?.ok && edgeData?.account_id) {
+          router.push({
+            pathname: '/(auth)/reset-pin-otp',
+            params: {
+              accountId: edgeData.account_id,
+              phone: edgeData.phone || canonicalPhone,
+              codeHint: __DEV__ ? edgeData.dev_code || '' : '',
+            },
+          });
+          return;
         }
+
+        if (edgeData?.error) {
+          setError(edgeData.error);
+          return;
+        }
+      } catch (_) {
+        // Fall back to direct lookup below if network failed
       }
 
-      if (!accountId) {
-        const { data: started, error: startErr } = await supabase.rpc('start_web_application', {
-          p_whatsapp_phone: canonicalPhone,
-        });
-        if (!startErr && started?.id) {
-          accountId = started.id;
-        }
+      // 2. Direct fallback lookup if edge function is unreachable
+      let accountId = null;
+      const { data: started, error: startErr } = await supabase.rpc('start_web_application', {
+        p_whatsapp_phone: canonicalPhone,
+      });
+      if (!startErr && started?.id) {
+        accountId = started.id;
       }
 
       if (!accountId) {
@@ -69,7 +78,6 @@ export default function ForgotPin() {
         return;
       }
 
-      // 2. Request OTP code for this account
       const code = String(Math.floor(100000 + Math.random() * 900000));
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 

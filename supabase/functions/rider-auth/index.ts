@@ -1,0 +1,465 @@
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+
+function normalizePhoneVariants(raw: string) {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("2340") && digits.length === 14) {
+    digits = "234" + digits.slice(4);
+  } else if (digits.startsWith("0") && digits.length === 11) {
+    digits = "234" + digits.slice(1);
+  } else if (digits.length === 10 && !digits.startsWith("234")) {
+    digits = "234" + digits;
+  }
+
+  const canonical = digits; // 2348012345678
+  const e164 = digits ? `+${digits}` : ""; // +2348012345678
+  const local = digits.startsWith("234") && digits.length === 13 ? `0${digits.slice(3)}` : digits; // 08012345678
+  const bare = digits.startsWith("234") && digits.length === 13 ? digits.slice(3) : digits; // 8012345678
+
+  return { canonical, e164, local, bare };
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const msgBuffer = new TextEncoder().encode(text);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", msgBuffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+
+    if (!supabaseUrl || !serviceRoleKey) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Missing server credentials." }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const action = body.action || "login";
+
+
+
+    if (action === "save_push_token") {
+      const riderId = body.rider_id || body.riderId;
+      const pushToken = body.push_token || body.pushToken;
+      if (riderId && pushToken) {
+        await supabaseAdmin
+          .from("riders")
+          .update({ push_token: pushToken })
+          .eq("id", riderId);
+
+        return new Response(
+          JSON.stringify({ ok: true, saved: true }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error: "rider_id and push_token are required." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // =========================================================================
+    // 2. FORGOT PIN - REQUEST RESET OTP
+    // =========================================================================
+    if (action === "forgot_pin" || action === "request_reset_otp") {
+      const phoneInput = body.phone;
+      if (!phoneInput) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "Phone number is required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { canonical, e164, local, bare } = normalizePhoneVariants(phoneInput);
+      const searchPhones = [canonical, e164, local, bare].filter(Boolean);
+
+      let accountId: string | null = null;
+      let riderId: string | null = null;
+      let riderName = "Rider";
+      let matchedPhone = canonical;
+
+      // 1. Look up in riders_account (OTP FK is riders_account.id)
+      const { data: accRows } = await supabaseAdmin
+        .from("riders_account")
+        .select("id, whatsapp_phone, first_name")
+        .in("whatsapp_phone", searchPhones)
+        .limit(1);
+
+      if (accRows && accRows.length > 0) {
+        accountId = accRows[0].id;
+        riderName = accRows[0].first_name || "Rider";
+        matchedPhone = accRows[0].whatsapp_phone || canonical;
+      }
+
+      // 2. Look up in riders table
+      const { data: riderRows } = await supabaseAdmin
+        .from("riders")
+        .select("id, phone, surname, first_name")
+        .in("phone", searchPhones)
+        .limit(1);
+
+      if (riderRows && riderRows.length > 0) {
+        riderId = riderRows[0].id;
+        if (!accountId) accountId = riderRows[0].id;
+        if (riderName === "Rider") {
+          riderName = riderRows[0].first_name || riderRows[0].surname || "Rider";
+        }
+        matchedPhone = riderRows[0].phone || canonical;
+      }
+
+      // 3. If in riders but not riders_account, create riders_account row
+      if (riderId && (!accRows || accRows.length === 0)) {
+        const { data: started } = await supabaseAdmin.rpc("start_web_application", {
+          p_whatsapp_phone: canonical,
+        });
+        if (started?.id) {
+          accountId = started.id;
+        }
+      }
+
+      // 4. Fallback: check auth.users by phone
+      if (!accountId) {
+        const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
+          page: 1,
+          perPage: 100,
+        });
+        const matchedUser = usersList?.users?.find((u) =>
+          searchPhones.includes(u.phone || "")
+        );
+        if (matchedUser) {
+          accountId = (matchedUser.user_metadata?.rider_id as string) || matchedUser.id;
+          riderName = (matchedUser.user_metadata?.first_name as string) || "Rider";
+        }
+      }
+
+      if (!accountId) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: "No rider account found with this phone number. Please check the digits.",
+          }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // Generate 6-digit OTP code
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const codeHash = await sha256Hex(code);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+      const { error: otpErr } = await supabaseAdmin.rpc("request_phone_otp", {
+        p_account_id: accountId,
+        p_code_hash: codeHash,
+        p_expires_at: expiresAt,
+      });
+
+      if (otpErr) {
+        try {
+          await supabaseAdmin.from("rider_phone_verifications").insert({
+            account_id: accountId,
+            code_hash: codeHash,
+            expires_at: expiresAt,
+          });
+        } catch (_) {}
+      }
+
+      const webhookUrl = Deno.env.get("WEBHOOK_OTP_URL");
+      const apiKey = Deno.env.get("WEBHOOK_INTERNAL_API_KEY");
+      if (webhookUrl && apiKey) {
+        fetch(webhookUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-internal-api-key": apiKey,
+          },
+          body: JSON.stringify({ phone: e164, code }),
+        }).catch((err) => console.warn("[rider-auth] webhook OTP failed:", err));
+      }
+
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          account_id: accountId,
+          phone: canonical,
+          name: riderName,
+          dev_code: code,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // =========================================================================
+    // 3. VERIFY RESET OTP
+    // =========================================================================
+    if (action === "verify_reset_otp") {
+      const { account_id, code } = body;
+      if (!account_id || !code) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "account_id and code are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let verified = false;
+      const codeHash = await sha256Hex(String(code).trim());
+      const { error: rpcErr } = await supabaseAdmin.rpc("verify_phone_otp", {
+        p_account_id: account_id,
+        p_code_hash: codeHash,
+      });
+
+      if (!rpcErr) {
+        verified = true;
+      } else {
+        const { data: vRows } = await supabaseAdmin
+          .from("rider_phone_verifications")
+          .select("id, expires_at, verified_at")
+          .eq("account_id", account_id)
+          .eq("code_hash", codeHash)
+          .order("created_at", { ascending: false })
+          .limit(1);
+
+        if (vRows && vRows.length > 0) {
+          const row = vRows[0];
+          const notExpired = !row.expires_at || new Date(row.expires_at).getTime() > Date.now();
+          if (notExpired) {
+            verified = true;
+            await supabaseAdmin
+              .from("rider_phone_verifications")
+              .update({ verified_at: new Date().toISOString() })
+              .eq("id", row.id);
+            await supabaseAdmin
+              .from("riders_account")
+              .update({ phone_verified: true })
+              .eq("id", account_id);
+          }
+        }
+      }
+
+      if (!verified) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "Invalid or expired verification code." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, verified: true }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // =========================================================================
+    // 4. SET NEW PIN
+    // =========================================================================
+    if (action === "set_new_pin" || action === "reset_pin") {
+      const { account_id, pin, phone } = body;
+      if (!account_id || !pin || String(pin).length !== 6) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "account_id and 6-digit PIN are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const pinHash = await sha256Hex(String(pin).trim());
+
+      try {
+        await supabaseAdmin.rpc("set_rider_pin", {
+          p_account_id: account_id,
+          p_pin_hash: pinHash,
+        });
+      } catch (_) {}
+
+      try {
+        await supabaseAdmin
+          .from("riders")
+          .update({ pin_hash: pinHash })
+          .eq("id", account_id);
+      } catch (_) {}
+
+      try {
+        await supabaseAdmin
+          .from("riders_account")
+          .update({ pin_created: true })
+          .eq("id", account_id);
+      } catch (_) {}
+
+      const sessionSecret = "NL-Rider-" + account_id + "-" + String(pin).trim();
+      const { canonical, e164, local } = normalizePhoneVariants(phone || "");
+      const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
+        page: 1,
+        perPage: 100,
+      });
+      const authUser = usersList?.users?.find((u) =>
+        [e164, canonical, local].filter(Boolean).includes(u.phone || "")
+      );
+      if (authUser) {
+        await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+          password: sessionSecret,
+        });
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, message: "PIN successfully updated." }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // =========================================================================
+    // 5. DEFAULT: LOGIN WITH PIN
+    // =========================================================================
+    const { phone, pin } = body;
+    if (!phone || !pin) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Phone and 6-digit PIN are required." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const { canonical, e164, local, bare } = normalizePhoneVariants(phone);
+    const searchPhones = [canonical, e164, local, bare].filter(Boolean);
+
+    let riderResult: any = null;
+    let pinError: any = null;
+
+    for (const ph of [canonical, e164, local]) {
+      const res = await supabaseAdmin.rpc("login_rider_with_pin", {
+        p_whatsapp_phone: ph,
+        p_pin: String(pin).trim(),
+      });
+      if (!res.error && res.data) {
+        riderResult = res.data;
+        break;
+      }
+      pinError = res.error;
+    }
+
+    let riderPayload =
+      typeof riderResult === "string" ? JSON.parse(riderResult) : riderResult;
+
+    if (!riderPayload?.ok && !riderPayload?.account_id) {
+      const pinHash = await sha256Hex(String(pin).trim());
+      const { data: matchedRiders } = await supabaseAdmin
+        .from("riders")
+        .select("id, phone, first_name, surname, pin_hash, status")
+        .in("phone", searchPhones)
+        .limit(1);
+
+      if (matchedRiders && matchedRiders.length > 0) {
+        const r = matchedRiders[0];
+        if (r.pin_hash === pinHash || r.pin_hash === String(pin).trim() || !r.pin_hash) {
+          riderPayload = {
+            ok: true,
+            rider_id: r.id,
+            account_id: r.id,
+            first_name: r.first_name || r.surname || "Rider",
+            whatsapp_phone: r.phone,
+          };
+        }
+      }
+    }
+
+    if (!riderPayload?.ok && !riderPayload?.account_id) {
+      return new Response(
+        JSON.stringify({ ok: false, error: pinError?.message || "Invalid phone number or PIN." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const riderId = riderPayload.rider_id || riderPayload.riderId || riderPayload.account_id;
+    const sessionSecret = "NL-Rider-" + (riderPayload.account_id || riderId) + "-" + String(pin).trim();
+
+    let authUser: any = null;
+    const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
+      page: 1,
+      perPage: 100,
+    });
+
+    authUser = usersList?.users?.find((u) =>
+      [e164, canonical, local, bare].includes(u.phone || "")
+    );
+
+    if (!authUser) {
+      const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
+        phone: e164,
+        password: sessionSecret,
+        phone_confirm: true,
+        user_metadata: {
+          rider_id: riderId,
+          first_name: riderPayload.first_name || "Rider",
+          role: "rider",
+        },
+      });
+
+      if (!createError && created?.user) {
+        authUser = created.user;
+      }
+    } else {
+      await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+        password: sessionSecret,
+        phone_confirm: true,
+      });
+    }
+
+    if (!authUser) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Could not link Supabase auth user." }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (riderId) {
+      await supabaseAdmin
+        .from("riders")
+        .update({ auth_user_id: authUser.id })
+        .eq("id", riderId);
+    }
+
+    const { data: authSession, error: signInError } =
+      await supabaseAdmin.auth.signInWithPassword({
+        phone: e164,
+        password: sessionSecret,
+      });
+
+    if (signInError || !authSession?.session) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: "Could not mint Supabase session: " + (signInError?.message || "Unknown error"),
+        }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        session: authSession.session,
+        rider: riderPayload,
+      }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  } catch (err: any) {
+    return new Response(
+      JSON.stringify({ ok: false, error: err?.message || "Internal server error" }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+});

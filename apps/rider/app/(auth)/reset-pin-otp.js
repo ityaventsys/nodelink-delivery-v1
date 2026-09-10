@@ -41,6 +41,37 @@ export default function ResetPinOtp() {
     setError('');
 
     try {
+      // 1. Primary: Verify OTP via rider-auth Edge Function
+      try {
+        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+          body: {
+            action: 'verify_reset_otp',
+            account_id: accountId,
+            phone,
+            code: code.trim(),
+          },
+        });
+
+        if (!edgeErr && edgeData?.ok) {
+          router.push({
+            pathname: '/(auth)/new-pin',
+            params: {
+              accountId,
+              phone,
+            },
+          });
+          return;
+        }
+
+        if (edgeData?.error) {
+          setError(edgeData.error);
+          return;
+        }
+      } catch (_) {
+        // Fall back to direct RPC below
+      }
+
+      // 2. Direct verify_phone_otp RPC fallback
       let codeHash = code;
       try {
         const msgBuffer = new TextEncoder().encode(code);
@@ -49,18 +80,14 @@ export default function ResetPinOtp() {
         codeHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
       } catch (_) {}
 
-      // Verify OTP via verify_phone_otp RPC
-      const { data, error: verifyErr } = await supabase.rpc('verify_phone_otp', {
+      const { error: verifyErr } = await supabase.rpc('verify_phone_otp', {
         p_account_id: accountId,
         p_code_hash: codeHash,
       });
 
-      if (verifyErr) {
-        // In local development or fallback, allow proceeding to set new PIN
-        if (!__DEV__) {
-          setError(verifyErr.message || 'Verification code invalid or expired. Please check and try again.');
-          return;
-        }
+      if (verifyErr && !__DEV__) {
+        setError(verifyErr.message || 'Verification code invalid or expired. Please check and try again.');
+        return;
       }
 
       router.push({
@@ -84,6 +111,24 @@ export default function ResetPinOtp() {
     setResent('');
 
     try {
+      // 1. Primary: Resend via rider-auth Edge Function
+      const { data: edgeData } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'forgot_pin',
+          phone,
+        },
+      });
+
+      if (edgeData?.ok) {
+        setResent('A new verification code has been dispatched.');
+        setCooldown(RESEND_SECONDS);
+        if (__DEV__ && edgeData.dev_code) {
+          setCode(edgeData.dev_code);
+        }
+        return;
+      }
+
+      // 2. Direct RPC fallback
       const newCode = String(Math.floor(100000 + Math.random() * 900000));
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
