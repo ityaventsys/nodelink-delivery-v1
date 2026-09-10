@@ -142,8 +142,6 @@ export default function SignIn() {
             >
               <Ionicons name="arrow-back" size={20} color={colors.charcoal} />
             </Pressable>
-            <BrandText rider style={styles.brand} />
-            <View style={{ width: 40 }} />
           </View>
 
           <View style={styles.header}>
@@ -152,6 +150,7 @@ export default function SignIn() {
               style={styles.headerLogo}
               resizeMode="contain"
             />
+            <BrandText rider style={styles.brand} />
             <Text style={styles.title}>Welcome back</Text>
             <Text style={styles.sub}>
               Enter your registered phone number and 6-digit PIN to access dispatch.
@@ -247,18 +246,19 @@ const styles = StyleSheet.create({
   backBtnPressed: {
     backgroundColor: '#F1F5F9',
   },
-  brand: { fontSize: 16, fontWeight: '700', color: colors.green },
   header: { marginBottom: spacing.xl },
   headerLogo: {
-    width: 60,
-    height: 60,
-    borderRadius: 16,
-    marginBottom: spacing.md,
+    width: 64,
+    height: 64,
+    borderRadius: 18,
+    marginBottom: spacing.sm,
   },
+  brand: { fontSize: 16, fontWeight: '700', color: colors.green },
   title: {
     fontSize: 28,
     fontWeight: '800',
     color: '#0F172A',
+    marginTop: spacing.md,
     letterSpacing: -0.5,
   },
   sub: {
