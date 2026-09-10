@@ -225,17 +225,60 @@ export default function ActiveJobScreen() {
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
 
-  // Opens the phone's native dialer app with the receiver's phone number
+  // Opens call options: In-App Voice Call (WebRTC) or Native Phone Dialer
   const handleCallCustomer = () => {
-    if (!receiverPhone) {
-      Alert.alert('No phone number', 'Receiver phone number is not available for this delivery.');
-      return;
-    }
-    const cleanPhone = String(receiverPhone).replace(/\s+/g, '');
-    const dialUrl = `tel:${cleanPhone}`;
-    Linking.openURL(dialUrl).catch(() => {
-      Alert.alert('Phone dialer error', `Unable to open dialer with ${cleanPhone}`);
-    });
+    Alert.alert(
+      'Contact Customer',
+      'Choose how you would like to connect with the customer:',
+      [
+        {
+          text: 'In-App Voice Call (Free)',
+          onPress: async () => {
+            if (!order?.id) return;
+            try {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+              const { startOrderCall } = await import('../lib/calls');
+              const call = await startOrderCall(order.id);
+              Alert.alert(
+                'Calling Customer...',
+                'In-app voice call ringing. Customer will be connected shortly.',
+                [
+                  {
+                    text: 'End Call',
+                    style: 'destructive',
+                    onPress: async () => {
+                      if (call?.id) {
+                        const { hangupCall } = await import('../lib/calls');
+                        hangupCall(call.id).catch(() => {});
+                      }
+                    },
+                  },
+                ]
+              );
+            } catch (err) {
+              Alert.alert(
+                'Call initiation',
+                err?.message || 'Could not place in-app call. You can call directly via phone dialer.'
+              );
+            }
+          },
+        },
+        ...(receiverPhone
+          ? [
+              {
+                text: 'Phone Dialer',
+                onPress: () => {
+                  const cleanPhone = String(receiverPhone).replace(/\s+/g, '');
+                  Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+                    Alert.alert('Phone dialer error', `Unable to open dialer with ${cleanPhone}`);
+                  });
+                },
+              },
+            ]
+          : []),
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
   };
 
   // Quick WhatsApp / SMS message to receiver

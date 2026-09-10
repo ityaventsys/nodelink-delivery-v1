@@ -31,6 +31,7 @@ export function normalizeOrder(row) {
       : Math.round(priceKobo * 0.8);
 
   const shortRef =
+    row.reference ||
     row.ref ||
     row.order_code ||
     formatOrderRef(orderId);
@@ -38,6 +39,7 @@ export function normalizeOrder(row) {
   return {
     id: orderId,
     ref: shortRef,
+    reference: shortRef,
     customer_id: row.customer_id,
     pickup_node_id: row.pickup_node_id,
     pickup_label: row.pickup_label || 'Service Node Pickup',
@@ -172,62 +174,20 @@ export async function fetchActiveOrderForRider(riderId) {
  * @param {string} [riderId] - Fallback rider ID if RPC is not available
  * @returns {Promise<Object>}
  */
-export async function acceptOrder(orderId, riderId) {
+export async function acceptOrder(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
 
-  // 1. Call new portal RPC
-  try {
-    const { data, error } = await supabase.rpc('rider_accept_order', {
-      p_order_id: orderId,
-    });
-    if (!error) {
-      return data ? normalizeOrder(data) : { id: orderId, status: 'assigned', accepted_by_rider_at: new Date().toISOString() };
-    }
-    // If error indicates a business rule rejection, propagate it
-    if (error.code !== '42883') {
-      throw new Error(error.message || 'Could not accept order.');
-    }
-  } catch (err) {
-    if (err?.message && !err.message.includes('42883')) {
-      throw err;
-    }
-  }
-
-  // 2. Fallback to legacy claim
-  if (riderId) {
-    return claimOrder(orderId, riderId);
-  }
-  throw new Error('Could not accept order.');
-}
-
-export const claimOrder = async (orderId, riderId) => {
-  if (!orderId) throw new Error('Order ID is required.');
-  if (!riderId) throw new Error('Rider ID is missing. Please sign in again.');
-
-  const { data, error } = await supabase
-    .from('orders')
-    .update({
-      assigned_rider_id: riderId,
-      status: 'assigned',
-      accepted_by_rider_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', orderId)
-    .eq('status', 'created')
-    .is('assigned_rider_id', null)
-    .select()
-    .single();
+  // Call portal RPC (validated against rider session and node check-in)
+  const { data, error } = await supabase.rpc('rider_accept_order', {
+    p_order_id: orderId,
+  });
 
   if (error) {
-    throw new Error(
-      error.message?.includes('0 rows') || error.code === 'PGRST116'
-        ? 'This order has already been claimed by another rider.'
-        : error.message || 'Could not claim this order.'
-    );
+    throw new Error(error.message || 'Could not accept order.');
   }
 
-  return normalizeOrder(data);
-};
+  return data ? normalizeOrder(data) : { id: orderId, status: 'assigned', accepted_by_rider_at: new Date().toISOString() };
+}
 
 /**
  * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id)'.
@@ -240,32 +200,10 @@ export const claimOrder = async (orderId, riderId) => {
 export async function rejectOrder(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
 
-  // 1. Call new portal RPC
-  try {
-    const { error } = await supabase.rpc('rider_reject_order', {
-      p_order_id: orderId,
-    });
-    if (!error) {
-      return true;
-    }
-    if (error.code !== '42883') {
-      throw new Error(error.message || 'Could not decline this order.');
-    }
-  } catch (err) {
-    if (err?.message && !err.message.includes('42883')) {
-      throw err;
-    }
-  }
-
-  // 2. Fallback to legacy table update
-  const { error } = await supabase
-    .from('orders')
-    .update({
-      assigned_rider_id: null,
-      status: 'created',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', orderId);
+  // 1. Call portal RPC
+  const { error } = await supabase.rpc('rider_reject_order', {
+    p_order_id: orderId,
+  });
 
   if (error) {
     throw new Error(error.message || 'Could not decline this order.');
@@ -285,25 +223,16 @@ export async function rejectOrder(orderId) {
 export async function markPickedUp(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
 
-  // 1. Call new portal RPC
-  try {
-    const { data, error } = await supabase.rpc('rider_mark_picked_up', {
-      p_order_id: orderId,
-    });
-    if (!error) {
-      return data ? normalizeOrder(data) : { id: orderId, status: 'picked_up' };
-    }
-    if (error.code !== '42883') {
-      throw new Error(error.message || 'Could not mark order as picked up.');
-    }
-  } catch (err) {
-    if (err?.message && !err.message.includes('42883')) {
-      throw err;
-    }
+  // Call portal RPC (sets status='picked_up' and checks rider out of node presence)
+  const { data, error } = await supabase.rpc('rider_mark_picked_up', {
+    p_order_id: orderId,
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Could not mark order as picked up.');
   }
 
-  // 2. Fallback to legacy direct update
-  return updateOrderStatus(orderId, 'picked_up');
+  return data ? normalizeOrder(data) : { id: orderId, status: 'picked_up' };
 }
 
 /**
