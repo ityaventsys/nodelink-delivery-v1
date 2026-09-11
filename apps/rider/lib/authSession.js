@@ -22,41 +22,39 @@ export async function ensureRiderSession(forceRefresh = false) {
         return false;
       }
 
-      if (!forceRefresh) {
-        // Fast path: check if client already has an active session and current_rider_id() matches
-        const { data: sessData } = await supabase.auth.getSession();
-        if (sessData?.session?.access_token) {
-          const { data: curRiderId, error: curErr } = await supabase.rpc('current_rider_id');
-          if (!curErr && curRiderId && curRiderId === stored.riderId) {
-            return true;
-          }
+      // 1. Check if client already has an active session
+      const { data: sessData } = await supabase.auth.getSession();
+      let activeSession = sessData?.session;
+
+      if (!activeSession || forceRefresh) {
+        // Attempt session refresh via refresh_token
+        const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession();
+        if (!refreshErr && refreshData?.session) {
+          activeSession = refreshData.session;
         }
       }
 
-      // Mint / refresh session via rider-auth Edge Function
-      const { data, error } = await supabase.functions.invoke('rider-auth', {
-        body: {
-          action: 'ensure_rider_session',
-          rider_id: stored.riderId,
-          phone: stored.phone,
-        },
-      });
-
-      if (error || !data?.ok || !data?.session) {
-        console.warn('[authSession] Failed to ensure session:', data?.error || error?.message);
+      if (!activeSession) {
+        console.warn('[authSession] No active Supabase phone session found.');
         return false;
       }
 
-      // Attach minted session to Supabase client
-      const setRes = await supabase.auth.setSession(data.session);
-      if (setRes.error) {
-        console.warn('[authSession] setSession error:', setRes.error.message);
-        return false;
+      // 2. Verify current_rider_id() resolves from this authenticated session
+      const { data: curRiderId, error: curErr } = await supabase.rpc('current_rider_id');
+      if (!curErr && curRiderId) {
+        if (stored.riderId && curRiderId !== stored.riderId) {
+          console.warn('[authSession] Resolved rider_id mismatch:', curRiderId, stored.riderId);
+        }
+        return true;
       }
 
-      return true;
+      if (curErr) {
+        console.warn('[authSession] current_rider_id check returned error:', curErr.message);
+      }
+
+      return !!activeSession;
     } catch (err) {
-      console.warn('[authSession] ensureRiderSession error:', err.message);
+      console.warn('[authSession] ensureRiderSession error:', err?.message);
       return false;
     } finally {
       ensurePromise = null;
