@@ -279,7 +279,7 @@ Flow:
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
 3. Home — Send a package / Track an order / Pick up at a node / Contact Node Agent (nearest-node contact + realtime chat with the node's agents) / Order history
-4. Pickup — real `MapView`, live location via `expo-location`, tap-to-drop-pin, real geofence check + rider count via `nearby_service_node()` (see "Service nodes / rider presence" below)
+4. Pickup — real `MapView`, defaults to the customer's saved business address if one's set (else live location via `expo-location`), tap-to-drop-pin to override for just this order, real geofence check + rider count via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
 7. Track — dropdown of the customer's orders (direct SELECT on `orders`, RLS-scoped, see "Orders" below), each shown as `reference · shortened dropoff` (`NL-XXXXXXXXXX · 92 Bimbo Akintola, Utako`) + a `MapView` plotting the selected order's pickup→dropoff route (real routed polyline via `places-proxy`'s `directions` action, straight dashed line as fallback) + the status stepper + a "Message your rider" button (rider chat, live — portal `0036`) + a "Call your rider" button (voice call — see "Voice calls"), both shown while the order is an active delivery with an `assigned_rider_id`; still a one-time fetch, no Realtime yet. **`orders.reference` (`NL-XXXXXXXXXX`, unique/not-null) exists as of portal migration 0035** — `maskOrderId()` is now a defensive fallback only. Auto-matched to a rider if one's checked in at the pickup node (see "Orders" → rider matching)
@@ -296,6 +296,46 @@ State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
 ### Maps (`apps/client/app/(main)/pickup.js`)
 
 Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo-location` is pinned in `apps/client/package.json`, and a real Maps SDK for Android key is set in `apps/client/app.json` → `android.config.googleMaps.apiKey` (restricted to this app's package name + SHA-1 fingerprint in Google Cloud Console — add the EAS build's fingerprint too if you switch off local `expo run:android` builds).
+
+### Business address + customer rating (`clients.address`/`address_lat`/`address_lng`/`rating`)
+
+Portal spec: "Client (customer) app — business address + rating," companion to
+migration `0040_client_address_and_rating.sql` — **that migration is not yet
+applied**, so none of this works against live data until it lands (adds the
+four columns to `clients`, which is mobile-owned — see `supabase/README.md`
+→ "Identity" — so this migration belongs in this repo's `supabase/migrations/`
+once drafted/confirmed, not a portal-side one).
+
+- **`address` (settable)** — `apps/client/app/(main)/edit-business-address.js`
+  is a real `MapView` picker (tap-to-pin / "Use my location", same reverse-geocode
+  pattern as `pickup.js`), reachable from a new "Business address" row on
+  `profile.js`. Saves via a **direct `clients` table update** scoped to the
+  caller's own row (`update({ address, address_lat, address_lng }).eq('id', ...)`)
+  — per spec, this is the primary path; if it ever comes back 403/RLS-denied it
+  means `clients_update_own` (or the table grant) hasn't been widened to cover
+  the new columns yet, not a client bug. `profile.js` refetches on every focus
+  (`useFocusEffect`) so a save is reflected immediately on `router.back()`.
+- **Used as the default pickup point** — `pickup.js` loads the saved
+  address/lat/lng up front and, if set, seeds the pin there instead of GPS
+  (still overridable per order via tap-to-pin/"Use my location", same as
+  before). `confirm-price.js` sends `draft.pickupLabel` (no longer
+  `draft.nodeName || draft.pickupLabel`) as `create_order`'s `p_pickup_label`
+  — i.e. the saved address text, not the service node's own name/address.
+  `p_pickup_node_id` is unchanged: still whatever `nearby_service_node()`
+  resolves for the active pickup point, saved-address-seeded or not — that
+  RPC is unrelated to which node's own address gets shown/sent.
+- Replaced the old GPS-based "Current address" row (live `expo-location`
+  reverse-geocode, display-only, never persisted) on `profile.js` — the
+  saved business address supersedes it as the one address concept shown
+  there.
+- **`rating` (read-only display)** — `components/RatingStars.js` (5-star
+  `Icon` glyphs, `colors.orange`, plus the numeric value) shown on a new
+  "Rating" row on `profile.js`. Still no editor and no write path — the
+  portal writes `clients.rating` (rider-facing, `rider_available_orders().customer_rating`).
+  Table-level `select` on `clients` isn't column-restricted the way
+  `insert`/`update` are, so a plain `select('..., rating')` should work
+  once migration 0040 lands; until then (or for any row with no rating yet)
+  `profile.js` falls back to a hardcoded `DEFAULT_RATING = 2`, not real data.
 
 ### Dropoff + pricing (`apps/client/app/(main)/dropoff.js`)
 
@@ -316,6 +356,65 @@ One real difference from `send-sms-hook` worth knowing: `places-proxy` is deploy
 The map draws both pins (pickup blue, dropoff green) and a dashed straight-line `Polyline` between them once both exist, auto-fitting the camera to show both (`fitToCoordinates`). **That line is a straight geodesic distance, not a routed road distance** — labeled as such in the estimate card's copy. Drawing an actual road-following route the way Uber/Bolt do uses the **Google Routes API** (`computeRoutes`), already proxied through `places-proxy`'s `directions` action (originally added for `routeDuration.js`'s duration estimate — same call, now also returns `routes.polyline.encodedPolyline`, a Basic-tier field, no SKU bump). `track-order.js` decodes it (`apps/client/lib/polyline.js`, `getRoutePolyline()` in `placesProxy.js`) and draws it as a solid `Polyline`, falling back to a dashed straight geodesic line if directions fails. **Redeploy `places-proxy` after pulling the field-mask change** or the polyline comes back null and every route silently shows the straight-line fallback. Anything else routed still goes through this same proxy pattern, never direct-from-client.
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
+
+### Delivery options, Scheduled pricing, dropoff zones (`apps/client/lib/deliveryOptions.js`, `dropoff.js`, `confirm-price.js`)
+
+Portal spec: "Client (customer) app — delivery options, Scheduled/RBT pricing,
+dropoff zones," companion to portal migrations `0042`-`0044` (applied
+2026-09-12, portal-owned — nothing to migrate on this repo's side beyond the
+`reverse-geocode` proxy action below).
+
+- **`orders.delivery_option`** — `DELIVERY_OPTIONS` in `lib/deliveryOptions.js`
+  drives a chip picker on `dropoff.js` (`draft.deliveryOption`, defaults to
+  `'INSTANT'`). Only `INSTANT`/`SCHEDULED` are enabled; `SAME_DAY`/`STANDARD`
+  render disabled ("coming soon") — `create_order()` rejects them
+  server-side, so the picker just never lets them be selected rather than
+  relying on that rejection. Omitting `p_delivery_option` on `create_order()`
+  defaults it to `'INSTANT'` server-side, so the Instant path sends nothing
+  new at all — genuinely untouched, per spec.
+- **Scheduled quote** — `dropoff.js`'s existing quote-debounce effect now
+  branches on `draft.deliveryOption`: `SCHEDULED` calls `quote_scheduled_price(p_duration_seconds)`
+  instead of `quote_price(...)` (same `estimateDurationSeconds()` call feeds
+  both). The full row (`route_mins`, `band`, `rbt_mins`, `price_kobo`,
+  `latest_arrival_at`) is stored as `draft.scheduledQuote`; `draft.quoteKobo`
+  mirrors `price_kobo` so the existing price display keeps working
+  unmodified. A route over 120 minutes makes the RPC raise — caught and
+  shown as "Scheduled isn't available for this trip… try Instant" (exact
+  portal error wording isn't pinned down, so `friendlyScheduledQuoteError()`
+  matches loosely on `120|too long|too far|exceeds`, not exact text).
+  **Instant is a stand-in fallback, not the intended one** — confirmed with
+  the user (2026-09-12) that once Same-day is actually priced, this message
+  should suggest Same-day instead (that's the real fallback for a >120-min
+  route); Instant is only suggested today because it's the only one that
+  currently works.
+  `formatRbtDuration()`/`formatLagosClockTime()` (`lib/deliveryOptions.js`)
+  render the promised window as both "2 hrs 36 mins" and a Lagos clock time,
+  shown on both the Dropoff estimate card and the Confirm screen.
+- **Confirm is a frozen replay, not a re-quote, for Scheduled** —
+  `confirm-price.js`'s existing re-quote-on-confirm (`quote_price` called
+  again right before `create_order`, since Instant pricing is explicitly
+  ephemeral) only runs for Instant now. For Scheduled, `handleConfirm()`
+  reuses `draft.scheduledQuote` byte-for-byte — no re-quote, per spec (the
+  quote is a snapshot; `create_order()` recomputes `rbt_mins * 2000`
+  server-side and rejects a mismatched `p_price_kobo`, so passing back
+  anything other than the exact quoted value would just fail the order).
+  `p_rbt_route_mins`/`p_rbt_band`/`p_rbt_mins`/`p_rbt_latest_arrival_at` are
+  sent alongside, all four required together and frozen on the order
+  forever once created.
+- **`orders.dropoff_zone`** (optional, both delivery options) — a new
+  `reverse-geocode` action on `places-proxy` (classic Google **Geocoding**
+  API, a different product from Places (New) used by the other actions —
+  needs its own `GOOGLE_GEOCODING_SERVER_KEY` secret, see
+  `supabase/README.md`) turns dropoff lat/lng into a `"Mpape, Abuja"`-style
+  locality string (prefers `sublocality`/`neighborhood` over `locality`,
+  since `dropoff_zone` is meant to be a neighbourhood, not a full address).
+  `reverseGeocodeZone()` in `lib/placesProxy.js` wraps it; `dropoff.js` calls
+  it in its own effect (independent of the price-quote effect and its
+  weight/phone gating — it's just metadata) the moment a dropoff point is
+  set, storing the result as `draft.dropoffZone`. `confirm-price.js` sends
+  it as `p_dropoff_zone` only when non-null — nullable by design, a failed
+  lookup just means the order doesn't get zone-based rider-matching
+  priority or the under-served-zone incentive, never blocks order creation.
 
 ### Chat (`apps/client/lib/chat.js`, `components/ChatThread.js`)
 
@@ -488,11 +587,29 @@ each returned `42501 permission denied`, i.e. the function exists and is
 `register_device_token(p_token, p_platform, p_kind, p_app)`. Tables `calls` /
 `call_signals` / `device_tokens` exist. **Param names in `lib/calls.js` match.**
 
-**Open questions for the portal thread** (non-blocking):
+**Open questions for the portal thread** (item 1 below is now a confirmed
+blocker — no live call gets a TURN relay until it's fixed; the rest are
+non-blocking):
 
-1. ~~`/api/rtc/ice` method~~ — **resolved: `POST`** (portal reply 2026-09-10).
-   `lib/rtc/ice.js` sends `POST` + bearer token + `{}` body. Route URL still
-   to be handed over (`EXPO_PUBLIC_RTC_ICE_URL`).
+1. **`/api/rtc/ice` is redirected to `/login` before it ever runs — root
+   cause found, request sent (`supabase/PORTAL_REQUEST_rtc_ice_middleware_redirect.md`).**
+   Not a method mismatch after all: `nodelink-portal/middleware.ts` gates
+   nearly every route on the portal's own *cookie*-based session, and
+   `/api/rtc/ice` isn't in its `PUBLIC_PATH_PREFIXES` allowlist — so a
+   mobile request (bearer token, no portal cookie) gets 307-redirected to
+   the HTML `/login` page before `route.ts`'s own (correct) bearer-token
+   check ever runs. `fetch()` follows the redirect, then `res.json()` on
+   that HTML page is exactly the `[rtc/ice] falling back to public STUN
+   (no relay): JSON Parse error: Unexpected character: <` warning seen on
+   every real call. Confirmed live: call rings, rider accepts, client
+   shows connecting → "connected," but no audio either direction and the
+   elapsed timer never starts (it only starts on `pc.connectionState ===
+   'connected'`, `callController.js:240`, which a STUN-only, no-relay
+   connection between two real devices generally can't reach). Fix is a
+   one-line allowlist addition — see the request doc for the exact diff
+   and a curl repro/verification. `route.ts` also only exports `POST` (no
+   `GET`) — separately noted in the same doc, but needs no client change:
+   `lib/rtc/ice.js` already retries `GET → POST` on a 405.
 2. `call_ring` / `call_connected` return shape (row vs `table(...)`) — can't
    see it from an anon probe; `lib/calls.js` unwraps defensively either way.
 3. Whether `register_device_token` accepts `kind='expo'` (vs only
@@ -551,6 +668,22 @@ New semantics under portal `0027` (this is the "premature check-out" fix — see
 Both expose columns that already existed on `service_nodes` (`latitude`, `longitude`, `geofence_radius_meters`) — no schema changes were needed on the portal side, just a safe read path around the project's zero-RLS-policy default-deny.
 
 **Rider presence is still not available to mobile.** `rider_self_check_in(lat, lng)` and `rider_location_ping(lat, lng)` exist on the portal side (a rider checking themselves in only succeeds if actually within the node; node-agent-assisted check-in requires the agent themselves be within the node too) — but mobile has no read path for presence data yet, and does not run its own presence system. An earlier `node_riders` table + `clock_into_node`/`clock_out` RPCs attempted exactly that, including inserting directly into `riders`, which the portal has stated must never happen from any code. Both were retired via `supabase/migrations/20260902110000_retire_guessed_schema.sql`. Until there's a read path (equivalent to the geofence guide above, but for presence), the pickup screen has no rider-count figure at all — it shows real distance-to-node instead.
+
+### Connectivity bar (`apps/client/components/NetworkStatusBar.js`)
+
+Moniepoint-style bottom bar, mounted once in `app/_layout.js` (a sibling of `<Stack>`, same "renders itself as an overlay from inside a context provider" pattern as `CallOverlay`/`ToastProvider` — no wrapping `View` needed since a `Context.Provider` adds no layout node, so its `position: 'absolute', bottom: 0` resolves against the full-screen root either way). Uses `@react-native-community/netinfo` (`npx expo install`ed, SDK 53-compatible, native module — needs the usual dev-client rebuild, same as `react-native-maps`/`react-native-webrtc`, no Expo config plugin required).
+
+Behavior: silent on a healthy launch (never shown just because the app opened fine). Turns solid red ("No internet connection") the moment `NetInfo` reports `isConnected === false` or `isInternetReachable === false`, and stays up for as long as that's true. On the transition back to online — and only if this session was actually offline first — flips to green ("Back online") for 2s, then slides off on its own. Plain `Animated` API, no new dependency for the animation itself, same approach as the splash bounce/toast.
+
+### Runtime permissions (`apps/client/lib/permissions.js`)
+
+All of location, camera, photo library, and microphone are requested **once, up front, from Home** (`app/(main)/index.js`'s mount `useEffect` calls `requestAppPermissions()`) — not lazily by whichever screen first needs one. A permission dialog popping up mid-flow (tapping "Use my location" on Pickup, hitting record on a voice note, opening the camera from chat) reads as the app breaking, not asking.
+
+Every other call site now only *checks* status (`Location.getForegroundPermissionsAsync()`, `ImagePicker.getCameraPermissionsAsync()`/`getMediaLibraryPermissionsAsync()`, `expo-audio`'s `getRecordingPermissionsAsync()`) and never calls the matching `request*Async` itself — `pickup.js`, `edit-business-address.js`, `contact-agent.js`, `lib/attachment.js`, `lib/voiceNote.js`. If a screen finds the permission still isn't granted (denied at Home, or Home hasn't run yet on this launch for some reason), it shows its existing inline message rather than prompting again.
+
+One mic permission covers both voice notes (`expo-audio`) and voice calls (`react-native-webrtc`'s `getUserMedia({ audio: true })` in `lib/rtc/peer.js`) — same OS-level microphone grant either way, so there's no separate "call" permission to request, and `peer.js` itself never calls a permission API at all; it just relies on whatever the OS already decided. There's also no video permission to request — calls are audio-only (`video: false`, see `peer.js`), and photo/video *capture* goes through the camera permission above (`ImagePicker`), not a separate one.
+
+Safe to call `requestAppPermissions()` every time Home mounts: once the user has answered a given permission, the OS no-ops a repeat request (returns the existing status, no dialog) — this never re-prompts someone who already said no.
 
 ### Toast notifications (`apps/client/lib/toast.js`)
 

@@ -7,24 +7,37 @@ import { ICE_URL } from '../calls';
 // authorise. Creds carry a ~1h TTL — re-fetch on a long call before an ICE
 // restart (spec §3).
 //
-// Method: POST — confirmed by the portal reply 2026-09-10 ("Fetch ICE servers:
-// POST <portal>/api/rtc/ice with the Supabase bearer token"). The earlier spec
-// was self-contradictory (§4.4/diagram said GET, §1 said POST).
-const ICE_METHOD = 'POST';
+// Method: the spec disagreed with itself (§1 said POST, §3 diagram + §4.4 said
+// GET) and the deployed route has 405'd on POST. So we try `ICE_METHOD` first
+// and, on a 405 ("wrong verb"), retry with the other one — works either way.
+const ICE_METHOD = 'GET';
 
 // Last-resort fallback so a call can still attempt a direct P2P connection if
-// the credential route is unreachable. Public STUN only — no relay.
+// the credential route is unreachable. Public STUN only — NO TURN relay, so a
+// call that can't punch through NAT will fail to get audio.
 const FALLBACK_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+
+function fetchIce(method, token) {
+  return fetch(ICE_URL, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: method === 'POST' ? '{}' : undefined,
+  });
+}
 
 /**
  * @returns {Promise<{ iceServers: RTCIceServer[], fromFallback: boolean }>}
  */
 export async function getIceServers() {
   if (!ICE_URL) {
-    console.warn('[rtc/ice] EXPO_PUBLIC_RTC_ICE_URL not set — using public STUN only');
+    console.warn('[rtc/ice] EXPO_PUBLIC_RTC_ICE_URL not set — public STUN only, no relay');
     return { iceServers: FALLBACK_ICE_SERVERS, fromFallback: true };
   }
 
@@ -35,15 +48,12 @@ export async function getIceServers() {
     const token = session?.access_token;
     if (!token) throw new Error('no session');
 
-    const res = await fetch(ICE_URL, {
-      method: ICE_METHOD,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: ICE_METHOD === 'POST' ? '{}' : undefined,
-    });
+    let res = await fetchIce(ICE_METHOD, token);
+    if (res.status === 405) {
+      const other = ICE_METHOD === 'POST' ? 'GET' : 'POST';
+      console.warn(`[rtc/ice] ${ICE_METHOD} → 405, retrying ${other}`);
+      res = await fetchIce(other, token);
+    }
     if (!res.ok) throw new Error(`ice route ${res.status}`);
 
     const body = await res.json();
@@ -54,7 +64,7 @@ export async function getIceServers() {
     }
     return { iceServers, fromFallback: false };
   } catch (e) {
-    console.warn('[rtc/ice] falling back to public STUN:', e?.message || e);
+    console.warn('[rtc/ice] falling back to public STUN (no relay):', e?.message || e);
     return { iceServers: FALLBACK_ICE_SERVERS, fromFallback: true };
   }
 }

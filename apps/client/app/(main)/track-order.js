@@ -13,6 +13,7 @@ import {
 import { supabase } from '../../lib/supabaseClient';
 import { getRoutePolyline } from '../../lib/placesProxy';
 import CallButton from '../../components/CallButton';
+import Icon from '../../components/Icon';
 
 // Nigeria-wide first paint, same rationale as pickup.js — never a specific
 // city, replaced the moment an order is selected and the camera fits its route.
@@ -57,6 +58,20 @@ function orderLabel(order) {
   const id = order.reference || maskOrderId(order.id);
   const where = maskDropoff(order.dropoff_label);
   return where ? `${id} · ${where}` : id;
+}
+
+// "9 Sep 2026" — the day the order was placed.
+function formatCreated(iso) {
+  if (!iso) return null;
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return null;
+  }
 }
 
 export default function TrackOrderScreen() {
@@ -251,11 +266,14 @@ export default function TrackOrderScreen() {
 
         <View style={styles.banner}>
           <View style={[styles.live, isTerminal && styles.liveTerminal]} />
-          <Text style={styles.liveText}>
-            {selected
-              ? `${orderLabel(selected)} · Realtime not wired yet`
-              : 'No order selected'}
-          </Text>
+          <View style={styles.bannerCol}>
+            <Text style={styles.liveText} numberOfLines={1}>
+              {selected ? orderLabel(selected) : 'No order selected'}
+            </Text>
+            {selected?.created_at ? (
+              <Text style={styles.bannerSub}>Created {formatCreated(selected.created_at)}</Text>
+            ) : null}
+          </View>
         </View>
 
         {loadingOrders ? <ActivityIndicator style={{ marginBottom: 16 }} /> : null}
@@ -264,6 +282,26 @@ export default function TrackOrderScreen() {
           <Text style={styles.emptyText}>
             Your orders will show up here once you send a package.
           </Text>
+        ) : null}
+
+        {/* Contact the rider — inline, above the timeline. Only while a rider
+            is assigned and the delivery is active (the RPCs gate on this). */}
+        {selected?.assigned_rider_id && isActiveDelivery(selected.status) ? (
+          <View style={styles.contactRow}>
+            <Pressable
+              style={styles.contactBtn}
+              onPress={() =>
+                router.push({
+                  pathname: '/(main)/rider-chat',
+                  params: { orderId: selected.id },
+                })
+              }
+            >
+              <Icon name="chat" size={19} color={colors.green} />
+              <Text style={styles.contactBtnText}>Message</Text>
+            </Pressable>
+            <CallButton order={selected} compact style={styles.contactBtn} />
+          </View>
         ) : null}
 
         {selected && isTerminal ? (
@@ -284,20 +322,7 @@ export default function TrackOrderScreen() {
           })
         ) : null}
 
-        {selected?.assigned_rider_id && isActiveDelivery(selected.status) ? (
-          <Pressable
-            style={styles.riderChatBtn}
-            onPress={() =>
-              router.push({
-                pathname: '/(main)/rider-chat',
-                params: { orderId: selected.id },
-              })
-            }
-          >
-            <Text style={styles.riderChatText}>Message your rider</Text>
-            <Text style={styles.riderChatChev}>›</Text>
-          </Pressable>
-        ) : selected?.assigned_rider_id ? (
+        {selected?.assigned_rider_id && !isActiveDelivery(selected.status) ? (
           // Finished delivery — the transcript stays readable for 7 days
           // (portal 0037), then chat_open_rider_thread reports it's gone.
           <Pressable
@@ -315,8 +340,6 @@ export default function TrackOrderScreen() {
             <Text style={styles.riderChatChev}>›</Text>
           </Pressable>
         ) : null}
-
-        <CallButton order={selected} />
       </ScrollView>
     </View>
   );
@@ -359,15 +382,29 @@ const styles = StyleSheet.create({
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     backgroundColor: colors.white,
     borderRadius: radius.md,
     padding: 12,
     marginBottom: 20,
   },
+  bannerCol: { flex: 1 },
   live: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.blue },
   liveTerminal: { backgroundColor: colors.orange },
-  liveText: { color: colors.blue, fontWeight: '600', flexShrink: 1 },
+  liveText: { color: colors.blue, fontWeight: '600' },
+  bannerSub: { color: colors.muted, fontSize: 13, marginTop: 2 },
+  contactRow: { flexDirection: 'row', gap: 12, marginBottom: 20 },
+  contactBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.white,
+    borderRadius: radius.md,
+    paddingVertical: 14,
+  },
+  contactBtnText: { color: colors.green, fontSize: 15, fontWeight: '700' },
   errorText: { color: colors.orange, marginBottom: 16 },
   emptyText: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   terminalCard: {

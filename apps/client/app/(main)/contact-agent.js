@@ -29,7 +29,9 @@ export default function ContactAgentScreen() {
     setNode(null);
 
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      // Requested once up front on Home (lib/permissions.js) — just check
+      // the current status here, never re-prompt mid-flow.
+      const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
         setError('Location permission is needed to find your nearest service node.');
         return;

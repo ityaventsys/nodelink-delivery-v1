@@ -1,5 +1,6 @@
-// Proxies Google Places API (New) — Autocomplete and Place Details — so the
-// real Places key lives only here, never in the app. Unlike send-sms-hook,
+// Proxies Google Places API (New) — Autocomplete, Place Details, Routes
+// directions, and (classic) Geocoding reverse-geocode — so the real keys
+// live only here, never in the app. Unlike send-sms-hook,
 // this is deployed WITH the default JWT verification (no --no-verify-jwt):
 // calls come directly from the app with a real user session, so Supabase's
 // platform rejects unauthenticated requests before this code even runs.
@@ -19,15 +20,22 @@
 //   supabase functions deploy places-proxy
 //   supabase secrets set GOOGLE_PLACES_SERVER_KEY=...
 //   supabase secrets set GOOGLE_ROUTES_SERVER_KEY=...
+//   supabase secrets set GOOGLE_GEOCODING_SERVER_KEY=...
 // Each key should be restricted (Cloud Console) to "IP addresses" —
 // Supabase Edge Functions run from a known, stable set of egress IPs — or
 // left with no application restriction if that's impractical, but always
 // API-restricted to just the one API it's for (Places API (New) / Routes
-// API) to limit blast radius. Deliberately a separate key from Places,
-// not a shared one with both APIs enabled — same reasoning, narrower scope.
+// API / Geocoding API) to limit blast radius. Deliberately a separate key
+// per API, not one shared key with all of them enabled — same reasoning,
+// narrower scope.
 
 const GOOGLE_PLACES_SERVER_KEY = Deno.env.get('GOOGLE_PLACES_SERVER_KEY');
 const GOOGLE_ROUTES_SERVER_KEY = Deno.env.get('GOOGLE_ROUTES_SERVER_KEY');
+// Separate key/API from Places (New) above — reverse geocoding lives on the
+// classic Geocoding API (maps.googleapis.com/maps/api/geocode/json), which
+// isn't part of Places (New). Same narrow-scope-per-key convention as the
+// other two: restrict this one (Cloud Console) to just "Geocoding API".
+const GOOGLE_GEOCODING_SERVER_KEY = Deno.env.get('GOOGLE_GEOCODING_SERVER_KEY');
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -55,6 +63,8 @@ Deno.serve(async (req) => {
     originLng?: number;
     destLat?: number;
     destLng?: number;
+    lat?: number;
+    lng?: number;
   };
   try {
     payload = await req.json();
@@ -209,5 +219,62 @@ Deno.serve(async (req) => {
     });
   }
 
-  return jsonResponse({ error: 'unknown action, expected "autocomplete", "details", or "directions"' }, 400);
+  if (payload.action === 'reverse-geocode') {
+    if (!GOOGLE_GEOCODING_SERVER_KEY) {
+      console.error('Missing GOOGLE_GEOCODING_SERVER_KEY secret');
+      return jsonResponse({ ok: false, error: 'server not configured' }, 500);
+    }
+    const { lat, lng } = payload;
+    if (typeof lat !== 'number' || typeof lng !== 'number') {
+      return jsonResponse({ ok: false, error: 'lat and lng are required numbers' }, 400);
+    }
+
+    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+    url.searchParams.set('latlng', `${lat},${lng}`);
+    url.searchParams.set('key', GOOGLE_GEOCODING_SERVER_KEY);
+
+    const googleRes = await fetch(url.toString());
+    if (!googleRes.ok) {
+      const body = await googleRes.text();
+      console.error('Reverse geocode failed', googleRes.status, body);
+      return jsonResponse({ ok: false, error: 'reverse geocode failed' }, 502);
+    }
+
+    const data = await googleRes.json();
+    if (data.status !== 'OK' || !data.results?.length) {
+      // A non-OK status (ZERO_RESULTS etc.) isn't a hard error — dropoff_zone
+      // is nullable/optional, so callers just omit it.
+      return jsonResponse({ ok: true, zone: null });
+    }
+
+    // Prefer the most specific "neighbourhood" component (dropoff_zone is a
+    // locality, not a full address — see the portal spec's "Mpape, Abuja"
+    // example), paired with the next-broadest area for context.
+    const components: any[] = data.results[0].address_components ?? [];
+    const findComponent = (type: string) =>
+      components.find((c) => c.types?.includes(type))?.long_name ?? null;
+
+    const primary =
+      findComponent('sublocality_level_1') ??
+      findComponent('sublocality') ??
+      findComponent('neighborhood') ??
+      findComponent('locality');
+    const secondary =
+      findComponent('locality') ??
+      findComponent('administrative_area_level_2') ??
+      findComponent('administrative_area_level_1');
+
+    let zone: string | null = null;
+    if (primary && secondary && primary !== secondary) {
+      zone = `${primary}, ${secondary}`;
+    } else {
+      zone = primary ?? secondary ?? null;
+    }
+
+    return jsonResponse({ ok: true, zone });
+  }
+
+  return jsonResponse({
+    error: 'unknown action, expected "autocomplete", "details", "directions", or "reverse-geocode"',
+  }, 400);
 });

@@ -11,7 +11,13 @@ export function canCallOnOrder(order) {
   return Boolean(order?.assigned_rider_id) && isActiveDelivery(order?.status);
 }
 
-export default function CallButton({ order }) {
+/**
+ * @param {{ order: object, compact?: boolean, style?: any }} props
+ * `compact` renders an icon + "Call" pill (for the inline Message/Call row on
+ * Track); pass `style` to give it the surrounding card look. Default is the
+ * full-width green button.
+ */
+export default function CallButton({ order, compact = false, style }) {
   const { startCall, phase } = useCall();
   const { showToast } = useToast();
 
@@ -26,9 +32,15 @@ export default function CallButton({ order }) {
   }
 
   return (
-    <Pressable style={[styles.btn, busy && styles.btnOff]} onPress={onPress} disabled={busy}>
-      <Icon name="phone" size={18} color={colors.white} />
-      <Text style={styles.text}>Call your rider</Text>
+    <Pressable
+      style={[compact ? styles.compact : styles.btn, style, busy && styles.btnOff]}
+      onPress={onPress}
+      disabled={busy}
+    >
+      <Icon name="phone" size={compact ? 19 : 18} color={compact ? colors.green : colors.white} />
+      <Text style={compact ? styles.compactText : styles.text}>
+        {compact ? 'Call' : 'Call your rider'}
+      </Text>
     </Pressable>
   );
 }
@@ -44,6 +56,13 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     marginTop: 12,
   },
+  compact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
   btnOff: { opacity: 0.5 },
   text: { color: colors.white, fontSize: 15, fontWeight: '700' },
+  compactText: { color: colors.green, fontSize: 15, fontWeight: '700' },
 });

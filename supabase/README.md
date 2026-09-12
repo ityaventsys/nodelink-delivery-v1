@@ -93,15 +93,21 @@ payload, so there's no `--no-verify-jwt` flag here.
 ```bash
 npx supabase functions deploy places-proxy
 npx supabase secrets set GOOGLE_PLACES_SERVER_KEY=...
+npx supabase secrets set GOOGLE_ROUTES_SERVER_KEY=...
+npx supabase secrets set GOOGLE_GEOCODING_SERVER_KEY=...
 ```
 
-That key should be restricted (Cloud Console) to just "Places API (New)"
+Each key should be restricted (Cloud Console) to just the one API it's
+for — "Places API (New)", "Routes API", "Geocoding API" respectively —
 under API restrictions. Application restrictions (IP addresses — Edge
 Functions run from a known, stable egress range) are worth setting if
 practical, but the API restriction is the one that actually limits what a
 leaked key could do.
 
 Client calls it via `apps/client/lib/placesProxy.js`
-(`autocompletePlaces()` / `getPlaceDetails()`), which wraps
+(`autocompletePlaces()` / `getPlaceDetails()` / `getRouteDuration()` /
+`reverseGeocodeZone()`), which wraps
 `supabase.functions.invoke('places-proxy', ...)` — never a direct call to
-Google from the client.
+Google from the client. `reverseGeocodeZone()` (action `reverse-geocode`,
+classic Geocoding API) is best-effort/optional — used for `orders.dropoff_zone`,
+see `DEVELOPMENT.md` → "Delivery options, Scheduled pricing, dropoff zones".

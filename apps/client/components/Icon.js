@@ -157,6 +157,23 @@ function renderPaths(name, color, sw) {
           <Line x1="8" y1="17" x2="16" y2="17" stroke={color} strokeWidth={sw} />
         </>
       );
+    case 'star':
+      return (
+        <Path
+          d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77l-6.18 3.23L7 14.14l-5-4.87 6.91-1.01L12 2z"
+          fill={color}
+          stroke="none"
+        />
+      );
+    case 'star-outline':
+      return (
+        <Path
+          d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77l-6.18 3.23L7 14.14l-5-4.87 6.91-1.01L12 2z"
+          stroke={color}
+          strokeWidth={sw}
+          fill="none"
+        />
+      );
     case 'close':
       return (
         <>

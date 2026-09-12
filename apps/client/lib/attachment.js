@@ -99,9 +99,11 @@ async function normaliseImage(uri, mime, name, width, height) {
  * @throws {AttachmentError}
  */
 export async function pickImage({ camera = false } = {}) {
+  // Requested once up front on Home (lib/permissions.js) — just check the
+  // current status here, never re-prompt mid-flow.
   const perm = camera
-    ? await ImagePicker.requestCameraPermissionsAsync()
-    : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    ? await ImagePicker.getCameraPermissionsAsync()
+    : await ImagePicker.getMediaLibraryPermissionsAsync();
   if (!perm.granted) {
     throw new AttachmentError(
       camera
