@@ -7,7 +7,6 @@ import {
   useAudioPlayerStatus,
   RecordingPresets,
   setAudioModeAsync,
-  requestRecordingPermissionsAsync,
   getRecordingPermissionsAsync,
 } from 'expo-audio';
 import { MAX_VOICE_MS, MIN_VOICE_MS } from './chat';
@@ -78,8 +77,9 @@ export function useVoiceRecorder() {
     if (phaseRef.current !== 'idle') return;
     setPhaseSafe('preparing');
     try {
-      let perm = await getRecordingPermissionsAsync();
-      if (!perm.granted && perm.canAskAgain) perm = await requestRecordingPermissionsAsync();
+      // Requested once up front on Home (lib/permissions.js) — just check
+      // the current status here, never re-prompt mid-flow.
+      const perm = await getRecordingPermissionsAsync();
       if (!perm.granted) {
         setPhaseSafe('idle');
         throw new MicPermissionError(perm.canAskAgain);

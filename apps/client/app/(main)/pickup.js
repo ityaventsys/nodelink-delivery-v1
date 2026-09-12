@@ -41,25 +41,62 @@ export default function PickupScreen() {
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
   const [error, setError] = useState(null);
+  const [savedAddress, setSavedAddress] = useState(null); // client's saved business address, if any
+  const [addressLookupDone, setAddressLookupDone] = useState(false);
+
+  // The customer's saved business address is the default pickup point —
+  // create_order sends it as-is unless they override the pin below for this
+  // one order. Loaded once up front so the auto-search effect can prefer it
+  // over GPS.
+  useEffect(() => {
+    supabase.auth.getUser().then(async ({ data }) => {
+      const user = data?.user;
+      if (!user?.id) {
+        setAddressLookupDone(true);
+        return;
+      }
+      const { data: client } = await supabase
+        .from('clients')
+        .select('address, address_lat, address_lng')
+        .eq('id', user.id)
+        .single();
+      if (client?.address_lat != null && client?.address_lng != null) {
+        setSavedAddress({
+          label: client.address || null,
+          latitude: client.address_lat,
+          longitude: client.address_lng,
+        });
+      }
+      setAddressLookupDone(true);
+    });
+  }, []);
 
   // Search automatically as soon as the map's ready and we have a position —
   // "Use my location" is now for re-searching after moving, not the only
   // way to start. Only runs once per screen visit (autoSearchedRef), so
   // walking away and tapping the button again doesn't get overridden by
-  // this effect re-firing.
+  // this effect re-firing. Prefers the saved business address over GPS when
+  // one's set (see savedAddress above); waits for that lookup to settle
+  // first so it doesn't start a GPS search that immediately gets overridden
+  // a moment later.
   const autoSearchedRef = useRef(false);
 
   useEffect(() => {
-    if (!mapReady || autoSearchedRef.current) return;
+    if (!mapReady || !addressLookupDone || autoSearchedRef.current) return;
     autoSearchedRef.current = true;
-    handleUseMyLocation();
-    // handleUseMyLocation is stable (useCallback below); mapReady is the
-    // only real trigger here.
+    if (savedAddress) {
+      applyPoint(savedAddress.latitude, savedAddress.longitude, savedAddress.label);
+    } else {
+      handleUseMyLocation();
+    }
+    // applyPoint/handleUseMyLocation are stable (useCallback below).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady]);
+  }, [mapReady, addressLookupDone, savedAddress]);
 
   const applyPoint = useCallback(
-    async (latitude, longitude) => {
+    // presetLabel: skip reverse geocoding when the label is already known
+    // (e.g. the customer's saved business address text).
+    async (latitude, longitude, presetLabel) => {
       setPin({ latitude, longitude });
       mapRef.current?.animateToRegion(
         { latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 },
@@ -68,14 +105,16 @@ export default function PickupScreen() {
       setError(null);
       setCheckingNode(true);
 
-      let label = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-      try {
-        const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
-        if (place) {
-          label = [place.street, place.district || place.city].filter(Boolean).join(', ') || label;
+      let label = presetLabel || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      if (!presetLabel) {
+        try {
+          const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
+          if (place) {
+            label = [place.street, place.district || place.city].filter(Boolean).join(', ') || label;
+          }
+        } catch {
+          // Reverse geocoding is best-effort — keep the coordinate label on failure.
         }
-      } catch {
-        // Reverse geocoding is best-effort — keep the coordinate label on failure.
       }
 
       // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md (historical
@@ -137,7 +176,9 @@ export default function PickupScreen() {
     setError(null);
     setLocating(true);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      // Requested once up front on Home (lib/permissions.js) — just check
+      // the current status here, never re-prompt mid-flow.
+      const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
         setError('Location permission denied. You can still drop a pin manually on the map.');
         return;

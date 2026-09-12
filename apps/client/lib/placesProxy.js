@@ -67,6 +67,24 @@ export async function getRouteDuration(originLat, originLng, destLat, destLng) {
 }
 
 /**
+ * Best-effort locality/neighbourhood string for a dropoff point (e.g.
+ * "Mpape, Abuja"), for create_order()'s optional p_dropoff_zone. Nullable by
+ * design — callers should just omit p_dropoff_zone on any error rather than
+ * block order creation on it (see portal's delivery-options/zones spec, §3).
+ *
+ * @returns {Promise<{ zone: string|null, error: string|null }>}
+ */
+export async function reverseGeocodeZone(lat, lng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'reverse-geocode', lat, lng },
+  });
+  if (error) {
+    return { zone: null, error: error.message ?? 'Could not resolve dropoff zone' };
+  }
+  return { zone: data?.zone ?? null, error: data?.ok === false ? data?.error ?? null : null };
+}
+
+/**
  * Road-following route geometry for the pickup → dropoff leg, for drawing an
  * actual routed line on a map (track-order.js) rather than a straight geodesic.
  * Same `directions` action / proxy as getRouteDuration — just also reads back

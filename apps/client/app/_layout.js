@@ -7,6 +7,7 @@ import { colors } from '@nodelink/shared';
 import { OrderDraftProvider } from '../lib/orderDraft';
 import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
+import NetworkStatusBar from '../components/NetworkStatusBar';
 
 // Keep the native OS splash up (icon-only — Android 12+'s splash slot is
 // masked to a ~66%-visible inner circle, same rule as adaptive icons, so it
@@ -106,6 +107,7 @@ export default function RootLayout() {
               animation: 'slide_from_right',
             }}
           />
+          <NetworkStatusBar />
         </CallProvider>
       </ToastProvider>
     </OrderDraftProvider>

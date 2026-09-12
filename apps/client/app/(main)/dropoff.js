@@ -6,8 +6,9 @@ import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
-import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
+import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
 import { estimateDurationSeconds } from '../../lib/routeDuration';
+import { DELIVERY_OPTIONS, formatRbtDuration, formatLagosClockTime } from '../../lib/deliveryOptions';
 
 const DEBOUNCE_MS = 350;
 const QUOTE_DEBOUNCE_MS = 400;
@@ -40,6 +41,25 @@ function friendlyQuoteError(error) {
   return msg || 'Could not get a price. Try again.';
 }
 
+function friendlyScheduledQuoteError(error) {
+  const msg = error?.message ?? '';
+  // quote_scheduled_price() rejects routes over 120 minutes — exact wording
+  // isn't pinned down (portal spec just says "raises an error"), so match
+  // loosely and fall back to the raw message otherwise.
+  //
+  // Fallback is Instant only because Same-day isn't priced yet (confirmed
+  // with the user 2026-09-12) — once it is, swap the two messages below to
+  // suggest Same-day instead (that's the actual intended fallback for a
+  // >120-min route; Instant is just the only *usable* option today).
+  if (/120|too long|too far|exceeds|not available for this (trip|route)/i.test(msg)) {
+    return 'Scheduled isn’t available for this trip — it’s too far by road. Try Instant delivery instead.';
+  }
+  if (/pricing_config is not set up/i.test(msg)) {
+    return 'Pricing isn’t configured yet. Try again shortly.';
+  }
+  return msg ? `${msg} Try Instant delivery instead.` : 'Could not get a Scheduled price. Try Instant delivery instead.';
+}
+
 export default function DropoffScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
@@ -60,19 +80,45 @@ export default function DropoffScreen() {
   const hasValidWeight = Number.isFinite(weightNum) && weightNum > 0;
 
   const applyDropoffPoint = (lat, lng, label, city) => {
-    patch({ dropoffAddress: label, dropoffCity: city ?? '', dropoffLat: lat, dropoffLng: lng, quoteKobo: null });
+    patch({
+      dropoffAddress: label,
+      dropoffCity: city ?? '',
+      dropoffLat: lat,
+      dropoffLng: lng,
+      dropoffZone: null,
+      quoteKobo: null,
+      scheduledQuote: null,
+    });
   };
 
-  // Re-quotes whenever the inputs quote_price actually depends on change —
-  // dropoff point, weight, or the pickup node. Distance is computed
-  // server-side now (quote_price takes coordinates, not a distance), so
-  // there's nothing left to compute locally.
+  // Best-effort dropoff_zone lookup (create_order()'s optional p_dropoff_zone)
+  // — fires as soon as a dropoff point is set, same moment as the duration
+  // call below. Independent of weight/quote readiness: it's just metadata,
+  // never blocks pricing or order creation (see portal spec §3).
+  useEffect(() => {
+    if (!hasDropoffPoint) return;
+    let cancelled = false;
+    reverseGeocodeZone(draft.dropoffLat, draft.dropoffLng).then(({ zone }) => {
+      if (!cancelled) patch({ dropoffZone: zone });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
+
+  // Re-quotes whenever the inputs the active delivery option's quote RPC
+  // depends on change — dropoff point, weight, pickup node, or the option
+  // itself (switching Instant <-> Scheduled needs a different price).
+  // Distance is computed server-side (both RPCs take duration, not a
+  // distance the app would compute), so there's nothing left to compute
+  // locally beyond the route duration itself.
   useEffect(() => {
     if (quoteDebounceRef.current) clearTimeout(quoteDebounceRef.current);
     setQuoteError(null);
 
     if (!draft.nodeId || !hasDropoffPoint || !hasValidWeight) {
-      patch({ quoteKobo: null });
+      patch({ quoteKobo: null, scheduledQuote: null });
       return;
     }
 
@@ -84,6 +130,23 @@ export default function DropoffScreen() {
         draft.dropoffLat,
         draft.dropoffLng
       );
+
+      if (draft.deliveryOption === 'SCHEDULED') {
+        const { data, error } = await supabase.rpc('quote_scheduled_price', {
+          p_duration_seconds: durationSeconds,
+        });
+        setQuoting(false);
+
+        if (error) {
+          setQuoteError(friendlyScheduledQuoteError(error));
+          patch({ quoteKobo: null, scheduledQuote: null });
+          return;
+        }
+        const quote = Array.isArray(data) ? data[0] : data;
+        patch({ quoteKobo: quote?.price_kobo ?? null, scheduledQuote: quote ?? null });
+        return;
+      }
+
       const { data, error } = await supabase.rpc('quote_price', {
         p_pickup_node_id: draft.nodeId,
         p_dropoff_lat: draft.dropoffLat,
@@ -96,14 +159,23 @@ export default function DropoffScreen() {
 
       if (error) {
         setQuoteError(friendlyQuoteError(error));
-        patch({ quoteKobo: null });
+        patch({ quoteKobo: null, scheduledQuote: null });
         return;
       }
-      patch({ quoteKobo: data });
+      patch({ quoteKobo: data, scheduledQuote: null });
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, QUOTE_DEBOUNCE_MS);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.nodeId, draft.dropoffLat, draft.dropoffLng, draft.dropoffCity, weightNum, hasDropoffPoint, hasValidWeight]);
+  }, [
+    draft.nodeId,
+    draft.dropoffLat,
+    draft.dropoffLng,
+    draft.dropoffCity,
+    draft.deliveryOption,
+    weightNum,
+    hasDropoffPoint,
+    hasValidWeight,
+  ]);
 
   function handleQueryChange(text) {
     setQuery(text);
@@ -155,9 +227,12 @@ export default function DropoffScreen() {
     setMode('search'); // collapse the state list back, same as picking a search suggestion
   }
 
+  const selectedOption = DELIVERY_OPTIONS.find((o) => o.value === draft.deliveryOption);
+
   const ready =
     !!draft.quoteKobo &&
     !quoting &&
+    !!selectedOption?.enabled &&
     looksLikePhoneNumber(draft.receiverPhone) &&
     !!draft.packageType;
 
@@ -226,6 +301,32 @@ export default function DropoffScreen() {
           <Text style={styles.chosen}>{draft.dropoffAddress}</Text>
         ) : null}
 
+        <Text style={[styles.label, styles.sectionSpacing]}>Delivery option</Text>
+        <View style={styles.chipsRow}>
+          {DELIVERY_OPTIONS.map((option) => {
+            const active = draft.deliveryOption === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                disabled={!option.enabled}
+                style={[
+                  styles.chip,
+                  active && styles.chipActive,
+                  !option.enabled && styles.chipDisabled,
+                ]}
+                onPress={() => option.enabled && patch({ deliveryOption: option.value })}
+              >
+                <Text style={[styles.chipText, active && styles.chipTextActive, !option.enabled && styles.chipTextDisabled]}>
+                  {option.label}
+                </Text>
+                <Text style={[styles.chipHint, active && styles.chipHintActive, !option.enabled && styles.chipTextDisabled]}>
+                  {option.hint}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         <Text style={[styles.label, styles.sectionSpacing]}>Package details</Text>
 
         <Field
@@ -277,11 +378,26 @@ export default function DropoffScreen() {
           <Text style={styles.error}>{quoteError}</Text>
         ) : estimate ? (
           <View style={styles.estimateCard}>
-            <Text style={styles.estimateLabel}>Estimated price</Text>
-            <Text style={styles.estimateValue}>{estimate}</Text>
-            <Text style={styles.estimateNote}>
-              Not final until confirmed — price may shift slightly by the time you confirm.
+            <Text style={styles.estimateLabel}>
+              {draft.deliveryOption === 'SCHEDULED' ? 'Scheduled price' : 'Estimated price'}
             </Text>
+            <Text style={styles.estimateValue}>{estimate}</Text>
+            {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
+              <>
+                <Text style={styles.estimateArrival}>
+                  Latest arrival in {formatRbtDuration(draft.scheduledQuote.rbt_mins)}
+                  {' '}(by {formatLagosClockTime(draft.scheduledQuote.latest_arrival_at)})
+                </Text>
+                <Text style={styles.estimateNote}>
+                  This is the price for the promised window — it won't drop if the rider
+                  finishes early. Frozen once you confirm.
+                </Text>
+              </>
+            ) : (
+              <Text style={styles.estimateNote}>
+                Not final until confirmed — price may shift slightly by the time you confirm.
+              </Text>
+            )}
           </View>
         ) : null}
 
@@ -324,6 +440,7 @@ const styles = StyleSheet.create({
   },
   estimateLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
   estimateValue: { color: colors.charcoal, fontSize: 28, fontWeight: '700', marginTop: 4 },
+  estimateArrival: { color: colors.green, fontSize: 14, fontWeight: '600', marginTop: 6 },
   estimateNote: { color: colors.muted, fontSize: 13, marginTop: 4 },
   chipsLabel: { color: colors.charcoal, fontSize: 13, fontWeight: '600', marginBottom: 8 },
   chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
@@ -337,8 +454,10 @@ const styles = StyleSheet.create({
     minWidth: 140,
   },
   chipActive: { backgroundColor: colors.green, borderColor: colors.green },
+  chipDisabled: { opacity: 0.45 },
   chipText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
   chipTextActive: { color: colors.white },
+  chipTextDisabled: { color: colors.muted },
   chipHint: { color: colors.muted, fontSize: 11, marginTop: 2 },
   chipHintActive: { color: 'rgba(255,255,255,0.85)' },
 });

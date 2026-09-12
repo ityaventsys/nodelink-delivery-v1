@@ -1,12 +1,21 @@
+import { useEffect } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius } from '@nodelink/shared';
 import LogoMark from '../../components/LogoMark';
 import ProfileIcon from '../../components/ProfileIcon';
+import { requestAppPermissions } from '../../lib/permissions';
 
 export default function HomeScreen() {
   const router = useRouter();
+
+  // Ask for every runtime permission the app ever needs right here, once,
+  // rather than letting each screen prompt for its own the first time it's
+  // needed — see lib/permissions.js.
+  useEffect(() => {
+    requestAppPermissions();
+  }, []);
 
   return (
     <SafeAreaView style={styles.safe}>
