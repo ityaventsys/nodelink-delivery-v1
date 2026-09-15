@@ -5,8 +5,10 @@ import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
 import { colors, radius } from '@nodelink/shared';
 import Button from '../../components/Button';
+import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
+import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 // Nigeria-wide fallback for the very first paint, before we know where the
 // user actually is (permission not yet granted/resolved, or GPS still
@@ -40,6 +42,7 @@ export default function PickupScreen() {
   const [riderCount, setRiderCount] = useState(null);
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
+  const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const [error, setError] = useState(null);
   const [savedAddress, setSavedAddress] = useState(null); // client's saved business address, if any
   const [addressLookupDone, setAddressLookupDone] = useState(false);
@@ -265,9 +268,20 @@ export default function PickupScreen() {
         <Button
           label="Confirm pickup"
           disabled={!ready}
-          onPress={() => router.push('/(main)/dropoff')}
+          onPress={() => setOptionSheetOpen(true)}
         />
       </View>
+
+      <DeliveryOptionSheet
+        visible={optionSheetOpen}
+        selected={draft.deliveryOption}
+        onClose={() => setOptionSheetOpen(false)}
+        onSelect={(option) => {
+          patch({ deliveryOption: option });
+          setOptionSheetOpen(false);
+          router.push(cargoRedirectFor(option) || '/(main)/dropoff');
+        }}
+      />
     </View>
   );
 }

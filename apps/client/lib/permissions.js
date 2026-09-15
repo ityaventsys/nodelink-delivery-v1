@@ -1,6 +1,7 @@
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
+import notifee from '@notifee/react-native';
 
 // Every runtime permission the app needs, requested once up front from Home
 // (see app/(main)/index.js) instead of lazily wherever a screen first needs
@@ -24,7 +25,13 @@ export async function requestAppPermissions() {
   const camera = await safeRequest(() => ImagePicker.requestCameraPermissionsAsync());
   const mediaLibrary = await safeRequest(() => ImagePicker.requestMediaLibraryPermissionsAsync());
   const microphone = await safeRequest(() => requestRecordingPermissionsAsync());
-  return { location, camera, mediaLibrary, microphone };
+  // Android 13+'s POST_NOTIFICATIONS — needed for the incoming-call
+  // notification (lib/incomingCallNotification.js) to show at all.
+  // notifee.requestPermission() is the one cross-platform call for this
+  // (also covers iOS, though that side isn't wired up yet) rather than a
+  // separate PermissionsAndroid call for just this one permission.
+  const notifications = await safeRequest(() => notifee.requestPermission());
+  return { location, camera, mediaLibrary, microphone, notifications };
 }
 
 async function safeRequest(fn) {

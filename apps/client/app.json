@@ -3,6 +3,7 @@
     "name": "NodeLink",
     "slug": "nodelink-client",
     "version": "0.1.0",
+    "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-client",
     "userInterfaceStyle": "light",
@@ -17,12 +18,17 @@
     },
     "android": {
       "package": "ng.nodelink.client",
+      "googleServicesFile": "./google-services.json",
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
         "RECORD_AUDIO",
         "CAMERA",
-        "MODIFY_AUDIO_SETTINGS"
+        "MODIFY_AUDIO_SETTINGS",
+        "POST_NOTIFICATIONS",
+        "USE_FULL_SCREEN_INTENT",
+        "WAKE_LOCK",
+        "READ_CALL_LOG"
       ],
       "config": {
         "googleMaps": {
@@ -57,6 +63,9 @@
           "microphonePermission": false
         }
       ],
+      "@react-native-firebase/app",
+      "@config-plugins/react-native-callkeep",
+      "./plugins/withNotifeeAndroidMavenRepo",
       [
         "expo-splash-screen",
         {

@@ -17,6 +17,13 @@ const empty = {
   packageType: '',
   packageWeightKg: '',
   packageDescription: '',
+  // Customer's self-declared package value (naira, plain text like
+  // packageWeightKg) — NodeLink policy requires declaring anything over
+  // ₦50,000. Not sent to create_order() yet: no portal column/param exists
+  // for it (see supabase/PORTAL_REQUEST_declared_value_and_git_cover.md) —
+  // collected here so the UI/policy exists, persisted once the portal adds
+  // one. See dropoff.js for the >₦50k trigger and >₦100k GIT-cover modal.
+  declaredValueNaira: '',
   quoteKobo: null,
   deliveryOption: 'INSTANT', // 'INSTANT' | 'SCHEDULED' | 'SAME_DAY' | 'STANDARD'
   // Frozen snapshot from quote_scheduled_price() — only set/used when

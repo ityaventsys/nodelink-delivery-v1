@@ -11,6 +11,7 @@ export default function Field({
   autoCapitalize = 'none',
   maxLength,
   editable = true,
+  onBlur,
 }) {
   const [focused, setFocused] = useState(false);
 
@@ -22,7 +23,10 @@ export default function Field({
         value={value}
         onChangeText={onChangeText}
         onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onBlur={() => {
+          setFocused(false);
+          onBlur?.();
+        }}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
         keyboardType={keyboardType}

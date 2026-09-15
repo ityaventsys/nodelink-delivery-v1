@@ -6,6 +6,7 @@ import { colors } from '@nodelink/shared';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
+import { resolvePostAuthRoute } from '../../lib/policyGate';
 
 const RESEND_COOLDOWN_SECONDS = 30;
 
@@ -34,7 +35,7 @@ export default function VerifyOtpScreen() {
       setError(verifyError);
       return;
     }
-    router.replace('/(main)');
+    router.replace(await resolvePostAuthRoute());
   }
 
   async function handleResend() {

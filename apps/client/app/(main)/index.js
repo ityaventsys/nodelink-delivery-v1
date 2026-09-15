@@ -6,15 +6,19 @@ import { colors, radius } from '@nodelink/shared';
 import LogoMark from '../../components/LogoMark';
 import ProfileIcon from '../../components/ProfileIcon';
 import { requestAppPermissions } from '../../lib/permissions';
+import { initPush } from '../../lib/push';
 
 export default function HomeScreen() {
   const router = useRouter();
 
   // Ask for every runtime permission the app ever needs right here, once,
   // rather than letting each screen prompt for its own the first time it's
-  // needed — see lib/permissions.js.
+  // needed — see lib/permissions.js. initPush() (real FCM token
+  // registration, Android only for now) runs after — it's harmless either
+  // order, but the notification permission it depends on is requested in
+  // the same batch just above.
   useEffect(() => {
-    requestAppPermissions();
+    requestAppPermissions().then(() => initPush());
   }, []);
 
   return (
