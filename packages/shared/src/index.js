@@ -1,5 +1,5 @@
 export { colors, spacing, radius } from './theme';
-export { looksLikePhoneNumber, toE164Ng, toNgPhone } from './phone';
+export { looksLikePhoneNumber, toE164Ng } from './phone';
 export { distanceMeters } from './geo';
 export { NIGERIA_STATES } from './nigeriaStates';
 export {

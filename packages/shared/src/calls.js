@@ -119,7 +119,7 @@ export function callReducer(state, event) {
         phase: CALL_PHASE.OUTGOING_RINGING,
         call: event.call,
         order: event.order ?? null,
-        role: event.role ?? 'customer',
+        role: 'customer',
       };
 
     // A `ringing` row we're the callee of arrived (INSERT or push).

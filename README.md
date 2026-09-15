@@ -8,7 +8,6 @@ nodelink/
   apps/rider      Expo — rider jobs & node presence
   packages/shared theme, phone helpers, order statuses
   supabase        RLS + RPCs (phase 1 — do this first)
-  webhook         existing WhatsApp service (service-role)
 ```
 
 ## Setup
@@ -45,3 +44,8 @@ App screens will not work correctly until RLS + these RPCs exist:
 - `create_order(...)`
 
 See `supabase/README.md`.
+## Run COmmand
+> npx expo prebuild --clean
+> npx expo start --dev-client --clear
+> npx expo run:android
+
