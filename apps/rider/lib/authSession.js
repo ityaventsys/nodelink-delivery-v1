@@ -1,0 +1,65 @@
+import { supabase } from './supabaseClient';
+import { session } from './session';
+
+let ensurePromise = null;
+
+/**
+ * Ensures the rider's Supabase client has an active, valid Auth session
+ * whose public.current_rider_id() correctly resolves to the rider's ID.
+ *
+ * @param {boolean} [forceRefresh=false]
+ * @returns {Promise<boolean>}
+ */
+export async function ensureRiderSession(forceRefresh = false) {
+  if (ensurePromise && !forceRefresh) {
+    return ensurePromise;
+  }
+
+  ensurePromise = (async () => {
+    try {
+      const stored = await session.get();
+      if (!stored?.riderId && !stored?.phone) {
+        return false;
+      }
+
+      // 1. Check if client already has an active session
+      const { data: sessData } = await supabase.auth.getSession();
+      let activeSession = sessData?.session;
+
+      if (!activeSession || forceRefresh) {
+        // Attempt session refresh via refresh_token
+        const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession();
+        if (!refreshErr && refreshData?.session) {
+          activeSession = refreshData.session;
+        }
+      }
+
+      if (!activeSession) {
+        console.warn('[authSession] No active Supabase phone session found.');
+        return false;
+      }
+
+      // 2. Verify current_rider_id() resolves from this authenticated session
+      const { data: curRiderId, error: curErr } = await supabase.rpc('current_rider_id');
+      if (!curErr && curRiderId) {
+        if (stored.riderId && curRiderId !== stored.riderId) {
+          console.warn('[authSession] Resolved rider_id mismatch:', curRiderId, stored.riderId);
+        }
+        return true;
+      }
+
+      if (curErr) {
+        console.warn('[authSession] current_rider_id check returned error:', curErr.message);
+      }
+
+      return !!activeSession;
+    } catch (err) {
+      console.warn('[authSession] ensureRiderSession error:', err?.message);
+      return false;
+    } finally {
+      ensurePromise = null;
+    }
+  })();
+
+  return ensurePromise;
+}

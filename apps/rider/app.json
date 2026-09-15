@@ -6,25 +6,71 @@
     "orientation": "portrait",
     "scheme": "nodelink-rider",
     "userInterfaceStyle": "light",
+    "icon": "./assets/riderappicon.png",
+    "splash": {
+      "image": "./assets/riderappicon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F6F7F9"
+    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "ng.nodelink.rider",
+      "icon": "./assets/riderappicon.png",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "NodeLink Rider uses your location to clock into a service node and navigate jobs.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider needs background location while you are on a job."
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider needs background location while you are on a job.",
+        "UIBackgroundModes": ["audio", "location", "remote-notification"]
       }
     },
     "android": {
       "package": "ng.nodelink.rider",
+      "googleServicesFile": "./google-services.json",
+      "softwareKeyboardLayoutMode": "resize",
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw"
+        }
+      },
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/riderappicon.png",
+        "backgroundColor": "#000000"
+      },
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION"
+        "ACCESS_BACKGROUND_LOCATION",
+        "POST_NOTIFICATIONS",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "SYSTEM_ALERT_WINDOW",
+        "WAKE_LOCK",
+        "VIBRATE",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "FOREGROUND_SERVICE_PHONE_CALL",
+        "USE_FULL_SCREEN_INTENT"
       ]
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-location",
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/riderappicon.png",
+          "color": "#111827",
+          "sounds": ["./assets/sounds/order_alert.wav"]
+        }
+      ]
     ],
     "extra": {
       "router": {},

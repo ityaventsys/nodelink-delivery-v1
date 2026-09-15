@@ -1,0 +1,2161 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  Linking,
+  Pressable,
+  Alert,
+  Modal,
+  Image,
+  ActivityIndicator,
+  TextInput,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { ORDER_STATUS_LABELS } from '@nodelink/shared';
+import { router, useLocalSearchParams } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
+import { colors, spacing, radius, typography, elevation, icons } from '../lib/theme';
+import { Button } from '../components/Button';
+import { OrderStepper } from '../components/OrderStepper';
+import { StatusPill } from '../components/StatusPill';
+import { EmptyState } from '../components/EmptyState';
+import { ContactCallModal } from '../components/ContactCallModal';
+import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
+import { createSupportTicket, findActiveTicketForOrder } from '../lib/tickets';
+import { getState, subscribe, updateActiveStatus, setActiveOrder } from '../lib/riderState';
+import {
+  startTrip,
+  markPickedUp,
+  cancelAcceptedOrder,
+  updateOrderStatus,
+  rejectOrder,
+  acceptOrder,
+  formatOrderRef,
+  broadcastOrderLocation,
+  stopOrderTracking,
+  normalizeOrder,
+  fetchActiveOrderForRider,
+} from '../lib/orders';
+import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
+import { pingLocation } from '../lib/presence';
+import { formatKobo, calculateOrderSplit } from '../lib/payments';
+import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
+import { session } from '../lib/session';
+import { getDirectionsRoute } from '../lib/directions';
+import { supabase } from '../lib/supabaseClient';
+import { ensureLocationPermission } from '../lib/permissions';
+
+import {
+  DECLINE_GROUPS,
+  ALL_DECLINE_REASONS,
+  DEFAULT_DECLINE_CODE,
+  isSafetyDeclineCode,
+  getDeclineReasonByCode,
+} from '../constants/declineReasons';
+
+const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
+const FALLBACK_REGION = { latitude: 9.0765, longitude: 7.3986, latitudeDelta: 0.05, longitudeDelta: 0.05 };
+
+export const CANCEL_REASONS = ALL_DECLINE_REASONS.map((r) => r.code);
+
+function formatNaira(kobo) {
+  if (kobo == null) return '₦0.00';
+  const val = Number(kobo) / 100;
+  return `₦${val.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function numberOf(...values) {
+  const value = values.find((item) => item !== undefined && item !== null && item !== '');
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function pointFrom(order, prefix) {
+  if (!order) return null;
+  const lat = numberOf(
+    order[`${prefix}_lat`],
+    order[`${prefix}_latitude`],
+    order[`${prefix}`]?.lat,
+    order[`${prefix}`]?.latitude
+  );
+  const lng = numberOf(
+    order[`${prefix}_lng`],
+    order[`${prefix}_lon`],
+    order[`${prefix}`]?.longitude,
+    order[`${prefix}`]?.lng,
+    order[`${prefix}`]?.lon,
+    order[`${prefix}`]?.longitude
+  );
+  return lat !== null && lng !== null ? { latitude: lat, longitude: lng } : null;
+}
+
+export default function ActiveJobScreen() {
+  const params = useLocalSearchParams();
+  const [state, setState] = useState(getState());
+  const [localOrder, setLocalOrder] = useState(state.activeOrder);
+  const [riderLocation, setRiderLocation] = useState(null);
+  const [locationPermissionGranted, setLocationPermissionGranted] = useState(true);
+  const [locationAttempt, setLocationAttempt] = useState(0);
+  const [justDelivered, setJustDelivered] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState(null);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [accepting, setAccepting] = useState(false);
+  const [routeCoordinates, setRouteCoordinates] = useState([]);
+  const [routeMeta, setRouteMeta] = useState({ distanceKm: null, durationMins: null });
+  const [navigating, setNavigating] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [showFullAddresses, setShowFullAddresses] = useState(false);
+
+  // Modals
+  const [callModalVisible, setCallModalVisible] = useState(false);
+  const [declineModalVisible, setDeclineModalVisible] = useState(false);
+  const [selectedDeclineReason, setSelectedDeclineReason] = useState(DEFAULT_DECLINE_CODE);
+  const [declineCustomNote, setDeclineCustomNote] = useState('');
+  const [cancelModalVisible, setCancelModalVisible] = useState(false);
+  const [selectedCancelReason, setSelectedCancelReason] = useState(DEFAULT_DECLINE_CODE);
+  const [cancelCustomNote, setCancelCustomNote] = useState('');
+  const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
+  const [deliveryOtpModalVisible, setDeliveryOtpModalVisible] = useState(false);
+  const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
+  const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
+  const [activeOrderTicket, setActiveOrderTicket] = useState(null);
+  const [vehicleType, setVehicleType] = useState('motorcycle');
+
+  const mapRef = useRef(null);
+  const currentRegionRef = useRef(null);
+  const prevLocationRef = useRef(null);
+  const headingRef = useRef(0);
+  const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    session.get().then((sess) => {
+      if (sess?.riderId) {
+        supabase
+          .from('rider_vehicle_details')
+          .select('vehicle_type')
+          .eq('riders_account_id', sess.riderId)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (data?.vehicle_type) setVehicleType(data.vehicle_type);
+          })
+          .catch(() => {});
+      }
+    });
+  }, []);
+
+  const vehicleHeading = useMemo(() => {
+    const resolved = resolveVehicleHeading({
+      location: riderLocation,
+      prevLocation: prevLocationRef.current,
+      routeCoordinates,
+      lastHeading: headingRef.current,
+    });
+    headingRef.current = resolved;
+    return resolved;
+  }, [riderLocation?.latitude, riderLocation?.longitude, riderLocation?.heading, routeCoordinates]);
+
+  useEffect(() => {
+    if (state.activeOrder) {
+      setLocalOrder(state.activeOrder);
+    }
+  }, [state.activeOrder]);
+
+  // Check if an open support ticket already exists for this order
+  useEffect(() => {
+    const orderId = localOrder?.id || state.activeOrder?.id;
+    if (orderId) {
+      let isMounted = true;
+      findActiveTicketForOrder(orderId).then((ticket) => {
+        if (isMounted) setActiveOrderTicket(ticket);
+      }).catch(() => {});
+      return () => { isMounted = false; };
+    }
+  }, [localOrder?.id, state.activeOrder?.id]);
+
+  // Fallback: if localOrder is missing but params.orderId is passed, fetch order directly
+  useEffect(() => {
+    const targetOrderId = params?.orderId;
+    if (!localOrder && targetOrderId) {
+      let isMounted = true;
+      import('../lib/session').then(({ session }) => {
+        session.get().then((sess) => {
+          if (!isMounted) return;
+          if (sess?.riderId) {
+            fetchActiveOrderForRider(sess.riderId).then((active) => {
+              if (active && isMounted) {
+                setLocalOrder(active);
+                setActiveOrder(active);
+              }
+            }).catch(() => {});
+          }
+        });
+      });
+      return () => {
+        isMounted = false;
+      };
+    }
+  }, [localOrder, params?.orderId]);
+
+  useEffect(() => subscribe(setState), []);
+
+  // Poll / check unread customer messages for active order
+  useEffect(() => {
+    const currentOrderId = (localOrder || state.activeOrder)?.id;
+    if (!currentOrderId) return;
+    let isMounted = true;
+    const checkUnread = async () => {
+      try {
+        const { getUnreadChatCount } = await import('../lib/orderChat');
+        const count = await getUnreadChatCount({ orderId: currentOrderId });
+        if (isMounted) setUnreadChatCount(count);
+      } catch (_) {}
+    };
+    checkUnread();
+    const interval = setInterval(checkUnread, 4000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [localOrder?.id, state.activeOrder?.id]);
+
+  // Track and broadcast location continuously to portal and customer
+  useEffect(() => {
+    let mounted = true;
+    let subscription;
+
+    const currentOrderId = (localOrder || state.activeOrder)?.id;
+
+    requestForegroundLocation().then(({ granted, position }) => {
+      if (!mounted) return;
+      setLocationPermissionGranted(granted);
+      if (position?.coords) {
+        setRiderLocation(position.coords);
+        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
+        if (currentOrderId) {
+          broadcastOrderLocation(currentOrderId, position.coords).catch(() => {});
+        }
+      }
+      if (granted) {
+        watchForegroundLocation((next) => {
+          if (mounted && next?.coords) {
+            setRiderLocation((prev) => {
+              if (prev) prevLocationRef.current = prev;
+              return next.coords;
+            });
+            pingLocation(next.coords.latitude, next.coords.longitude).catch(() => {});
+            if (currentOrderId) {
+              broadcastOrderLocation(currentOrderId, next.coords).catch(() => {});
+            }
+          }
+        }).then((sub) => {
+          subscription = sub;
+        });
+      }
+    });
+
+    return () => {
+      mounted = false;
+      if (subscription?.remove) subscription.remove();
+      stopOrderTracking();
+    };
+  }, [localOrder?.id, state.activeOrder?.id, locationAttempt]);
+
+  const order = localOrder || state.activeOrder;
+  const status = order?.status || null;
+
+  const pickup = useMemo(() => pointFrom(order, 'pickup'), [order]);
+  const dropoff = useMemo(() => pointFrom(order, 'dropoff'), [order]);
+
+  const mapRegion = useMemo(() => {
+    const point = riderLocation || pickup || dropoff;
+    if (point?.latitude && point?.longitude) {
+      return {
+        latitude: point.latitude,
+        longitude: point.longitude,
+        latitudeDelta: 0.015,
+        longitudeDelta: 0.015,
+      };
+    }
+    return FALLBACK_REGION;
+  }, [riderLocation, pickup, dropoff]);
+
+  const routeTarget = useMemo(() => {
+    if (status === 'assigned') {
+      return pickup || dropoff;
+    }
+    return dropoff || pickup;
+  }, [status, dropoff, pickup]);
+
+  // Fetch route polyline
+  useEffect(() => {
+    const origin = riderLocation || pickup;
+    if (!origin || !routeTarget) return;
+
+    let mounted = true;
+    getDirectionsRoute(origin, routeTarget, GOOGLE_MAPS_API_KEY).then((res) => {
+      if (!mounted) return;
+      if (Array.isArray(res)) {
+        setRouteCoordinates(res);
+      } else if (res && res.coordinates) {
+        setRouteCoordinates(res.coordinates);
+        setRouteMeta({ distanceKm: res.distanceKm, durationMins: res.durationMins });
+      }
+    });
+
+    return () => {
+      mounted = false;
+    };
+  }, [riderLocation?.latitude, riderLocation?.longitude, routeTarget]);
+
+  // Map camera centering
+  useEffect(() => {
+    if (!mapRef.current) return;
+
+    if (navigating && riderLocation) {
+      mapRef.current.animateToRegion(
+        {
+          latitude: riderLocation.latitude,
+          longitude: riderLocation.longitude,
+          latitudeDelta: 0.006,
+          longitudeDelta: 0.006,
+        },
+        800
+      );
+      return;
+    }
+
+    const points = [riderLocation, pickup, dropoff].filter(Boolean);
+    if (points.length === 0) return;
+
+    mapRef.current.fitToCoordinates(points, {
+      edgePadding: { top: 96, right: 48, bottom: 280, left: 48 },
+      animated: true,
+    });
+  }, [riderLocation, pickup, dropoff, navigating]);
+
+  if (!order && !justDelivered) {
+    return (
+      <View style={[styles.container, styles.center]}>
+        <EmptyState
+          icon={icons.pickup}
+          iconColor={colors.orange}
+          title="No active delivery"
+          body="Claim a delivery order from the Jobs tab to see live routing here."
+          actionLabel="Back to Home"
+          onAction={() => router.back()}
+        />
+      </View>
+    );
+  }
+
+  // Consistent order reference across all screens
+  const orderRef = formatOrderRef(order);
+  const rawEarning = order?.rider_earning_kobo || (order?.price_kobo ? Math.round(order.price_kobo * 0.8) : 0);
+
+  const pickupAddress = order?.customer_address || order?.pickup_label || order?.pickup_address || 'Service Node Pickup';
+  const dropoffAddress = order?.dropoff_label || order?.dropoff_address || 'Delivery Destination';
+  const receiverPhone = order?.receiver_phone || order?.customer_phone;
+  const pkgType = (order?.package_type || 'dry').toLowerCase();
+  const isWet = pkgType === 'wet';
+  const isFragile = pkgType === 'fragile';
+  const isCash =
+    order?.payment_method === 'cash' ||
+    order?.payment_mode === 'cash' ||
+    order?.payment_mode === 'cod' ||
+    order?.payment_mode === 'pod';
+  const customerRating =
+    order?.customer_rating != null
+      ? Number(order.customer_rating).toFixed(1)
+      : '5.0';
+
+  const isAssigned = status === 'assigned';
+  const isPickupStage = isAssigned;
+
+  // Actions
+  const handleMarkPickedUpAction = async () => {
+    if (updatingStatus || !order?.id) return;
+    setUpdatingStatus(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const updated = await markPickedUp(order.id);
+      const nextOrder = updated || { ...order, status: 'picked_up' };
+      setLocalOrder(nextOrder);
+      setActiveOrder(nextOrder);
+      updateActiveStatus('picked_up');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleStartTripAction = async () => {
+    if (updatingStatus || !order?.id) return;
+    setUpdatingStatus(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const updated = await startTrip(order.id);
+      const nextOrder = updated || { ...order, status: 'in_transit' };
+      setLocalOrder(nextOrder);
+      setActiveOrder(nextOrder);
+      updateActiveStatus('in_transit');
+      setNavigating(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Alert.alert('Trip Start Error', err?.message || 'Could not start trip.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleCompleteDeliveryAction = async () => {
+    if (updatingStatus || !order?.id) return;
+    setUpdatingStatus(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const updated = await updateOrderStatus(order.id, 'delivered');
+      const nextOrder = updated || { ...order, status: 'delivered' };
+      setCompletedOrder(nextOrder);
+      setLocalOrder(nextOrder);
+      updateActiveStatus('delivered');
+      setNavigating(false);
+      setJustDelivered(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Alert.alert('Delivery Status Error', err?.message || 'Could not mark order delivered.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleCreateReceiverTicket = async () => {
+    if (submittingIssueTicket || !order?.id) return;
+    setSubmittingIssueTicket(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+
+      // 1. Check if an active ticket already exists to prevent duplicates
+      const existingTicket = await findActiveTicketForOrder(order.id);
+      if (existingTicket) {
+        setActiveOrderTicket(existingTicket);
+        setReceiverIssueModalVisible(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        Alert.alert(
+          'Ticket Already Active',
+          `Support ticket #${existingTicket.id.slice(0, 8)} is already open for this delivery. The Node Agent and Dispatch team are reviewing it.`,
+          [
+            { text: 'Wait at Drop-off Point', style: 'default' },
+            {
+              text: 'View Ticket Thread',
+              style: 'default',
+              onPress: () => {
+                router.push({ pathname: '/ticket-detail', params: { ticketId: existingTicket.id } });
+              },
+            },
+          ]
+        );
+        return;
+      }
+
+      const { session } = await import('../lib/session');
+      const sess = await session.get();
+      const currentNode = getState().currentNode;
+
+      const recipientName = order.receiver_name || order.customer_name || 'Customer';
+      const recipientPhone = order.receiver_phone || order.customer_phone || 'Not provided';
+      const senderName = order.customer_name || 'Merchant';
+      const senderPhone = order.customer_phone || 'Not provided';
+      const dropoffAddr = order.dropoff_address || 'Designated drop-off point pin';
+      const packageDesc = `${order.package_type || 'Package'} (${order.package_size || 'Standard'}${order.package_weight_kg ? `, ${order.package_weight_kg}kg` : ''})`;
+      const isCodCash =
+        order.payment_method === 'cash' ||
+        order.payment_mode === 'cash' ||
+        order.payment_mode === 'cod' ||
+        order.payment_mode === 'pod';
+      const paymentInfo = isCodCash
+        ? `Cash on Delivery (COD): ${formatNaira(order.price_kobo)}`
+        : `Prepaid Online: ${formatNaira(order.price_kobo)}`;
+
+      const locStr = riderLocation?.latitude && riderLocation?.longitude
+        ? `GPS: ${riderLocation.latitude.toFixed(5)}, ${riderLocation.longitude.toFixed(5)}`
+        : 'At drop-off pin';
+
+      const richDescription = [
+        `🚨 ISSUE: RECIPIENT UNREACHABLE AT DROP-OFF POINT`,
+        `--------------------------------------------------`,
+        `• Order Ref: ${orderRef}`,
+        `• Recipient: ${recipientName} (${recipientPhone})`,
+        `• Sender / Merchant: ${senderName} (${senderPhone})`,
+        `• Drop-off Address: ${dropoffAddr}`,
+        `• Package: ${packageDesc}`,
+        `• Payment Mode: ${paymentInfo}`,
+        `• Rider Position: ${locStr}`,
+        `• Rider Node: ${currentNode?.name || 'Assigned node'}`,
+        `• Rider Wait Status: Waited 5+ minutes at designated drop-off point; multiple calls & chats placed with no response.`,
+        `--------------------------------------------------`,
+        `ACTION REQUESTED: Please reach out to customer/sender from dispatch desk, or authorize trip cancellation / return to sender.`
+      ].join('\n');
+
+      const ticket = await createSupportTicket({
+        riderId: sess?.riderId,
+        riderName: sess?.name || 'Rider',
+        riderPhone: sess?.phone,
+        nodeId: currentNode?.id || null,
+        orderId: order.id,
+        category: 'delay',
+        subject: `[Receiver Unreachable] ${orderRef}`,
+        description: richDescription,
+        priority: 'urgent',
+      });
+
+      setActiveOrderTicket(ticket);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setReceiverIssueModalVisible(false);
+
+      Alert.alert(
+        'Node Agent Alerted',
+        `Support ticket #${ticket.id.slice(0, 8)} has been opened with complete order and drop-off point details. The Node Agent and Dispatch team have been notified to contact the receiver or authorize order cancellation.`,
+        [
+          { text: 'Wait at Drop-off Point', style: 'default' },
+          {
+            text: 'View Ticket Thread',
+            style: 'default',
+            onPress: () => {
+              router.push({ pathname: '/ticket-detail', params: { ticketId: ticket.id } });
+            },
+          },
+        ]
+      );
+    } catch (err) {
+      Alert.alert('Ticket Error', err?.message || 'Could not log support ticket.');
+    } finally {
+      setSubmittingIssueTicket(false);
+    }
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (rejecting || !order?.id) return;
+    setRejecting(true);
+    setCancelModalVisible(false);
+
+    const reasonObj = getDeclineReasonByCode(selectedCancelReason);
+    const isPolicyRefusal = isSafetyDeclineCode(selectedCancelReason);
+    const codeString = reasonObj.code;
+    const fullReason = cancelCustomNote.trim()
+      ? `${codeString} | ${reasonObj.label} — ${cancelCustomNote.trim()}`
+      : `${codeString} | ${reasonObj.label}`;
+
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      await cancelAcceptedOrder(order.id, fullReason);
+
+      // If rider cancelled/declined due to safety or policy violation at pickup, log support ticket for dispatch review
+      if (isPolicyRefusal) {
+        try {
+          const { session } = await import('../lib/session');
+          const sess = await session.get();
+          const currentNode = getState().currentNode;
+          const orderRef = formatOrderRef(order);
+
+          await createSupportTicket({
+            riderId: sess?.riderId,
+            riderName: sess?.name || 'Rider',
+            riderPhone: sess?.phone,
+            nodeId: currentNode?.id || null,
+            orderId: order.id,
+            category: 'other',
+            subject: `[POLICY REFUSAL REPORT] ${orderRef} (${codeString})`,
+            description: [
+              `🚨 RIDER POLICY REFUSAL REPORT`,
+              `--------------------------------------------------`,
+              `• Order Ref: ${orderRef}`,
+              `• Violation Code: ${codeString}`,
+              `• Description: ${reasonObj.label}`,
+              `• Rider Additional Notes: ${cancelCustomNote.trim() || 'No additional note provided'}`,
+              `• Sender / Customer: ${order.customer_name || 'Customer'} (${order.customer_phone || 'No phone'})`,
+              `• Pickup Address: ${order.customer_address || order.pickup_label || 'Pickup location'}`,
+              `• Service Node: ${currentNode?.name || 'Assigned node'}`,
+              `--------------------------------------------------`,
+              `RIDER ACTION: Rider inspected load at pickup and properly declined in accordance with NodeLink Rider Risk & Conduct Policy. Order cancelled and flagged for compliance review.`,
+            ].join('\n'),
+            priority: 'urgent',
+          });
+        } catch (ticketErr) {
+          console.warn('[ActiveJob] Auto policy ticket note:', ticketErr?.message);
+        }
+      }
+
+      setActiveOrder(null);
+      setCancelCustomNote('');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+
+      if (isPolicyRefusal) {
+        Alert.alert(
+          'Policy Refusal Logged',
+          'You have declined this parcel under NodeLink Safety Policy. An incident report has been filed with dispatch and the order has been cancelled.'
+        );
+      } else {
+        Alert.alert('Order Cancelled', 'The delivery order has been released back to the node queue.');
+      }
+      router.replace('/(main)');
+    } catch (err) {
+      Alert.alert('Cancel Error', err?.message || 'Could not cancel order.');
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  const handleConfirmDeclineOffer = async () => {
+    if (rejecting || !order?.id) return;
+    setRejecting(true);
+    setDeclineModalVisible(false);
+
+    const reasonObj = getDeclineReasonByCode(selectedDeclineReason);
+    const codeString = reasonObj.code;
+    const fullReason = declineCustomNote.trim()
+      ? `${codeString} | ${reasonObj.label} — ${declineCustomNote.trim()}`
+      : `${codeString} | ${reasonObj.label}`;
+
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      await rejectOrder(order.id, fullReason);
+      setActiveOrder(null);
+      setDeclineCustomNote('');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      router.replace('/(main)/jobs');
+    } catch (err) {
+      Alert.alert('Could not decline offer', err?.message || 'Please try again.');
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  const handleAcceptOrder = async () => {
+    if (accepting || !order?.id) return;
+    setAccepting(true);
+    try {
+      const updated = await acceptOrder(order.id);
+      const nextOrder = {
+        ...order,
+        ...(updated || {}),
+        status: 'assigned',
+        accepted_by_rider_at: updated?.accepted_by_rider_at || new Date().toISOString(),
+      };
+      setLocalOrder(nextOrder);
+      setActiveOrder(nextOrder);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      Alert.alert('Could not accept order', err?.message || 'Please try again.');
+    } finally {
+      setAccepting(false);
+    }
+  };
+
+  // Communication Handlers
+  const handleCallCustomer = async () => {
+    const { activeCallManager } = await import('../lib/activeCallManager');
+    if (activeCallManager.isCallActive()) {
+      Alert.alert(
+        'Call Already in Progress',
+        activeCallManager.hasIncomingCall()
+          ? 'You have an incoming call ringing. Please answer or decline the call first.'
+          : 'You are already on an active call. Please end the current call before placing a new one.'
+      );
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setCallModalVisible(true);
+  };
+
+  const handleStartInAppCall = async () => {
+    setCallModalVisible(false);
+    if (!order?.id) return;
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const { activeCallManager } = await import('../lib/activeCallManager');
+      await activeCallManager.startOutboundCall({
+        orderId: order.id,
+        orderRef,
+        customerName: isPickupStage
+          ? (order.customer_name || 'Sender')
+          : (order.receiver_name || order.customer_name || 'Recipient'),
+      });
+    } catch (err) {
+      Alert.alert(
+        'Call initiation',
+        err?.message || 'Could not place in-app call. You can call directly via phone dialer.'
+      );
+    }
+  };
+
+  const handleStartCellularCall = () => {
+    setCallModalVisible(false);
+    const phone = isPickupStage ? (order.customer_phone || receiverPhone) : (receiverPhone || order.customer_phone);
+    if (!phone) {
+      Alert.alert('Phone Number', 'Phone number not available for this contact.');
+      return;
+    }
+    const cleanPhone = String(phone).replace(/\s+/g, '');
+    Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+      Alert.alert('Dialer Error', `Unable to open dialer with ${cleanPhone}`);
+    });
+  };
+
+  const handleChatCustomer = () => {
+    if (!order?.id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({
+      pathname: '/order-chat',
+      params: {
+        orderId: order.id,
+        orderRef,
+        customerName: isPickupStage
+          ? (order.customer_name || 'Sender')
+          : (order.receiver_name || order.customer_name || 'Recipient'),
+      },
+    });
+  };
+
+  const handleRecenterMap = () => {
+    if (!mapRef.current) return;
+    const target = riderLocation || dropoff || pickup;
+    if (target?.latitude && target?.longitude) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      mapRef.current.animateToRegion(
+        {
+          latitude: target.latitude,
+          longitude: target.longitude,
+          latitudeDelta: 0.008,
+          longitudeDelta: 0.008,
+        },
+        500
+      );
+    }
+  };
+
+  // Celebration View upon delivery completion
+  if (justDelivered) {
+    const summaryOrder = completedOrder || order;
+    const totalFee = summaryOrder?.price_kobo || 250000;
+    const split = calculateOrderSplit(totalFee);
+
+    return (
+      <View style={[styles.container, styles.celebrateContainer]}>
+        <View style={styles.celebrateCard}>
+          <View style={styles.successIcon}>
+            <Ionicons name={icons.check} size={44} color={colors.white} />
+          </View>
+          <Text style={styles.successTitle}>Delivery Completed!</Text>
+          <Text style={styles.successText}>
+            Outstanding job. The package has been recorded delivered in the database.
+          </Text>
+
+          <View style={styles.earningSummaryBox}>
+            <Text style={styles.earningSummaryLabel}>YOUR NET EARNING</Text>
+            <Text style={styles.earningSummaryAmount}>{formatNaira(split.riderEarningKobo)}</Text>
+            <Text style={styles.earningSummarySub}>
+              {isCash
+                ? 'Collected directly from customer in cash'
+                : 'Customer prepaid online · Awaiting node settlement'}
+            </Text>
+          </View>
+
+          {isCash ? (
+            <View style={styles.debtRemitNoticeBox}>
+              <Text style={styles.debtRemitNoticeTitle}>
+                NodeLink Commission: -{formatNaira(split.commissionKobo)}
+              </Text>
+              <Text style={styles.debtRemitNoticeSub}>
+                Logged to your Cash Debt ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
+              </Text>
+            </View>
+          ) : null}
+
+          <View style={styles.celebrateActions}>
+            <Button
+              onPress={() => router.replace('/(main)/jobs')}
+              variant="primary"
+              style={styles.celebrateBtn}
+              icon={<Ionicons name="briefcase-outline" size={18} color="#FFF" />}
+            >
+              Return to Jobs
+            </Button>
+            <Button
+              onPress={() => router.replace('/trips')}
+              variant="secondary"
+              style={styles.celebrateBtn}
+            >
+              View Earnings & Remittance
+            </Button>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  // Active Target for unified card display
+  const targetLabel = isAssigned ? 'PICKUP FROM SENDER' : 'DELIVERY DESTINATION';
+  const targetAddress = isAssigned ? pickupAddress : dropoffAddress;
+
+  return (
+    <View style={styles.container}>
+      {/* Full-screen Google Map with Route Polyline and Markers */}
+      <MapView
+        ref={mapRef}
+        style={styles.map}
+        initialRegion={currentRegionRef.current || mapRegion}
+        provider={GOOGLE_MAPS_API_KEY ? PROVIDER_GOOGLE : undefined}
+        userInterfaceStyle="light"
+        onRegionChangeComplete={(region) => {
+          currentRegionRef.current = region;
+        }}
+        showsCompass={false}
+        showsPointsOfInterest={false}
+        rotateEnabled={false}
+        pitchEnabled={false}
+      >
+        {routeCoordinates.length > 0 ? (
+          <>
+            <Polyline
+              coordinates={routeCoordinates}
+              strokeColor="rgba(16, 185, 129, 0.35)"
+              strokeWidth={8}
+              lineCap="round"
+              lineJoin="round"
+            />
+            <Polyline
+              coordinates={routeCoordinates}
+              strokeColor="#10B981"
+              strokeWidth={4.5}
+              lineCap="round"
+              lineJoin="round"
+            />
+          </>
+        ) : null}
+
+        {riderLocation ? (
+          <>
+            <Circle
+              center={riderLocation}
+              radius={28}
+              fillColor="rgba(16, 185, 129, 0.18)"
+              strokeColor="rgba(16, 185, 129, 0.45)"
+              strokeWidth={1.5}
+              zIndex={8}
+            />
+            <Marker
+              coordinate={riderLocation}
+              title="You (Rider)"
+              image={getVehiclePin(vehicleType || order?.vehicle_type)}
+              anchor={{ x: 0.5, y: 0.5 }}
+              flat={true}
+              rotation={vehicleHeading}
+              zIndex={25}
+            />
+          </>
+        ) : null}
+
+        {pickup ? (
+          <Marker
+            coordinate={pickup}
+            title="Pickup Point"
+            description={pickupAddress}
+            image={require('../assets/pins/pickup.png')}
+            anchor={{ x: 0.5, y: 0.5 }}
+            zIndex={10}
+          />
+        ) : null}
+
+        {dropoff ? (
+          <Marker
+            coordinate={dropoff}
+            title="Delivery Destination"
+            description={dropoffAddress}
+            image={require('../assets/pins/dropoff.png')}
+            anchor={{ x: 0.5, y: 0.5 }}
+            zIndex={20}
+          />
+        ) : null}
+      </MapView>
+
+      {/* Top Floating Controls */}
+      <View style={[styles.topControlsRow, { top: insets.top + spacing.sm }]} pointerEvents="box-none">
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.floatingRoundBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="arrow-back" size={20} color={colors.charcoal} />
+        </Pressable>
+
+        {routeMeta.distanceKm ? (
+          <View style={styles.navMetricBadge}>
+            <View style={styles.navMetricDot} />
+            <Text style={styles.navMetricText}>
+              {routeMeta.distanceKm} km {routeMeta.durationMins ? `• ~${routeMeta.durationMins}m` : ''}
+            </Text>
+          </View>
+        ) : null}
+
+        <Pressable
+          onPress={handleRecenterMap}
+          style={styles.floatingRoundBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Center map"
+        >
+          <Ionicons name="navigate" size={19} color="#10B981" />
+        </Pressable>
+      </View>
+
+      {/* Location Permission Warning Banner */}
+      {!locationPermissionGranted && (
+        <Pressable
+          onPress={async () => {
+            const res = await ensureLocationPermission({ showDialog: true });
+            if (res.granted) {
+              setLocationPermissionGranted(true);
+              setLocationAttempt((c) => c + 1);
+            }
+          }}
+          style={[styles.locationWarningBanner, { top: insets.top + spacing.sm + 52 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Enable location permission"
+        >
+          <Ionicons name="warning" size={17} color="#B45309" />
+          <Text style={styles.locationWarningText} numberOfLines={2}>
+            GPS access disabled. Live routing & tracking paused. Tap to enable.
+          </Text>
+          <Ionicons name="chevron-forward" size={15} color="#B45309" />
+        </Pressable>
+      )}
+
+      {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
+      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+        <View style={styles.activeDeliveryCard}>
+          {/* Header Row: Stage Pill + Order Ref + Rider Net Earning */}
+          <View style={styles.activeCardHeaderRow}>
+            <View style={styles.activeBadgeGroup}>
+              <View
+                style={[
+                  styles.stagePill,
+                  status === 'in_transit'
+                    ? styles.stagePillGreen
+                    : status === 'picked_up'
+                    ? styles.stagePillBlue
+                    : styles.stagePillOrange,
+                ]}
+              >
+                <View style={styles.pulseDot} />
+                <Text style={styles.stagePillText}>
+                  {status === 'in_transit'
+                    ? 'IN TRANSIT'
+                    : status === 'picked_up'
+                    ? 'PACKAGE PICKED UP'
+                    : 'HEADING TO PICKUP'}
+                </Text>
+              </View>
+              <Text style={styles.orderRefText}>{orderRef}</Text>
+            </View>
+
+            <View style={styles.earningBadge}>
+              <Text style={styles.earningSub}>Rider Earning</Text>
+              <Text style={styles.earningAmount}>{formatNaira(rawEarning)}</Text>
+            </View>
+          </View>
+
+          {/* 3-Stage Milestone Stepper */}
+          <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
+
+          {/* Payment Method Badge: COD vs Prepaid Online */}
+          <View style={[styles.paymentBadge, isCash ? styles.payCodBadge : styles.payOnlineBadge]}>
+            <Ionicons
+              name={isCash ? 'cash-outline' : 'card-outline'}
+              size={13}
+              color={isCash ? '#B45309' : '#0369A1'}
+            />
+            <Text style={[styles.paymentText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
+              {isCash
+                ? `COD (Cash on Delivery) • Collect ${formatNaira(order.price_kobo)}`
+                : 'Prepaid Online • No cash collection'}
+            </Text>
+          </View>
+
+          {/* Target Location Row */}
+          <View style={styles.targetRow}>
+            <View
+              style={[
+                styles.targetIconBox,
+                isAssigned ? styles.targetIconGreen : styles.targetIconOrange,
+              ]}
+            >
+              <Ionicons
+                name={isAssigned ? 'business' : 'flag'}
+                size={16}
+                color="#FFF"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={styles.targetLabelRow}>
+                <Text style={[styles.targetLabel, { color: isAssigned ? '#059669' : '#EA580C' }]}>
+                  {targetLabel}
+                </Text>
+                {isAssigned ? (
+                  <View style={styles.ratingBadge}>
+                    <Ionicons name="star" size={10} color="#F59E0B" />
+                    <Text style={styles.ratingBadgeText}>{customerRating}</Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <Text style={styles.targetAddress} numberOfLines={2}>
+                {targetAddress}
+              </Text>
+
+              <Text style={styles.targetSubNote} numberOfLines={1}>
+                {isAssigned
+                  ? `${order.customer_name || 'Sender'}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
+                  : `${order.receiver_name || order.customer_name || 'Recipient'}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
+              </Text>
+            </View>
+          </View>
+
+          {/* Expandable Route Details Toggle */}
+          <Pressable
+            onPress={() => setShowFullAddresses((prev) => !prev)}
+            style={styles.expandTogglePress}
+            hitSlop={8}
+          >
+            <Text style={styles.expandToggleText}>
+              {showFullAddresses ? 'Hide full route details' : 'View both pickup & dropoff addresses'}
+            </Text>
+            <Ionicons
+              name={showFullAddresses ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={colors.green}
+            />
+          </Pressable>
+
+          {/* Expanded Route Details when opened */}
+          {showFullAddresses ? (
+            <View style={styles.expandedRouteBox}>
+              <View style={styles.expandedRouteItem}>
+                <Ionicons name="business" size={14} color="#10B981" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.expandedRouteLabel}>Pickup (Node / Sender):</Text>
+                  <Text style={styles.expandedRouteText}>{pickupAddress}</Text>
+                </View>
+              </View>
+              <View style={styles.expandedRouteDivider} />
+              <View style={styles.expandedRouteItem}>
+                <Ionicons name="flag" size={14} color="#F97316" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.expandedRouteLabel}>Dropoff Destination:</Text>
+                  <Text style={styles.expandedRouteText}>{dropoffAddress}</Text>
+                </View>
+              </View>
+            </View>
+          ) : null}
+
+          {/* Package Specs & Photo Thumbnail */}
+          <View style={styles.metaRow}>
+            <View style={[styles.packageBadge, isFragile && styles.pkgFragile]}>
+              <Ionicons
+                name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
+                size={12}
+                color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
+              />
+              <Text style={[styles.packageBadgeText, isFragile && { color: '#B45309' }]}>
+                {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
+                {order.package_weight_kg ? ` • ${order.package_weight_kg}kg` : ''}
+              </Text>
+            </View>
+
+            {order.package_photo_url ? (
+              <Pressable
+                onPress={() => setPhotoViewerVisible(true)}
+                style={styles.packagePhotoPill}
+                hitSlop={6}
+              >
+                <Ionicons name="image-outline" size={12} color="#4F46E5" />
+                <Text style={styles.packagePhotoPillText}>View Photo</Text>
+              </Pressable>
+            ) : null}
+
+            {/* Quick Contact Buttons */}
+            <View style={styles.quickContactGroup}>
+              <Pressable
+                onPress={handleCallCustomer}
+                style={({ pressed }) => [styles.quickContactBtn, styles.quickCallBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Call contact"
+              >
+                <Ionicons name="call" size={13} color="#10B981" />
+                <Text style={styles.quickCallText}>{isAssigned ? 'Call Sender' : 'Call'}</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleChatCustomer}
+                style={({ pressed }) => [
+                  styles.quickContactBtn,
+                  styles.quickChatBtn,
+                  unreadChatCount > 0 && styles.quickChatHighlight,
+                  pressed && styles.btnPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Chat with customer"
+              >
+                <Ionicons
+                  name="chatbubble-ellipses"
+                  size={13}
+                  color={unreadChatCount > 0 ? '#FFF' : '#0284C7'}
+                />
+                <Text
+                  style={[
+                    styles.quickChatText,
+                    unreadChatCount > 0 && { color: '#FFF' },
+                  ]}
+                >
+                  {unreadChatCount > 0 ? `${unreadChatCount} New` : 'Chat'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Primary Action Buttons: Identical to Home screen active job card */}
+          <View style={styles.actionArea}>
+            {status === 'in_transit' ? (
+              <View style={styles.assignedActionCol}>
+                <Button
+                  onPress={() => setDeliveryOtpModalVisible(true)}
+                  loading={updatingStatus}
+                  disabled={updatingStatus}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.primaryActionBtn}
+                  icon={<Ionicons name="key" size={17} color="#FFF" />}
+                >
+                  Verify Delivery Code
+                </Button>
+
+                <Pressable
+                  onPress={() => setReceiverIssueModalVisible(true)}
+                  disabled={updatingStatus}
+                  style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Receiver unreachable or no show"
+                >
+                  <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
+                  <Text style={styles.issueLinkText}>Can't meet receiver? Report issue</Text>
+                </Pressable>
+              </View>
+            ) : status === 'picked_up' ? (
+              <View style={styles.assignedActionCol}>
+                <Button
+                  onPress={handleStartTripAction}
+                  loading={updatingStatus}
+                  disabled={updatingStatus || rejecting}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.primaryActionBtn}
+                  icon={<Ionicons name="navigate" size={17} color="#FFF" />}
+                >
+                  Start Trip
+                </Button>
+
+                <Pressable
+                  onPress={() => setCancelModalVisible(true)}
+                  disabled={updatingStatus || rejecting}
+                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel order"
+                >
+                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Cancel Order</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.assignedActionCol}>
+                <Button
+                  onPress={handleMarkPickedUpAction}
+                  loading={updatingStatus}
+                  disabled={updatingStatus || rejecting}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.primaryActionBtn}
+                  icon={<Ionicons name="cube" size={17} color="#FFF" />}
+                >
+                  Confirm Pickup
+                </Button>
+
+                <Pressable
+                  onPress={() => setCancelModalVisible(true)}
+                  disabled={updatingStatus || rejecting}
+                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel order"
+                >
+                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Cancel Order</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        </View>
+      </View>
+
+      {/* Uniform Contact Call Modal */}
+      <ContactCallModal
+        visible={callModalVisible}
+        onClose={() => setCallModalVisible(false)}
+        customerName={
+          isPickupStage
+            ? (order?.customer_name || 'Sender')
+            : (order?.receiver_name || order?.customer_name || 'Recipient')
+        }
+        orderRef={orderRef}
+        phone={
+          isPickupStage
+            ? (order?.customer_phone || receiverPhone)
+            : (receiverPhone || order?.customer_phone)
+        }
+        onInAppCall={handleStartInAppCall}
+        onCellularCall={handleStartCellularCall}
+      />
+
+      {/* Confirmation Modal 1: Decline Offer with Grouped Reason Picker */}
+      <Modal
+        visible={declineModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDeclineModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.cancelSheet}>
+            <View style={styles.cancelHeader}>
+              <View style={[styles.cancelIconWrap, { backgroundColor: '#FEE2E2' }]}>
+                <Ionicons name="close-circle" size={22} color="#EF4444" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelTitle}>Decline Delivery Offer?</Text>
+                <Text style={styles.cancelSub}>
+                  Select a reason to release this job back to the node queue.
+                </Text>
+              </View>
+            </View>
+
+            <Text style={styles.cancelReasonHeader}>SELECT REASON FOR DECLINING (REQUIRED):</Text>
+            <ScrollView style={styles.cancelReasonScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+              {DECLINE_GROUPS.map((group) => (
+                <View key={group.id} style={styles.groupContainer}>
+                  <View style={styles.groupHeaderRow}>
+                    <Ionicons name={group.icon || 'list-outline'} size={14} color={group.isSafety ? '#DC2626' : '#64748B'} />
+                    <Text style={[styles.groupTitleText, group.isSafety && styles.groupTitleSafety]}>
+                      {group.title.toUpperCase()}
+                    </Text>
+                  </View>
+                  {group.reasons.map((reason) => {
+                    const isSelected = selectedDeclineReason === reason.code;
+                    return (
+                      <Pressable
+                        key={reason.code}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setSelectedDeclineReason(reason.code);
+                        }}
+                        style={[
+                          styles.reasonItem,
+                          group.isSafety && styles.reasonItemPolicy,
+                          isSelected && styles.reasonItemSelected,
+                        ]}
+                      >
+                        <View style={[styles.reasonRadio, isSelected && styles.reasonRadioSelected]}>
+                          {isSelected ? <View style={styles.reasonRadioDot} /> : null}
+                        </View>
+                        {group.isSafety ? (
+                          <Ionicons name="shield-half-outline" size={15} color="#DC2626" style={{ marginRight: 2 }} />
+                        ) : null}
+                        <Text style={[styles.reasonText, isSelected && styles.reasonTextSelected]}>
+                          {reason.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </ScrollView>
+
+            {/* Optional Additional Detail */}
+            <View style={styles.cancelNoteWrap}>
+              <View style={styles.cancelNoteHeaderRow}>
+                <Text style={styles.cancelNoteLabel}>
+                  {isSafetyDeclineCode(selectedDeclineReason)
+                    ? 'SAFETY NOTE / REPORT DETAILS (OPTIONAL):'
+                    : selectedDeclineReason === 'other'
+                    ? 'DETAILS / NOTE (RECOMMENDED):'
+                    : 'ADDITIONAL NOTE (OPTIONAL):'}
+                </Text>
+              </View>
+              <TextInput
+                value={declineCustomNote}
+                onChangeText={setDeclineCustomNote}
+                placeholder={
+                  isSafetyDeclineCode(selectedDeclineReason)
+                    ? 'e.g. Sender insisted on sending wrapped bundle of cash / suspicious powder...'
+                    : selectedDeclineReason === 'other'
+                    ? 'Explain the reason...'
+                    : 'Add brief note for dispatch...'
+                }
+                placeholderTextColor="#94A3B8"
+                style={styles.cancelNoteInput}
+                multiline
+                maxLength={200}
+              />
+            </View>
+
+            <View style={styles.cancelActions}>
+              <Button
+                onPress={() => setDeclineModalVisible(false)}
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Keep Offer
+              </Button>
+              <Button
+                onPress={handleConfirmDeclineOffer}
+                loading={rejecting}
+                disabled={rejecting}
+                variant="danger"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Confirm Decline
+              </Button>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Confirmation Modal 2: Cancel Accepted Order with Reason Picker */}
+      <Modal
+        visible={cancelModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCancelModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.cancelSheet}>
+            <View style={styles.cancelHeader}>
+              <View style={styles.cancelIconWrap}>
+                <Ionicons name="alert-circle" size={22} color="#EF4444" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelTitle}>Cancel Delivery Order?</Text>
+                <Text style={styles.cancelSub}>
+                  The order will be released back to the node queue for other riders.
+                </Text>
+              </View>
+            </View>
+
+            <Text style={styles.cancelReasonHeader}>SELECT REASON FOR CANCELLATION (REQUIRED):</Text>
+            <ScrollView style={styles.cancelReasonScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+              {DECLINE_GROUPS.map((group) => (
+                <View key={group.id} style={styles.groupContainer}>
+                  <View style={styles.groupHeaderRow}>
+                    <Ionicons name={group.icon || 'list-outline'} size={14} color={group.isSafety ? '#DC2626' : '#64748B'} />
+                    <Text style={[styles.groupTitleText, group.isSafety && styles.groupTitleSafety]}>
+                      {group.title.toUpperCase()}
+                    </Text>
+                  </View>
+                  {group.reasons.map((reason) => {
+                    const isSelected = selectedCancelReason === reason.code;
+                    return (
+                      <Pressable
+                        key={reason.code}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setSelectedCancelReason(reason.code);
+                        }}
+                        style={[
+                          styles.reasonItem,
+                          group.isSafety && styles.reasonItemPolicy,
+                          isSelected && styles.reasonItemSelected,
+                        ]}
+                      >
+                        <View style={[styles.reasonRadio, isSelected && styles.reasonRadioSelected]}>
+                          {isSelected ? <View style={styles.reasonRadioDot} /> : null}
+                        </View>
+                        {group.isSafety ? (
+                          <Ionicons name="shield-half-outline" size={15} color="#DC2626" style={{ marginRight: 2 }} />
+                        ) : null}
+                        <Text style={[styles.reasonText, isSelected && styles.reasonTextSelected]}>
+                          {reason.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </ScrollView>
+
+            {/* Optional Additional Detail / Policy Report Notes */}
+            <View style={styles.cancelNoteWrap}>
+              <View style={styles.cancelNoteHeaderRow}>
+                <Text style={styles.cancelNoteLabel}>
+                  {isSafetyDeclineCode(selectedCancelReason)
+                    ? 'SAFETY NOTE / REPORT DETAILS (OPTIONAL):'
+                    : selectedCancelReason === 'other'
+                    ? 'DETAILS / NOTE (RECOMMENDED):'
+                    : 'ADDITIONAL NOTE (OPTIONAL):'}
+                </Text>
+              </View>
+              <TextInput
+                value={cancelCustomNote}
+                onChangeText={setCancelCustomNote}
+                placeholder={
+                  isSafetyDeclineCode(selectedCancelReason)
+                    ? 'e.g. Sender insisted on sending wrapped bundle of cash / suspicious powder...'
+                    : selectedCancelReason === 'other'
+                    ? 'Explain the reason...'
+                    : 'Add brief note for dispatch...'
+                }
+                placeholderTextColor="#94A3B8"
+                style={styles.cancelNoteInput}
+                multiline
+                maxLength={200}
+              />
+            </View>
+
+            <View style={styles.cancelActions}>
+              <Button
+                onPress={() => setCancelModalVisible(false)}
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Keep Order
+              </Button>
+              <Button
+                onPress={handleConfirmCancelOrder}
+                loading={rejecting}
+                disabled={rejecting}
+                variant="danger"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Confirm Cancel
+              </Button>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Confirmation Modal 3: Receiver Unreachable / No Show Support Ticket */}
+      <Modal
+        visible={receiverIssueModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setReceiverIssueModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.cancelSheet}>
+            <View style={styles.cancelHeader}>
+              <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
+                <Ionicons name="warning" size={22} color="#D97706" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelTitle}>Receiver Unreachable at Drop-off</Text>
+                <Text style={styles.cancelSub}>
+                  At the drop-off point pin and receiver isn't answering? A Node Agent will step in to assist.
+                </Text>
+              </View>
+            </View>
+
+            {activeOrderTicket ? (
+              <View style={styles.activeTicketNoticeBox}>
+                <View style={styles.activeTicketNoticeRow}>
+                  <Ionicons name="shield-checkmark" size={16} color="#059669" />
+                  <Text style={styles.activeTicketNoticeTitle}>
+                    Ticket #{activeOrderTicket.id.slice(0, 8)} in progress
+                  </Text>
+                </View>
+                <Text style={styles.activeTicketNoticeSub}>
+                  A support ticket is already active for this delivery. The Node Agent and Dispatch team are reviewing it.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.dropoffChecklistBox}>
+                <Text style={styles.checklistTitle}>BEFORE REPORTING:</Text>
+                <View style={styles.checkItem}>
+                  <Ionicons name="checkmark-circle" size={15} color="#10B981" />
+                  <Text style={styles.checkText}>Tried calling receiver at least twice</Text>
+                </View>
+                <View style={styles.checkItem}>
+                  <Ionicons name="checkmark-circle" size={15} color="#10B981" />
+                  <Text style={styles.checkText}>Waited at least 5 minutes at the drop-off point</Text>
+                </View>
+              </View>
+            )}
+
+            <View style={styles.cancelActions}>
+              <Button
+                onPress={() => setReceiverIssueModalVisible(false)}
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                {activeOrderTicket ? 'Close' : 'Keep Waiting'}
+              </Button>
+              {activeOrderTicket ? (
+                <Button
+                  onPress={() => {
+                    setReceiverIssueModalVisible(false);
+                    router.push({ pathname: '/ticket-detail', params: { ticketId: activeOrderTicket.id } });
+                  }}
+                  variant="primary"
+                  size="md"
+                  style={{ flex: 1.4, backgroundColor: '#0284C7' }}
+                  icon={<Ionicons name="chatbubbles" size={14} color="#FFF" />}
+                >
+                  View Ticket Chat
+                </Button>
+              ) : (
+                <Button
+                  onPress={handleCreateReceiverTicket}
+                  loading={submittingIssueTicket}
+                  disabled={submittingIssueTicket}
+                  variant="primary"
+                  size="md"
+                  style={{ flex: 1.4, backgroundColor: '#D97706' }}
+                  icon={<Ionicons name="send" size={14} color="#FFF" />}
+                >
+                  Alert Node Agent
+                </Button>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Delivery Verification OTP Modal */}
+      <DeliveryOtpModal
+        visible={deliveryOtpModalVisible}
+        onClose={() => setDeliveryOtpModalVisible(false)}
+        order={order}
+        onDeliveryVerified={handleCompleteDeliveryAction}
+      />
+
+      {/* Package Photo Full View Modal */}
+      {order?.package_photo_url ? (
+        <Modal
+          visible={photoViewerVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPhotoViewerVisible(false)}
+        >
+          <Pressable style={styles.photoModalBackdrop} onPress={() => setPhotoViewerVisible(false)}>
+            <View style={styles.photoModalCard}>
+              <View style={styles.photoModalHeader}>
+                <Text style={styles.photoModalTitle}>Package Photo</Text>
+                <Pressable onPress={() => setPhotoViewerVisible(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={20} color="#FFF" />
+                </Pressable>
+              </View>
+              <Image source={{ uri: order.package_photo_url }} style={styles.photoModalImage} resizeMode="contain" />
+            </View>
+          </Pressable>
+        </Modal>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#0B132B' },
+  center: { justifyContent: 'center', alignItems: 'center', padding: spacing.xl },
+  map: { ...StyleSheet.absoluteFillObject },
+
+  /* Top Floating Controls */
+  topControlsRow: {
+    position: 'absolute',
+    left: spacing.lg,
+    right: spacing.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    zIndex: 20,
+  },
+  locationWarningBanner: {
+    position: 'absolute',
+    left: spacing.lg,
+    right: spacing.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    zIndex: 25,
+    ...elevation.md,
+  },
+  locationWarningText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400E',
+    lineHeight: 16,
+  },
+  floatingRoundBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.sm,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  navMetricBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    ...elevation.sm,
+  },
+  navMetricDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
+  },
+  navMetricText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFF',
+  },
+
+  /* Bottom Active Order Card Container */
+  bottomCardContainer: {
+    position: 'absolute',
+    left: spacing.md,
+    right: spacing.md,
+    bottom: spacing.lg,
+    zIndex: 25,
+  },
+  activeDeliveryCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  activeCardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  activeBadgeGroup: {
+    flex: 1,
+    gap: 4,
+    marginRight: 8,
+  },
+  stagePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    alignSelf: 'flex-start',
+  },
+  stagePillOrange: { backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FFEDD5' },
+  stagePillBlue: {
+    backgroundColor: "#EFF6FF",
+    borderColor: "#BFDBFE",
+  },
+  stagePillGreen: { backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#D1FAE5' },
+  pulseDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.green },
+  stagePillText: { fontSize: 10, fontWeight: '800', color: colors.charcoal, letterSpacing: 0.3 },
+  orderRefText: { fontSize: 13, fontWeight: '700', color: colors.muted },
+  earningBadge: {
+    alignItems: 'flex-end',
+    flexShrink: 0,
+  },
+  earningSub: { fontSize: 10, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
+  earningAmount: { fontSize: 18, fontWeight: '900', color: '#10B981' },
+
+  paymentBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginVertical: 4,
+  },
+  payCodBadge: { backgroundColor: '#FEF3C7' },
+  payOnlineBadge: { backgroundColor: '#F0F9FF' },
+  paymentText: { fontSize: 11, fontWeight: '700' },
+
+  targetRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 10,
+    marginVertical: 4,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  targetIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetIconGreen: { backgroundColor: '#10B981' },
+  targetIconOrange: { backgroundColor: '#F97316' },
+  targetLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  targetLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.3 },
+  ratingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  ratingBadgeText: { fontSize: 10, fontWeight: '700', color: '#B45309' },
+  targetAddress: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.charcoal,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  targetSubNote: { fontSize: 11, color: colors.muted, marginTop: 2 },
+
+  expandTogglePress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 3,
+  },
+  expandToggleText: { fontSize: 11, fontWeight: '700', color: colors.green },
+
+  expandedRouteBox: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 12,
+    padding: 10,
+    marginVertical: 4,
+  },
+  expandedRouteItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  expandedRouteLabel: { fontSize: 10, fontWeight: '700', color: colors.muted },
+  expandedRouteText: { fontSize: 12, fontWeight: '600', color: colors.charcoal, marginTop: 1 },
+  expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
+
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginVertical: 6,
+    flexWrap: 'wrap',
+  },
+  packageBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  pkgFragile: { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' },
+  packageBadgeText: { fontSize: 11, fontWeight: '700', color: colors.charcoal },
+  packagePhotoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+  },
+  packagePhotoPillText: { fontSize: 10.5, fontWeight: '700', color: '#4338CA' },
+
+  quickContactGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: 'auto',
+  },
+  quickContactBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  quickCallBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  quickCallText: { fontSize: 11, fontWeight: '700', color: '#065F46' },
+  quickChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
+  quickChatText: { fontSize: 11, fontWeight: '700', color: '#0369A1' },
+  quickChatHighlight: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
+
+  actionArea: { marginTop: 6 },
+  offerBtnRow: { flexDirection: 'row', gap: 10 },
+  assignedActionCol: { gap: 6 },
+  primaryActionBtn: { borderRadius: 12 },
+  cancelLinkPress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 4,
+  },
+  cancelLinkText: { fontSize: 12, fontWeight: '700', color: '#EF4444' },
+  issueLinkPress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 5,
+  },
+  issueLinkText: { fontSize: 12, fontWeight: '700', color: '#D97706' },
+
+  /* Celebration Screen */
+  celebrateContainer: { justifyContent: 'center', alignItems: 'center', padding: spacing.xl },
+  celebrateCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    padding: spacing.xl,
+    alignItems: 'center',
+    ...elevation.md,
+  },
+  successIcon: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.lg,
+  },
+  successTitle: { fontSize: 22, fontWeight: '800', color: colors.charcoal, marginBottom: 4 },
+  successText: { fontSize: 13, color: colors.muted, textAlign: 'center', lineHeight: 18 },
+  earningSummaryBox: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 16,
+    padding: spacing.md,
+    alignItems: 'center',
+    marginVertical: spacing.md,
+    width: '100%',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  earningSummaryLabel: { fontSize: 10, fontWeight: '800', color: '#059669', letterSpacing: 0.5 },
+  earningSummaryAmount: { fontSize: 26, fontWeight: '900', color: '#047857', marginVertical: 3 },
+  earningSummarySub: { fontSize: 11, color: '#065F46', textAlign: 'center' },
+  debtRemitNoticeBox: {
+    backgroundColor: '#FEF3C7',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: spacing.md,
+    width: '100%',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  debtRemitNoticeTitle: { fontSize: 12, fontWeight: '800', color: '#B45309', textAlign: 'center' },
+  debtRemitNoticeSub: { fontSize: 11, color: '#92400E', textAlign: 'center', marginTop: 2, lineHeight: 15 },
+  celebrateActions: { width: '100%', gap: 8 },
+  celebrateBtn: { borderRadius: 12 },
+
+  /* Call Sheet Modal */
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'flex-end',
+  },
+  callSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: spacing.lg,
+    paddingBottom: 36,
+  },
+  sheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#E2E8F0',
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  callModalHeader: { marginBottom: 14 },
+  callModalTitle: { fontSize: 18, fontWeight: '800', color: colors.charcoal },
+  callModalSubtitle: { fontSize: 12, color: colors.muted, marginTop: 2 },
+  callOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 10,
+  },
+  callIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  callOptionBody: { flex: 1 },
+  callOptionTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  callOptionTitle: { fontSize: 14, fontWeight: '800', color: colors.charcoal },
+  freePill: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  freePillText: { fontSize: 9.5, fontWeight: '800', color: '#15803D' },
+  cellularPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  cellularPillText: { fontSize: 9.5, fontWeight: '700', color: '#475569' },
+  callOptionDesc: { fontSize: 11, color: colors.muted, marginTop: 2 },
+  callCancelBtn: {
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 12,
+    marginTop: 4,
+  },
+  callCancelText: { fontSize: 14, fontWeight: '700', color: colors.charcoal },
+
+  /* Confirm Dialogs */
+  confirmCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: spacing.xl,
+    alignItems: 'center',
+    margin: spacing.lg,
+  },
+  confirmIconWrap: { marginBottom: 12 },
+  confirmTitle: { fontSize: 18, fontWeight: '800', color: colors.charcoal, marginBottom: 4 },
+  confirmText: { fontSize: 13, color: colors.muted, textAlign: 'center', lineHeight: 18, marginBottom: 16 },
+  confirmBtnRow: { flexDirection: 'row', gap: 10, width: '100%' },
+
+  cancelSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: spacing.lg,
+    paddingBottom: 36,
+  },
+  cancelHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+  cancelIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
+  cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
+  groupContainer: { marginBottom: 12 },
+  groupHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6, marginTop: 4 },
+  groupTitleText: { fontSize: 10.5, fontWeight: '800', color: '#64748B', letterSpacing: 0.5 },
+  groupTitleSafety: { color: '#DC2626' },
+  reasonItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 6,
+  },
+  reasonItemSelected: { borderColor: '#EF4444', backgroundColor: '#FEF2F2' },
+  reasonItemPolicy: {
+    backgroundColor: '#FFF1F2',
+    borderColor: '#FECDD3',
+  },
+  reasonRadio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reasonRadioSelected: { borderColor: '#EF4444' },
+  reasonRadioDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' },
+  reasonText: { fontSize: 12.5, fontWeight: '600', color: colors.charcoal, flex: 1 },
+  reasonTextSelected: { color: '#991B1B', fontWeight: '700' },
+  cancelReasonScroll: {
+    maxHeight: 230,
+    marginBottom: 8,
+  },
+  cancelNoteWrap: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 4,
+  },
+  cancelNoteHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  cancelNoteLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.4,
+  },
+  cancelNoteInput: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    fontSize: 12.5,
+    color: colors.charcoal,
+    minHeight: 50,
+    textAlignVertical: 'top',
+  },
+  cancelActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  dropoffChecklistBox: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 12,
+    padding: 12,
+    marginVertical: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  checklistTitle: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#92400E',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  checkItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  checkText: {
+    fontSize: 12,
+    color: '#78350F',
+    fontWeight: '500',
+  },
+  activeTicketNoticeBox: {
+    backgroundColor: '#F0FDF4',
+    borderRadius: 12,
+    padding: 12,
+    marginVertical: 10,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+  },
+  activeTicketNoticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  activeTicketNoticeTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  activeTicketNoticeSub: {
+    fontSize: 11.5,
+    color: '#047857',
+    lineHeight: 16,
+  },
+
+  /* Photo Modal */
+  photoModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.92)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  photoModalCard: {
+    width: '100%',
+    maxHeight: '85%',
+    backgroundColor: '#0F172A',
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  photoModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#334155',
+  },
+  photoModalTitle: { color: '#FFF', fontSize: 15, fontWeight: '700' },
+  photoModalImage: { width: '100%', height: 400, backgroundColor: '#020617' },
+
+  btnPressed: { opacity: 0.7 },
+});

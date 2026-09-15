@@ -1,0 +1,786 @@
+import { supabase } from './supabaseClient';
+import { setActiveOrder } from './riderState';
+import { ensureRiderSession } from './authSession';
+
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://kkwixixyzoywomnlbijm.supabase.co';
+const ANON_KEY =
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ||
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtrd2l4aXh5em95d29tbmxiaWptIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3NTAwNjUsImV4cCI6MjEwMzMyNjA2NX0.wSdUVZgwWVN_2USvFdiuZSrlZveujeXG1QzfCaYt6Cg';
+
+async function callOrderServerAction(payload) {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/rider-auth`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: ANON_KEY,
+        Authorization: `Bearer ${ANON_KEY}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, error: err?.message };
+  }
+}
+
+const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
+
+/**
+ * Records a declined or cancelled trip into local storage
+ * so it appears in the Rider's Trip History under Declined / Cancelled.
+ */
+export async function recordDeclinedOrCancelledTrip(entry) {
+  try {
+    const SecureStore = await import('expo-secure-store');
+    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const item = {
+      id: entry.id || entry.order_id || `trip_${Date.now()}`,
+      order_id: entry.order_id,
+      ref: entry.ref || formatOrderRef(entry.order_id),
+      type: entry.type || 'declined', // 'declined' | 'cancelled'
+      reason: entry.reason || (entry.type === 'cancelled' ? 'Cancelled by rider' : 'Declined offer'),
+      pickup_label: entry.pickup_label || 'Service Node',
+      dropoff_label: entry.dropoff_label || 'Delivery Destination',
+      created_at: entry.created_at || new Date().toISOString(),
+    };
+    const filtered = list.filter((x) => x.order_id !== entry.order_id);
+    filtered.unshift(item);
+    const capped = filtered.slice(0, 50);
+    await SecureStore.setItemAsync(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
+    return capped;
+  } catch (err) {
+    console.warn('[Orders] Could not record declined trip:', err?.message);
+    return [];
+  }
+}
+
+/**
+ * Retrieves all locally cached declined and cancelled trips for Trip History.
+ */
+export async function getDeclinedAndCancelledTrips() {
+  try {
+    const SecureStore = await import('expo-secure-store');
+    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+/**
+ * Normalizes an order record from public.orders database schema.
+ * Matches exact database columns:
+ * id, customer_id, pickup_node_id, pickup_label, pickup_lat, pickup_lng,
+ * dropoff_label, dropoff_lat, dropoff_lng, receiver_phone, price_kobo,
+ * status, assigned_rider_id, package_weight_kg, package_type,
+ * package_description, package_photo_url, payment_status, rider_earning_kobo
+/**
+ * Formats a short, professional human-readable order reference
+ * using the first 8 characters before the hyphen of the order's UUID.
+ * Example: 'e9b87a21-4f12-4202-b2d9-36384a86b3dc' -> 'NL-E9B87A21'
+ *
+ * @param {string|null|undefined} orderId
+ * @returns {string}
+ */
+export function formatOrderRef(orderOrId) {
+  if (!orderOrId) return 'NL-ORDER';
+  if (typeof orderOrId === 'object') {
+    return (
+      orderOrId.reference ||
+      orderOrId.ref ||
+      orderOrId.order_code ||
+      formatOrderRef(orderOrId.id || orderOrId.order_id)
+    );
+  }
+  const str = String(orderOrId).trim();
+  if (str.toUpperCase().startsWith('NL-')) {
+    return str.toUpperCase();
+  }
+  const prefix = str.split('-')[0] || '';
+  return `NL-${prefix.slice(0, 8).toUpperCase()}`;
+}
+
+export function normalizeOrder(row) {
+  if (!row) return null;
+  const orderId = row.order_id || row.id;
+  const priceKobo = Number(row.price_kobo) || 0;
+
+  // Use precomputed estimated_rider_earning_kobo (with zone discount applied) if present
+  const estimatedRiderEarningKobo =
+    row.estimated_rider_earning_kobo != null
+      ? Number(row.estimated_rider_earning_kobo)
+      : null;
+
+  const riderEarningKobo =
+    estimatedRiderEarningKobo != null
+      ? estimatedRiderEarningKobo
+      : (row.rider_earning_kobo != null
+          ? Number(row.rider_earning_kobo)
+          : Math.round(priceKobo * 0.8));
+
+  const shortRef =
+    row.reference ||
+    row.ref ||
+    row.order_code ||
+    formatOrderRef(orderId);
+
+  const customerName =
+    row.customer_name ||
+    row.sender_name ||
+    row.customer?.full_name ||
+    row.customer?.name ||
+    'Service Node Merchant';
+
+  const customerPhone =
+    row.customer_phone ||
+    row.sender_phone ||
+    row.customer?.phone ||
+    row.pickup_phone ||
+    '';
+
+  const pickupInstructions =
+    row.pickup_instructions ||
+    row.pickup_notes ||
+    row.pickup_shop_number ||
+    (row.shop_number ? `Shop ${row.shop_number}` : '') ||
+    'Inside Service Node (Contact merchant for exact stall)';
+
+  const paymentMethod =
+    row.payment_method ||
+    (row.payment_mode === 'cash' || row.payment_mode === 'pod' ? 'cash' : 'online');
+
+  const customerAddress =
+    row.customer_address ||
+    row.address ||
+    row.pickup_label ||
+    'Service Node Merchant';
+
+  const customerRating =
+    row.customer_rating != null
+      ? Number(row.customer_rating)
+      : row.rating != null
+      ? Number(row.rating)
+      : 5.0;
+
+  return {
+    id: orderId,
+    ref: shortRef,
+    reference: shortRef,
+    customer_id: row.customer_id,
+    customer_name: customerName,
+    customer_phone: customerPhone,
+    customer_address: customerAddress,
+    customer_address_lat: Number(row.customer_address_lat || row.address_lat || row.pickup_lat) || null,
+    customer_address_lng: Number(row.customer_address_lng || row.address_lng || row.pickup_lng) || null,
+    customer_rating: customerRating,
+    payment_method: paymentMethod,
+    payment_mode: paymentMethod === 'cash' ? 'cod' : 'prepay', // compatibility mapping
+    pickup_instructions: pickupInstructions,
+    pickup_node_id: row.pickup_node_id,
+    pickup_label: row.pickup_label || customerAddress,
+    pickup_lat: Number(row.pickup_lat || row.customer_address_lat),
+    pickup_lng: Number(row.pickup_lng || row.customer_address_lng),
+    dropoff_label: row.dropoff_label || 'Delivery Destination',
+    dropoff_lat: Number(row.dropoff_lat),
+    dropoff_lng: Number(row.dropoff_lng),
+    receiver_name: row.receiver_name || row.recipient_name || 'Customer / Recipient',
+    receiver_phone: row.receiver_phone || '',
+    price_kobo: priceKobo,
+    rider_earning_kobo: riderEarningKobo,
+    status: row.status || 'created',
+    assigned_rider_id: row.assigned_rider_id || null,
+    accepted_by_rider_at: row.accepted_by_rider_at || null,
+    distance_meters: row.distance_meters != null ? Number(row.distance_meters) : null,
+    package_weight_kg:
+      row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
+    package_type: (row.package_type || 'dry').toLowerCase(), // 'wet' | 'dry'
+    package_description: row.package_description || null,
+    package_photo_url: row.package_photo_url || null,
+    payment_status: row.payment_status || 'unpaid',
+    created_at: row.created_at || new Date().toISOString(),
+    updated_at: row.updated_at || new Date().toISOString(),
+    // New domain fields from migrations 0042, 0043, 0044, 0045
+    delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
+    dropoff_zone: row.dropoff_zone && String(row.dropoff_zone).trim() ? String(row.dropoff_zone).trim() : null,
+    rbt_latest_arrival_at: row.rbt_latest_arrival_at || null,
+    zone_commission_discount_pct:
+      row.zone_commission_discount_pct != null ? Number(row.zone_commission_discount_pct) : 0,
+    estimated_rider_earning_kobo: estimatedRiderEarningKobo,
+  };
+}
+
+/**
+ * Fetches available orders for the rider via the portal RPC 'rider_available_orders'.
+ * Returns orders assigned to this rider (offers & active jobs) plus unassigned 'created'
+ * orders at the rider's checked-in node that the rider has not rejected.
+ *
+ * @param {string} [nodeId] - Optional fallback node ID for legacy query
+ * @returns {Promise<Array>}
+ */
+export async function fetchAvailableOrders(nodeId) {
+  await ensureRiderSession().catch(() => {});
+  try {
+    const { data, error } = await supabase.rpc('rider_available_orders');
+    if (!error && Array.isArray(data)) {
+      return data.map(normalizeOrder).filter(Boolean);
+    }
+  } catch (rpcErr) {
+    console.warn('[Orders] rider_available_orders RPC error, falling back:', rpcErr.message);
+  }
+
+  // Fallback to legacy node query if RPC is not yet deployed on DB
+  if (nodeId) {
+    return fetchOpenOrdersForNode(nodeId);
+  }
+  return [];
+}
+
+/**
+ * Fetches trip history with outcome states via RPC 'rider_order_history'.
+ * Outcomes: 'completed' | 'declined' | 'ignored'
+ *
+ * @param {Object} [params]
+ * @param {string} [params.from] - YYYY-MM-DD
+ * @param {string} [params.to] - YYYY-MM-DD
+ * @returns {Promise<Array<{
+ *   order_id: string,
+ *   reference: string,
+ *   dropoff_label: string,
+ *   dropoff_zone: string|null,
+ *   delivery_option: string,
+ *   price_kobo: number,
+ *   outcome: 'completed'|'declined'|'ignored',
+ *   occurred_at: string
+ * }>>}
+ */
+export async function fetchRiderOrderHistory({ from, to } = {}) {
+  await ensureRiderSession().catch(() => {});
+  try {
+    const rpcParams = {};
+    if (from) rpcParams.p_from = from;
+    if (to) rpcParams.p_to = to;
+
+    const { data, error } = await supabase.rpc('rider_order_history', rpcParams);
+    if (!error && Array.isArray(data)) {
+      return data.map((row) => ({
+        order_id: row.order_id,
+        reference: row.reference || formatOrderRef(row.order_id),
+        dropoff_label: row.dropoff_label || 'Delivery Destination',
+        dropoff_zone: row.dropoff_zone || null,
+        delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
+        price_kobo: Number(row.price_kobo) || 0,
+        outcome: (row.outcome || 'completed').toLowerCase(),
+        occurred_at: row.occurred_at || row.created_at || new Date().toISOString(),
+      }));
+    }
+    if (error) {
+      console.warn('[Orders] rider_order_history RPC error:', error.message);
+    }
+  } catch (err) {
+    console.warn('[Orders] rider_order_history exception:', err?.message);
+  }
+  return [];
+}
+
+/**
+ * Fetches all unassigned open orders for a given service node (legacy fallback).
+ * Filter: status = 'created' AND assigned_rider_id IS NULL AND pickup_node_id = nodeId
+ *
+ * @param {string} nodeId - UUID of the service node
+ * @returns {Promise<Array>}
+ */
+export async function fetchOpenOrdersForNode(nodeId) {
+  if (!nodeId) return [];
+
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('pickup_node_id', nodeId)
+    .eq('status', 'created')
+    .is('assigned_rider_id', null)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('permission denied for table riders') || error.code === '42501') {
+      return [];
+    }
+    throw new Error(error.message || 'Could not load open orders for this node.');
+  }
+
+  return (data || []).map(normalizeOrder).filter(Boolean);
+}
+
+const ACTIVE_ORDER_CACHE_KEY = 'nodelink_active_order_cache_v1';
+
+/**
+ * Fetches the active delivery order assigned to a specific rider.
+ * Statuses: 'assigned', 'picked_up', 'in_transit'
+ *
+ * @param {string} riderId - UUID of the rider
+ * @returns {Promise<Object|null>}
+ */
+export async function fetchActiveOrderForRider(riderId) {
+  if (!riderId) return null;
+
+  // 1. Try server action first (bypasses RLS, gets complete order + client details)
+  try {
+    const serverRes = await callOrderServerAction({
+      action: 'get_active_order',
+      rider_id: riderId,
+    });
+    if (serverRes?.ok && serverRes.order) {
+      const norm = normalizeOrder(serverRes.order);
+      try {
+        const SecureStore = await import('expo-secure-store');
+        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+      } catch (_) {}
+      return norm;
+    } else if (serverRes?.ok && serverRes.order === null) {
+      // Confirmed by backend that no active delivery is in progress
+      try {
+        const SecureStore = await import('expo-secure-store');
+        await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+      } catch (_) {}
+      return null;
+    }
+  } catch (_) {}
+
+  // 2. Try to obtain active order from rider_available_orders()
+  try {
+    const { data, error } = await supabase.rpc('rider_available_orders');
+    if (!error && Array.isArray(data)) {
+      const active = data.find(
+        (o) =>
+          o.assigned_rider_id === riderId &&
+          ['assigned', 'picked_up', 'in_transit'].includes(o.status)
+      );
+      if (active) {
+        const norm = normalizeOrder(active);
+        try {
+          const SecureStore = await import('expo-secure-store');
+          await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+        } catch (_) {}
+        return norm;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Direct query fallback
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('assigned_rider_id', riderId)
+      .in('status', ['assigned', 'picked_up', 'in_transit'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && data) {
+      const norm = normalizeOrder(data);
+      try {
+        const SecureStore = await import('expo-secure-store');
+        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+      } catch (_) {}
+      return norm;
+    }
+  } catch (netErr) {
+    console.warn('[Orders] Network error checking active order, checking local cache:', netErr?.message);
+  }
+
+  // 3. Fallback to cached active order if network failed/timed out
+  try {
+    const SecureStore = await import('expo-secure-store');
+    const cached = await SecureStore.getItemAsync(ACTIVE_ORDER_CACHE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (parsed && ['assigned', 'picked_up', 'in_transit'].includes(parsed.status)) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+/**
+ * Accepts an order via the portal RPC 'rider_accept_order(p_order_id)'.
+ * Validates the rider is checked in, marks accepted_by_rider_at = now(),
+ * and releases other competing offers.
+ *
+ * @param {string} orderId
+ * @param {string} [riderId] - Fallback rider ID if RPC is not available
+ * @returns {Promise<Object>}
+ */
+export async function acceptOrder(orderId) {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  // Call portal RPC (validated against rider session and node check-in)
+  const { data, error } = await supabase.rpc('rider_accept_order', {
+    p_order_id: orderId,
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Could not accept order.');
+  }
+
+  return data ? normalizeOrder(data) : { id: orderId, status: 'assigned', accepted_by_rider_at: new Date().toISOString() };
+}
+
+/**
+ * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id)'.
+ * Records the rejection into order_rider_rejections, resets status to 'created',
+ * clears assigned_rider_id, and triggers portal re-match without touching rider presence.
+ *
+ * @param {string} orderId
+ * @returns {Promise<boolean>}
+ */
+export async function rejectOrder(orderId, reason = 'Declined delivery offer') {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  // 1. Call portal RPC
+  try {
+    await supabase.rpc('rider_reject_order', {
+      p_order_id: orderId,
+    });
+  } catch (err) {
+    console.warn('[Orders] rejectOrder RPC fallback:', err?.message);
+  }
+
+  // 2. Record locally for Trips History under Declined / Cancelled
+  await recordDeclinedOrCancelledTrip({
+    order_id: orderId,
+    type: 'declined',
+    reason,
+  });
+
+  return true;
+}
+
+/**
+ * Starts the delivery trip:
+ * Transitions order to 'in_transit' (marking dispatched if required).
+ * In UI, this corresponds to the streamlined "Start trip" action.
+ *
+ * @param {string} orderId
+ * @returns {Promise<Object>}
+ */
+export async function startTrip(orderId) {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  await ensureRiderSession().catch(() => {});
+
+  let updatedRow = null;
+
+  // 1. First try backend server action (bypasses RLS, eliminates coercion errors)
+  const serverRes = await callOrderServerAction({
+    action: 'start_trip',
+    order_id: orderId,
+  });
+
+  if (serverRes?.ok && serverRes.order) {
+    updatedRow = serverRes.order;
+  }
+
+  // 2. Client-side fallback if server action was unavailable
+  if (!updatedRow) {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({
+        status: 'in_transit',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+      .select()
+      .maybeSingle();
+
+    if (!error && data) {
+      updatedRow = data;
+    }
+  }
+
+  // If row still wasn't returned by select due to RLS, fetch or construct
+  if (!updatedRow) {
+    const { data: fetched } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+    updatedRow = fetched || { id: orderId, status: 'in_transit' };
+  }
+
+  const norm = normalizeOrder({ ...updatedRow, status: 'in_transit' });
+  setActiveOrder(norm);
+
+  try {
+    const SecureStore = await import('expo-secure-store');
+    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+  } catch (_) {}
+
+  return norm;
+}
+
+/**
+ * Cancels an already accepted order if the customer is unreachable, wasting time,
+ * or the package cannot be delivered. Releases the order back to the node queue.
+ *
+ * @param {string} orderId
+ * @param {string} reason
+ * @returns {Promise<boolean>}
+ */
+export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider') {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  const sess = await ensureRiderSession().catch(() => null);
+  const riderId = sess?.riderId;
+
+  // 1. Execute cancellation via backend server action (bypasses RLS, unassigns reliably)
+  await callOrderServerAction({
+    action: 'cancel_order',
+    order_id: orderId,
+    reason,
+    rider_id: riderId,
+  });
+
+  // 2. Also run client RPC / direct update fallbacks
+  try {
+    await supabase.rpc('rider_reject_order', { p_order_id: orderId });
+  } catch (_) {}
+
+  try {
+    await supabase
+      .from('orders')
+      .update({
+        status: 'created',
+        assigned_rider_id: null,
+        accepted_by_rider_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId);
+  } catch (_) {}
+
+  // 3. Record to local cancelled list for Trips history
+  await recordDeclinedOrCancelledTrip({
+    order_id: orderId,
+    type: 'cancelled',
+    reason,
+  });
+
+  // 4. Immediately clear active order in rider state and local cache
+  setActiveOrder(null);
+  try {
+    const SecureStore = await import('expo-secure-store');
+    await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+  } catch (_) {}
+
+  return true;
+}
+
+/**
+ * Confirms pickup via server action or portal RPC 'rider_mark_picked_up(p_order_id)'.
+ * Sets orders.status = 'picked_up' and checks rider out of node presence.
+ *
+ * @param {string} orderId
+ * @returns {Promise<Object>}
+ */
+export async function markPickedUp(orderId) {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  await ensureRiderSession().catch(() => {});
+
+  let updatedRow = null;
+
+  // 1. Try server action
+  const serverRes = await callOrderServerAction({
+    action: 'mark_picked_up',
+    order_id: orderId,
+  });
+
+  if (serverRes?.ok && serverRes.order) {
+    updatedRow = serverRes.order;
+  }
+
+  // 2. Direct RPC fallback
+  if (!updatedRow) {
+    try {
+      const { data, error } = await supabase.rpc('rider_mark_picked_up', {
+        p_order_id: orderId,
+      });
+      if (!error && data) updatedRow = data;
+    } catch (_) {}
+  }
+
+  // 3. Direct DB update fallback
+  if (!updatedRow) {
+    const { data } = await supabase
+      .from('orders')
+      .update({
+        status: 'picked_up',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+      .select()
+      .maybeSingle();
+    updatedRow = data || { id: orderId, status: 'picked_up' };
+  }
+
+  const norm = normalizeOrder({ ...updatedRow, status: 'picked_up' });
+  setActiveOrder(norm);
+
+  try {
+    const SecureStore = await import('expo-secure-store');
+    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+  } catch (_) {}
+
+  return norm;
+}
+
+/**
+ * Updates an active order status ('picked_up', 'in_transit', 'delivered').
+ * Note: Database trigger automatically calculates earnings and writes ledger on 'delivered'.
+ *
+ * @param {string} orderId
+ * @param {'picked_up'|'in_transit'|'delivered'} nextStatus
+ * @returns {Promise<Object>}
+ */
+export async function updateOrderStatus(orderId, nextStatus) {
+  if (!orderId) throw new Error('Order ID is required.');
+
+  if (nextStatus === 'picked_up') {
+    return markPickedUp(orderId);
+  }
+
+  if (nextStatus === 'in_transit') {
+    return startTrip(orderId);
+  }
+
+  await ensureRiderSession().catch(() => {});
+
+  let updatedRow = null;
+
+  if (nextStatus === 'delivered') {
+    const serverRes = await callOrderServerAction({
+      action: 'complete_delivery',
+      order_id: orderId,
+    });
+    if (serverRes?.ok && serverRes.order) {
+      updatedRow = serverRes.order;
+    }
+  }
+
+  if (!updatedRow) {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      console.warn(`[Orders] Direct update to ${nextStatus} error:`, error.message);
+    }
+    updatedRow = data || { id: orderId, status: nextStatus };
+  }
+
+  const norm = normalizeOrder({ ...updatedRow, status: nextStatus });
+
+  if (nextStatus === 'delivered') {
+    setActiveOrder(null);
+    try {
+      const SecureStore = await import('expo-secure-store');
+      await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+    } catch (_) {}
+  } else {
+    setActiveOrder(norm);
+  }
+
+  return norm;
+}
+
+/**
+ * Subscribes to real-time order changes for a service node.
+ *
+ * @param {string} nodeId
+ * @param {Function} onUpdate
+ * @returns {Function} unsubscribe cleanup callback
+ */
+export function subscribeToNodeOrders(nodeId, onUpdate) {
+  if (!nodeId) return () => {};
+
+  const channel = supabase
+    .channel(`realtime-orders-node-${nodeId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'orders',
+        filter: `pickup_node_id=eq.${nodeId}`,
+      },
+      () => {
+        if (typeof onUpdate === 'function') onUpdate();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+let activeTrackingChannel = null;
+let activeTrackingOrderId = null;
+
+/**
+ * Broadcasts the rider's live coordinates to the portal and customer tracking screens
+ * over the Supabase Realtime broadcast channel 'order-tracking-<orderId>'.
+ *
+ * @param {string} orderId
+ * @param {{ latitude: number, longitude: number, heading?: number, speed?: number, timestamp?: number }} coords
+ */
+export async function broadcastOrderLocation(orderId, coords) {
+  if (!orderId || !coords?.latitude || !coords?.longitude) return;
+
+  try {
+    if (activeTrackingOrderId !== orderId || !activeTrackingChannel) {
+      if (activeTrackingChannel) {
+        supabase.removeChannel(activeTrackingChannel);
+      }
+      activeTrackingOrderId = orderId;
+      activeTrackingChannel = supabase.channel(`order-tracking-${orderId}`);
+      activeTrackingChannel.subscribe();
+    }
+
+    await activeTrackingChannel.send({
+      type: 'broadcast',
+      event: 'location',
+      payload: {
+        orderId,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        heading: coords.heading || 0,
+        speed: coords.speed || 0,
+        timestamp: coords.timestamp || Date.now(),
+      },
+    });
+  } catch (err) {
+    // Non-blocking broadcast
+  }
+}
+
+/**
+ * Cleanly unmounts and removes the live tracking channel for an order.
+ */
+export function stopOrderTracking() {
+  if (activeTrackingChannel) {
+    supabase.removeChannel(activeTrackingChannel);
+    activeTrackingChannel = null;
+    activeTrackingOrderId = null;
+  }
+}
