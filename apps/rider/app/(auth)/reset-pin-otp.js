@@ -26,9 +26,16 @@ export default function ResetPinOtp() {
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_SECONDS);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutCooldown, setLockoutCooldown] = useState(0);
   const [error, setError] = useState('');
   const [resent, setResent] = useState('');
 
+  useEffect(() => {
+    if (lockoutCooldown <= 0) return undefined;
+    const timer = setTimeout(() => setLockoutCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [lockoutCooldown]);
   useEffect(() => {
     if (cooldown <= 0) return undefined;
     const timer = setTimeout(() => setCooldown((s) => s - 1), 1000);
@@ -36,7 +43,7 @@ export default function ResetPinOtp() {
   }, [cooldown]);
 
   const handleVerifyOtp = async () => {
-    if (code.length < 6 || loading) return;
+    if (code.length < 6 || loading || lockoutCooldown > 0) return;
     setLoading(true);
     setError('');
 
@@ -86,7 +93,16 @@ export default function ResetPinOtp() {
       });
 
       if (verifyErr && !__DEV__) {
-        setError(verifyErr.message || 'Verification code invalid or expired. Please check and try again.');
+        const nextFailed = failedAttempts + 1;
+        if (nextFailed >= 5) {
+          setFailedAttempts(0);
+          setLockoutCooldown(60);
+          setError('Too many failed attempts. Security lockout active for 60 seconds.');
+        } else {
+          setFailedAttempts(nextFailed);
+          const remaining = 5 - nextFailed;
+          setError(`${verifyErr.message || 'Verification code invalid.'} (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`);
+        }
         return;
       }
 
@@ -219,7 +235,7 @@ export default function ResetPinOtp() {
 
             <Button
               onPress={handleVerifyOtp}
-              disabled={code.length < 6 || loading}
+              disabled={code.length < 6 || loading || lockoutCooldown > 0}
               loading={loading}
               size="lg"
               style={styles.cta}

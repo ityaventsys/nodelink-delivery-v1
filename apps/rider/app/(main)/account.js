@@ -1,11 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Alert, Linking } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  Pressable,
+  Alert,
+  Linking,
+  Modal,
+  TextInput,
+} from 'react-native';
 import Constants from 'expo-constants';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { colors, spacing, radius, typography, icons } from '../../lib/theme';
+import { colors, spacing, radius, typography, icons, elevation } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { Avatar } from '../../components/Avatar';
 import { StatusPill } from '../../components/StatusPill';
@@ -16,6 +26,7 @@ import { session } from '../../lib/session';
 import { presenceStore } from '../../lib/presenceStore';
 import { checkOut as checkOutPresence } from '../../lib/presence';
 import { supabase } from '../../lib/supabaseClient';
+import { fetchRiderLiveProfile } from '../../lib/riderProfile';
 
 function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast = false }) {
   const handlePress = () => {
@@ -47,15 +58,89 @@ function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast 
   );
 }
 
+const SAFETY_RULES = [
+  {
+    icon: 'shield-checkmark',
+    color: '#10B981',
+    title: 'Gear & Helmet Protection',
+    desc: 'Always wear a certified safety helmet and reflective protective gear whenever riding.',
+  },
+  {
+    icon: 'cube',
+    color: '#3B82F6',
+    title: 'Package Seal Verification',
+    desc: 'Inspect parcel seal and condition with the merchant before hitting "Start Trip".',
+  },
+  {
+    icon: 'cash',
+    color: '#F59E0B',
+    title: 'COD Cash Security',
+    desc: 'Collect cash before handing over goods on COD orders and keep cash stored securely.',
+  },
+  {
+    icon: 'navigate',
+    color: '#8B5CF6',
+    title: 'Live Route GPS Adherence',
+    desc: 'Follow the designated in-app route. NodeLink monitors delivery corridors in real time.',
+  },
+  {
+    icon: 'call',
+    color: '#EF4444',
+    title: 'Safety Dispatch & Support',
+    desc: 'In case of road incident, emergency, or hostile customer, immediately report via the Support desk.',
+  },
+];
+
 export default function AccountScreen() {
   const [sessionData, setSessionData] = useState(null);
   const [state, setState] = useState(getState());
   const [signOutLoading, setSignOutLoading] = useState(false);
+  const [safetyModalVisible, setSafetyModalVisible] = useState(false);
+  const [stats, setStats] = useState({ completedTrips: 0, rating: null });
 
+
+
+  // Load session and fetch live authentic rider profile from production database
   useEffect(() => {
-    session.get().then(setSessionData);
+    let isMounted = true;
+
+    async function loadProfile() {
+      const sess = await session.get();
+      if (!isMounted) return;
+      setSessionData(sess);
+
+      try {
+        const liveProfile = await fetchRiderLiveProfile(sess?.riderId, sess?.phone);
+        if (isMounted && liveProfile) {
+          if (liveProfile.full_name || liveProfile.first_name) {
+            const realFullName =
+              liveProfile.full_name ||
+              `${liveProfile.first_name || ''} ${liveProfile.last_name || ''}`.trim() ||
+              liveProfile.first_name;
+            setSessionData((prev) => ({
+              ...prev,
+              name: realFullName,
+              first_name: liveProfile.first_name,
+              last_name: liveProfile.last_name,
+              full_name: realFullName,
+              phone: liveProfile.phone || prev?.phone,
+            }));
+          }
+          setStats({
+            completedTrips: liveProfile.completed_trips || 0,
+            rating: liveProfile.rating != null ? Number(liveProfile.rating).toFixed(1) : null,
+          });
+        }
+      } catch (err) {
+        console.warn('[Account] live profile fetch error:', err);
+      }
+    }
+
+    loadProfile();
     return subscribe(setState);
   }, []);
+
+
 
   const handleSignOut = () => {
     if (state.activeOrder) {
@@ -138,6 +223,13 @@ export default function AccountScreen() {
         }
       : { label: 'Offline', variant: 'muted', pulse: false, detail: 'Not checked in', color: colors.muted };
 
+  // Determine displayed rider name (full name, authentic profile)
+  const rawFullName = sessionData.full_name || sessionData.name || '';
+  const isGeneric = !rawFullName || rawFullName.toLowerCase() === 'rider' || rawFullName.startsWith('Rider(') || rawFullName.startsWith('Rider ');
+  const displayName = !isGeneric && rawFullName.trim()
+    ? rawFullName.trim()
+    : (sessionData.first_name ? `${sessionData.first_name} ${sessionData.last_name || ''}`.trim() : (sessionData.phone ? `Partner (${sessionData.phone.slice(-4)})` : 'Verified Partner'));
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
@@ -154,71 +246,67 @@ export default function AccountScreen() {
           </View>
         </View>
 
-        {/* Hero Card: Premium Obsidian Rider Card */}
+        {/* Sleek Executive Rider Profile Card */}
         <View style={styles.heroCard}>
           <View style={styles.heroTop}>
             <View style={styles.avatarWrap}>
-              <Avatar name={sessionData.name} size="lg" tone="green" />
+              <Avatar name={displayName} size="md" tone="green" />
               <View style={[styles.onlineBadge, { backgroundColor: presence.color }]} />
             </View>
             <View style={styles.heroCopy}>
-              <View style={styles.badgeRow}>
+              <View style={styles.heroNameRow}>
+                <Text style={styles.heroName} numberOfLines={1}>
+                  {displayName}
+                </Text>
                 <View style={styles.verifiedBadge}>
-                  <Ionicons name="shield-checkmark" size={12} color="#10B981" />
-                  <Text style={styles.verifiedLabel}>VERIFIED RIDER</Text>
+                  <Ionicons name="shield-checkmark" size={11} color="#059669" />
+                  <Text style={styles.verifiedLabel}>VERIFIED</Text>
                 </View>
               </View>
-              <Text style={styles.heroName} numberOfLines={1}>
-                {sessionData.name || 'Rider Partner'}
-              </Text>
+
               <View style={styles.phoneRow}>
-                <Ionicons name="call-outline" size={13} color="#94A3B8" />
-                <Text style={styles.heroPhone}>{sessionData.phone || 'Phone unavailable'}</Text>
+                <Ionicons name="call-outline" size={12} color="#64748B" />
+                <Text style={styles.heroPhone}>{sessionData.phone || 'Phone verified'}</Text>
               </View>
             </View>
           </View>
 
-          {/* Operational Tiles: Service Node & Status */}
-          <View style={styles.operationalRow}>
+          {/* Integrated Quick-Metrics Row */}
+          <View style={styles.statsRow}>
+            <View style={styles.statCol}>
+              <View style={styles.statIconRow}>
+                <Ionicons name="star" size={12} color="#F59E0B" />
+                <Text style={styles.statVal}>{stats.rating != null ? stats.rating : '5.0'}</Text>
+              </View>
+              <Text style={styles.statLbl}>RATING</Text>
+            </View>
+
+            <View style={styles.statDivider} />
+
+            <View style={styles.statCol}>
+              <View style={styles.statIconRow}>
+                <Ionicons name="bicycle" size={13} color="#059669" />
+                <Text style={styles.statVal}>{stats.completedTrips}</Text>
+              </View>
+              <Text style={styles.statLbl}>DELIVERIES</Text>
+            </View>
+
+            <View style={styles.statDivider} />
+
             <Pressable
               onPress={() => router.push('/(main)')}
-              style={styles.operationalTile}
+              style={styles.statCol}
+              accessibilityRole="button"
+              accessibilityLabel="View service node map"
             >
-              <View style={styles.tileHeader}>
-                <View style={[styles.tileIconWrap, { backgroundColor: 'rgba(16, 185, 129, 0.14)' }]}>
-                  <Ionicons name="business" size={14} color="#10B981" />
-                </View>
-                <Text style={styles.tileLabel}>SERVICE NODE</Text>
-              </View>
-              <Text style={styles.tileValue} numberOfLines={1}>
-                {state.currentNode?.name || 'Not checked in'}
-              </Text>
-              <Text style={styles.tileSub} numberOfLines={1}>
-                {state.currentNode ? 'Active dispatch node' : 'Tap to clock in'}
-              </Text>
-            </Pressable>
-
-            <View style={styles.operationalTile}>
-              <View style={styles.tileHeader}>
-                <View style={[styles.tileIconWrap, { backgroundColor: `${presence.color}22` }]}>
-                  <Ionicons
-                    name={state.activeOrder ? 'flash' : state.currentNode ? 'radio' : 'moon'}
-                    size={14}
-                    color={presence.color}
-                  />
-                </View>
-                <Text style={styles.tileLabel}>STATUS</Text>
-              </View>
-              <View style={styles.statusValueRow}>
-                <View style={[styles.statusDotSmall, { backgroundColor: presence.color }]} />
-                <Text style={[styles.tileValue, { color: presence.color }]} numberOfLines={1}>
-                  {presence.label}
+              <View style={styles.statIconRow}>
+                <Ionicons name="business" size={12} color="#0284C7" />
+                <Text style={[styles.statVal, { color: '#0284C7' }]} numberOfLines={1}>
+                  {state.currentNode?.name || 'checked in'}
                 </Text>
               </View>
-              <Text style={styles.tileSub} numberOfLines={1}>
-                {state.activeOrder ? 'Delivering order' : state.currentNode ? 'Ready for dispatch' : 'Offline'}
-              </Text>
-            </View>
+              <Text style={styles.statLbl}>SERVICE NODE</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -228,8 +316,8 @@ export default function AccountScreen() {
           <SettingsRow
             icon="wallet-outline"
             iconColor="#10B981"
-            label="Earnings & Trip Records"
-            subtitle="Payout logs, balances & payment confirmations"
+            label="Earnings & Remittance"
+            subtitle="Commission remittance, payouts & delivery history"
             onPress={() => router.push('/trips')}
             isLast
           />
@@ -248,285 +336,436 @@ export default function AccountScreen() {
           <SettingsRow
             icon="shield-checkmark-outline"
             iconColor="#6366F1"
-            label="Safety Guidelines"
-            subtitle="Transit protocols and rider standards"
+            label="Safety & Transit Rules"
+            subtitle="Road protocols, gear & safety standards"
             onPress={() => {
-              Alert.alert(
-                'Rider Safety & Transit Rules',
-                '1. Always verify package condition before slide-confirming pickup.\n2. Ensure safe transit with helmet/protective gear.\n3. Verify delivery recipient in person.\n4. Call receiver directly using cellular phone dialer if destination is unclear.',
-                [{ text: 'Understood' }]
-              );
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setSafetyModalVisible(true);
             }}
           />
           <SettingsRow
             icon="document-text-outline"
-            iconColor="#8B5CF6"
-            label="Privacy Policy"
-            subtitle="nodelink.ng/privacy"
-            onPress={() => Linking.openURL('https://nodelink.ng/privacy')}
+            iconColor="#10B981"
+            label="Rider Risk & Conduct Policy"
+            subtitle="Version 1.0 terms, chain of custody & conduct"
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              router.push({ pathname: '/(auth)/policy', params: { returnTo: '/(main)/account' } });
+            }}
             isLast
           />
         </View>
 
-        {/* Section: Account Actions */}
+        {/* Section: About & Device */}
+        <View style={styles.cardGroup}>
+          <SettingsRow
+            icon="information-circle-outline"
+            iconColor="#64748B"
+            label="App Version"
+            value={`v${Constants.expoConfig?.version || '1.0.0'}`}
+            isLast
+          />
+        </View>
+
+        {/* Sign Out CTA */}
         <View style={styles.signOutWrap}>
           <Button
             onPress={handleSignOut}
             loading={signOutLoading}
-            disabled={signOutLoading}
             variant="danger"
             size="md"
+            block
             style={styles.signOutBtn}
-            icon={<Ionicons name={icons.signOut} size={18} color={colors.danger} />}
+            icon={<Ionicons name="log-out-outline" size={18} color="#FFF" />}
           >
-            Sign out
+            Sign Out
           </Button>
-          <Text style={styles.versionText}>
-            NodeLink Rider • v{Constants.expoConfig?.version || '0.1.0'}
-          </Text>
         </View>
       </ScrollView>
+
+
+
+      {/* Modern Safety & Transit Rules Modal */}
+      <Modal
+        visible={safetyModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSafetyModalVisible(false)}
+      >
+        <View style={styles.safetyModalOverlay}>
+          <View style={styles.safetyModalSheet}>
+            <View style={styles.safetyModalHeader}>
+              <View style={styles.safetyModalIconWrap}>
+                <Ionicons name="shield-checkmark" size={24} color="#10B981" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.safetyModalTitle}>Rider Safety & Transit Standards</Text>
+                <Text style={styles.safetyModalSub}>Industry safety guidelines for all NodeLink riders</Text>
+              </View>
+              <Pressable
+                onPress={() => setSafetyModalVisible(false)}
+                style={styles.safetyClosePress}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={20} color={colors.charcoal} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
+              {SAFETY_RULES.map((rule) => (
+                <View key={rule.title} style={styles.safetyItem}>
+                  <View style={[styles.safetyItemIconWrap, { backgroundColor: `${rule.color}15` }]}>
+                    <Ionicons name={rule.icon} size={18} color={rule.color} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.safetyItemTitle}>{rule.title}</Text>
+                    <Text style={styles.safetyItemDesc}>{rule.desc}</Text>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+
+            <Button
+              onPress={() => setSafetyModalVisible(false)}
+              variant="primary"
+              size="md"
+              block
+              style={{ marginTop: 16 }}
+            >
+              Understood & Agree
+            </Button>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
+  safe: { flex: 1, backgroundColor: '#F8FAFC' },
   container: { flex: 1 },
-  content: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: TAB_BAR_CLEARANCE + spacing.xl,
-  },
+  content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.xl },
   headerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.md,
+    alignItems: 'center',
+    marginBottom: spacing.lg,
   },
   pageTitle: {
-    ...typography.display,
     fontSize: 28,
+    fontWeight: '800',
     color: colors.charcoal,
+    letterSpacing: -0.5,
   },
   activeTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 10,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 20,
-  },
-  activeDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  activeTagText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.charcoal,
-  },
-  heroCard: {
-    backgroundColor: '#0F172A',
-    borderRadius: 24,
-    padding: 18,
-    marginBottom: spacing.lg,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    elevation: 6,
+    borderColor: '#E2E8F0',
+  },
+  activeDot: { width: 8, height: 8, borderRadius: 4 },
+  activeTagText: { fontSize: 12, fontWeight: '700', color: colors.charcoal },
+
+  /* Sleek Executive Rider Profile Card */
+  heroCard: {
+    backgroundColor: '#F0FDF4',
+    borderRadius: 20,
+    padding: spacing.md,
+    marginBottom: spacing.xl,
+    borderWidth: 1.5,
+    borderColor: '#BBF7D0',
+    shadowColor: '#059669',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 2,
   },
   heroTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: spacing.md,
+    marginBottom: spacing.md,
   },
-  avatarWrap: {
-    position: 'relative',
-  },
+  avatarWrap: { position: 'relative' },
   onlineBadge: {
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 15,
-    height: 15,
-    borderRadius: 8,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
     borderWidth: 2,
-    borderColor: '#0F172A',
+    borderColor: '#FFFFFF',
   },
-  heroCopy: {
-    flex: 1,
-  },
-  badgeRow: {
+  heroCopy: { flex: 1 },
+  heroNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 4,
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  heroName: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#064E3B',
+    letterSpacing: 0.2,
   },
   verifiedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: 8,
+    gap: 3,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
   verifiedLabel: {
     fontSize: 9.5,
     fontWeight: '800',
+    color: '#059669',
     letterSpacing: 0.5,
-    color: '#10B981',
-  },
-  heroName: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: colors.white,
-    letterSpacing: -0.2,
   },
   phoneRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginTop: 4,
+    marginTop: 3,
   },
   heroPhone: {
     fontSize: 12.5,
-    color: '#94A3B8',
+    color: '#047857',
+    fontWeight: '600',
   },
-  operationalRow: {
+
+  /* Performance Stats Row */
+  statsRow: {
     flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: 10,
-    marginTop: 16,
-  },
-  operationalTile: {
-    flex: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
-    borderRadius: 16,
-    padding: 12,
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: '#BBF7D0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 3,
+    elevation: 1,
   },
-  tileHeader: {
+  statCol: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  statIconRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
+    gap: 4,
   },
-  tileIconWrap: {
-    width: 24,
-    height: 24,
-    borderRadius: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  tileLabel: {
-    fontSize: 9,
+  statVal: {
+    fontSize: 14.5,
     fontWeight: '800',
-    color: '#94A3B8',
-    letterSpacing: 0.5,
+    color: colors.charcoal,
   },
-  tileValue: {
-    fontSize: 13,
+  statLbl: {
+    fontSize: 9.5,
     fontWeight: '700',
-    color: colors.white,
-    letterSpacing: -0.1,
-  },
-  statusValueRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDotSmall: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  tileSub: {
-    fontSize: 10.5,
-    color: '#64748B',
+    color: '#065F46',
     marginTop: 2,
-    fontWeight: '500',
+    letterSpacing: 0.4,
   },
+  statDivider: {
+    width: 1,
+    height: 20,
+    backgroundColor: '#DCFCE7',
+  },
+
+  /* Section Styles */
   sectionHeader: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '800',
     color: '#64748B',
-    letterSpacing: 0.6,
-    marginBottom: 8,
-    marginTop: spacing.md,
-    marginLeft: 4,
+    letterSpacing: 0.8,
+    marginBottom: spacing.xs,
+    marginLeft: spacing.xs,
   },
   cardGroup: {
     backgroundColor: colors.white,
     borderRadius: 18,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.lg,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
+    ...elevation.xs,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.md,
     paddingVertical: 14,
-    gap: 12,
+    gap: spacing.md,
   },
-  rowPressed: {
-    backgroundColor: '#F8FAFC',
-  },
+  rowPressed: { opacity: 0.6 },
   rowIconBox: {
     width: 38,
     height: 38,
-    borderRadius: 12,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowCopy: {
-    flex: 1,
-  },
+  rowCopy: { flex: 1 },
   rowLabel: {
-    fontSize: 15,
-    fontWeight: '600',
+    fontSize: 14.5,
+    fontWeight: '700',
     color: colors.charcoal,
   },
   rowSubtitle: {
     fontSize: 12,
-    color: '#64748B',
+    color: colors.muted,
     marginTop: 2,
   },
   rowValue: {
     fontSize: 13,
+    color: colors.muted,
     fontWeight: '600',
-    color: '#64748B',
-    marginRight: 4,
   },
   divider: {
     height: 1,
     backgroundColor: '#F1F5F9',
-    marginLeft: 62,
+    marginLeft: 50,
   },
+  cleanVersionText: { textAlign: 'center', fontSize: 12, color: '#94A3B8', marginTop: 16, marginBottom: 8 },
   signOutWrap: {
-    marginTop: spacing.xl,
-    alignItems: 'center',
+    marginTop: spacing.md,
   },
   signOutBtn: {
-    alignSelf: 'stretch',
     borderRadius: 14,
   },
-  versionText: {
+
+  /* Edit Name Modal */
+  editNameOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  editNameCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: spacing.lg,
+    ...elevation.md,
+  },
+  editNameHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  editNameTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  editNameCloseBtn: {
+    padding: 4,
+  },
+  editNameSub: {
     fontSize: 12,
-    color: '#94A3B8',
-    marginTop: spacing.md,
-    letterSpacing: 0.2,
+    color: colors.muted,
+    marginBottom: 14,
+    lineHeight: 17,
+  },
+  editNameInput: {
+    height: 48,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.charcoal,
+    backgroundColor: '#F8FAFC',
+    marginBottom: 16,
+  },
+  editNameActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+
+  /* Safety Modal */
+  safetyModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'flex-end',
+  },
+  safetyModalSheet: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: spacing.lg,
+    paddingBottom: 36,
+  },
+  safetyModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 16,
+  },
+  safetyModalIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  safetyModalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  safetyModalSub: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  safetyClosePress: {
+    padding: 4,
+  },
+  safetyItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  safetyItemIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  safetyItemTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  safetyItemDesc: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+    lineHeight: 16,
   },
 });

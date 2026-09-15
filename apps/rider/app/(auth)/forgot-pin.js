@@ -24,7 +24,7 @@ export default function ForgotPin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const valid = looksLikePhoneNumber(phone);
+  const valid = typeof looksLikePhoneNumber === 'function' ? looksLikePhoneNumber(phone) : (phone?.length >= 10);
 
   const handleRequestOtp = async () => {
     if (!valid || loading) return;
@@ -32,8 +32,9 @@ export default function ForgotPin() {
     setError('');
 
     try {
-      const canonicalPhone = toNgPhone(phone);
-      const e164Phone = toE164Ng(phone);
+  const e164Phone = toE164Ng(phone);
+  const valid = looksLikePhoneNumber(e164Phone);
+  const canonicalPhone = toNgPhone(phone);
 
       // 1. Primary path: Use rider-auth Edge Function (runs with service-role, handles all Nigerian phone normalization)
       try {
@@ -152,14 +153,14 @@ export default function ForgotPin() {
               label="Phone number"
               value={phone}
               onChangeText={(t) => {
-                setPhone(String(t).replace(/\D/g, '').slice(0, 11));
+                setPhone(t);
                 setError('');
               }}
-              placeholder="801 234 5678"
+              placeholder="0803 000 0000"
               keyboardType="phone-pad"
-              prefix="+234"
-              maxLength={11}
+              maxLength={16}
             />
+            <Text style={styles.phoneHint}>{e164Phone || '+234 …'}</Text>
 
             {error ? (
               <View style={styles.alert}>

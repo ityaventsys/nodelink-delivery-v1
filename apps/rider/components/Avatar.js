@@ -13,12 +13,12 @@ function initials(name) {
 }
 
 /**
- * @param {'sm'|'md'|'lg'} [size]
+ * @param {'xs'|'sm'|'md'|'lg'} [size]
  * @param {string} [tone] - green | blue | orange
  */
 export function Avatar({ name, size = 'md', tone = 'green', style }) {
-  const dim = { sm: 40, md: 46, lg: 84 }[size] || 46;
-  const fontSize = { sm: 14, md: 16, lg: 28 }[size] || 16;
+  const dim = { xs: 32, sm: 40, md: 46, lg: 84 }[size] || 46;
+  const fontSize = { xs: 12, sm: 14, md: 16, lg: 28 }[size] || 16;
   const bg = { green: colors.green, blue: colors.blue, orange: colors.orange }[tone] || colors.green;
 
   return (

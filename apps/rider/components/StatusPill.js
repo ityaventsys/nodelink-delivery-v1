@@ -16,9 +16,10 @@ const VARIANTS = {
   muted: { bg: colors.surface, fg: colors.muted, dot: colors.muted },
 };
 
-export function StatusPill({ label, variant = 'muted', pulse = false, style }) {
+export function StatusPill({ label, variant = 'muted', pulse = false, size = 'md', style }) {
   const v = VARIANTS[variant] || VARIANTS.muted;
   const scale = useSharedValue(1);
+  const isSm = size === 'sm';
 
   useEffect(() => {
     if (!pulse) {
@@ -38,9 +39,23 @@ export function StatusPill({ label, variant = 'muted', pulse = false, style }) {
   }));
 
   return (
-    <View style={[styles.pill, { backgroundColor: v.bg, borderColor: `${v.fg}33` }, style]}>
-      <Animated.View style={[styles.dot, { backgroundColor: v.dot }, dotStyle]} />
-      <Text style={[styles.text, { color: v.fg }]}>{label}</Text>
+    <View
+      style={[
+        styles.pill,
+        isSm && styles.pillSm,
+        { backgroundColor: v.bg, borderColor: `${v.fg}33` },
+        style,
+      ]}
+    >
+      <Animated.View
+        style={[
+          styles.dot,
+          isSm && styles.dotSm,
+          { backgroundColor: v.dot },
+          dotStyle,
+        ]}
+      />
+      <Text style={[styles.text, isSm && styles.textSm, { color: v.fg }]}>{label}</Text>
     </View>
   );
 }
@@ -56,14 +71,30 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: 6,
   },
+  pillSm: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 12,
+    gap: 4,
+  },
   dot: {
     width: 7,
     height: 7,
     borderRadius: 4,
   },
+  dotSm: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
   text: {
     ...typography.micro,
     letterSpacing: 0.3,
     fontWeight: '700',
+  },
+  textSm: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
 });

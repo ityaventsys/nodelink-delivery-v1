@@ -466,6 +466,14 @@ export async function getUnreadChatCount({ orderId, threadId }) {
 export function subscribeToOrderChat({ threadId, onNewMessage, onMessageUpdate }) {
   if (!threadId) return { unsubscribe: () => {} };
 
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    if (session?.access_token) {
+      try {
+        supabase.realtime.setAuth(session.access_token);
+      } catch (_) {}
+    }
+  });
+
   const channel = supabase
     .channel('order-chat-' + threadId)
     .on(

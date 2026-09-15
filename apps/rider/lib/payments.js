@@ -1,27 +1,240 @@
+import * as SecureStore from 'expo-secure-store';
+import * as FileSystem from 'expo-file-system';
 import { supabase } from './supabaseClient';
 import { createSupportTicket } from './tickets';
 import { session } from './session';
+import { ensureRiderSession } from './authSession';
+
+export const NODELINK_BANK_DETAILS = {
+  bankName: 'Moniepoint Microfinance Bank',
+  accountName: 'NodeLink Logistics Ltd',
+  accountNumber: '8210349912',
+  supportPhone: '+234 800 NODELINK',
+};
+
+export const PLATFORM_FEE_PERCENT = 20; // NodeLink 20% commission
+export const RIDER_SHARE_PERCENT = 80;  // Rider 80% share
+
+export const MAX_DEBT_KOBO = 1_000_000;     // ₦10,000 cash debt cap (suspends cash trips)
+export const WARNING_DEBT_KOBO = 700_000;   // ₦7,000 warning threshold (warns rider)
+
+const REMITTANCES_CACHE_KEY = 'nodelink_rider_remittances_v1';
+const EARNINGS_SUMMARY_CACHE_KEY = 'nodelink_earnings_summary_cache_v1';
 
 /**
- * Formats a kobo value into Nigerian Naira string.
- * Rounds UP to the nearest 100 Naira for clean, professional presentation
- * (e.g. 1,920 becomes 2,000; 1,010 becomes 1,100; 1,500 stays 1,500).
- *
- * @param {number|null|undefined} kobo
- * @returns {string}
+ * Returns this week's Monday in YYYY-MM-DD format.
  */
-export function formatKobo(kobo) {
-  if (kobo == null || !Number.isFinite(Number(kobo))) return '₦ —';
-  const rawNaira = Number(kobo) / 100;
-  // Round up to the nearest 100 Naira
-  const roundedNaira = Math.ceil(rawNaira / 100) * 100;
-  return '₦' + roundedNaira.toLocaleString('en-NG');
+function getMondayDateString() {
+  const d = new Date();
+  const day = d.getDay();
+  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+  const monday = new Date(d.setDate(diff));
+  return monday.toISOString().split('T')[0];
 }
 
 /**
- * Formats a date string into readable Nigerian date/time.
- * @param {string|null|undefined} isoString
+ * Calculates 20% platform commission and 80% rider share using exact
+ * kobo remainder math (no off-by-one errors from independent roundings):
+ *
+ * rider_earning_kobo := price_kobo - round(price_kobo * commission_pct / 100.0)
+ * commission_kobo    := price_kobo - rider_earning_kobo
+ *
+ * @param {number} totalKobo
+ * @param {number} [commissionPct=20]
+ */
+export function calculateOrderSplit(totalKobo, commissionPct = 20) {
+  const total = Math.max(0, Math.round(Number(totalKobo) || 0));
+  const commissionKobo = Math.round((total * commissionPct) / 100.0);
+  const riderEarningKobo = total - commissionKobo;
+  return {
+    totalKobo: total,
+    riderEarningKobo,
+    platformFeeKobo: commissionKobo,
+    commissionKobo,
+    commissionPct,
+  };
+}
+
+/**
+ * Calculates current rider debt and blocking status.
+ * @param {number} outstandingDebtKobo
+ * @param {string|null} [cashSuspendedAt=null]
+ */
+export function getDebtCapStatus(outstandingDebtKobo, cashSuspendedAt = null) {
+  const debt = Math.max(0, Number(outstandingDebtKobo) || 0);
+  // Persisted cash_suspended_at flag enforces hysteresis (must be paid in full to resume)
+  const isBlocked = Boolean(cashSuspendedAt) || debt >= MAX_DEBT_KOBO;
+  const isWarning = debt >= WARNING_DEBT_KOBO && !isBlocked;
+  const remainingRoomKobo = Math.max(0, MAX_DEBT_KOBO - debt);
+
+  return {
+    debtKobo: debt,
+    isBlocked, // Cash trips suspended
+    isWarning,
+    remainingRoomKobo,
+    maxDebtKobo: MAX_DEBT_KOBO,
+    warningDebtKobo: WARNING_DEBT_KOBO,
+    cashSuspendedAt,
+  };
+}
+
+/**
+ * Fetches the rider's earnings summary from portal RPC 'rider_earnings_summary()'.
+ * Returns this week's earnings, lifetime earnings, cash debt, and cash suspension status.
+ * Gracefully falls back to local aggregation if the RPC is still deploying.
+ *
+ * @returns {Promise<{
+ *   lifetime_earned_kobo: number,
+ *   week_start: string,
+ *   week_earned_kobo: number,
+ *   cash_debt_kobo: number,
+ *   cash_debt_limit_kobo: number,
+ *   commission_pct: number,
+ *   cash_suspended_at: string|null,
+ *   isCashSuspended: boolean
+ * }>}
+ */
+export async function fetchRiderEarningsSummary() {
+  await ensureRiderSession().catch(() => {});
+
+  // 1. Try remote RPC
+  try {
+    const { data, error } = await supabase.rpc('rider_earnings_summary');
+    if (!error && data && data.length > 0) {
+      const row = data[0];
+      const summary = {
+        lifetime_earned_kobo: Number(row.lifetime_earned_kobo) || 0,
+        week_start: row.week_start || getMondayDateString(),
+        week_earned_kobo: Number(row.week_earned_kobo) || 0,
+        cash_debt_kobo: Number(row.cash_debt_kobo) || 0,
+        cash_debt_limit_kobo: Number(row.cash_debt_limit_kobo) || MAX_DEBT_KOBO,
+        commission_pct: Number(row.commission_pct) || 20,
+        cash_suspended_at: row.cash_suspended_at || null,
+        isCashSuspended: Boolean(row.cash_suspended_at),
+      };
+
+      try {
+        await SecureStore.setItemAsync(EARNINGS_SUMMARY_CACHE_KEY, JSON.stringify(summary));
+      } catch (_) {}
+
+      return summary;
+    }
+  } catch (rpcErr) {
+    console.warn('[Payments] rider_earnings_summary RPC error, falling back:', rpcErr?.message);
+  }
+
+  // 2. Fallback: Aggregate from local trips & remittances
+  try {
+    const [trips, remittances] = await Promise.all([
+      fetchTripHistory().catch(() => []),
+      getLocalRemittances().catch(() => []),
+    ]);
+
+    const mondayStr = getMondayDateString();
+    const mondayTs = new Date(mondayStr).getTime();
+
+    let lifetimeEarnedKobo = 0;
+    let weekEarnedKobo = 0;
+    let openCashDebtKobo = 0;
+
+    const isCleared = remittances.some((r) => r.status === 'cleared');
+
+    trips.forEach((t) => {
+      const isDelivered = t.order_status === 'delivered';
+      const isCash = t.payment_mode === 'cod' || t.payment_mode === 'cash' || t.payment_method === 'cash';
+      const split = calculateOrderSplit(t.price_kobo);
+
+      if (isDelivered) {
+        lifetimeEarnedKobo += split.riderEarningKobo;
+
+        const tripDate = t.delivered_at || t.updated_at || t.created_at;
+        if (tripDate && new Date(tripDate).getTime() >= mondayTs) {
+          weekEarnedKobo += split.riderEarningKobo;
+        }
+
+        if (isCash && !isCleared) {
+          openCashDebtKobo += split.platformFeeKobo;
+        }
+      }
+    });
+
+    const isSuspended = openCashDebtKobo >= MAX_DEBT_KOBO;
+
+    const computed = {
+      lifetime_earned_kobo: lifetimeEarnedKobo,
+      week_start: mondayStr,
+      week_earned_kobo: weekEarnedKobo,
+      cash_debt_kobo: openCashDebtKobo,
+      cash_debt_limit_kobo: MAX_DEBT_KOBO,
+      commission_pct: 20,
+      cash_suspended_at: isSuspended ? new Date().toISOString() : null,
+      isCashSuspended: isSuspended,
+    };
+
+    return computed;
+  } catch (_) {}
+
+  // 3. Fallback to cached summary
+  try {
+    const cached = await SecureStore.getItemAsync(EARNINGS_SUMMARY_CACHE_KEY);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch (_) {}
+
+  return {
+    lifetime_earned_kobo: 0,
+    week_start: getMondayDateString(),
+    week_earned_kobo: 0,
+    cash_debt_kobo: 0,
+    cash_debt_limit_kobo: MAX_DEBT_KOBO,
+    commission_pct: 20,
+    cash_suspended_at: null,
+    isCashSuspended: false,
+  };
+}
+
+/**
+ * Calculates current outstanding COD debt and debt cap status for the signed-in rider.
+ */
+export async function getRiderDebtStatus() {
+  try {
+    const summary = await fetchRiderEarningsSummary();
+    return getDebtCapStatus(summary.cash_debt_kobo, summary.cash_suspended_at);
+  } catch {
+    return getDebtCapStatus(0);
+  }
+}
+
+/**
+ * Formats a kobo value into Nigerian Naira string.
+ * Pure Naira numbers (₦), never percentage strings.
+ *
+ * @param {number|null|undefined} kobo
+ * @param {boolean} showSign
  * @returns {string}
+ */
+export function formatNaira(kobo, showSign = false) {
+  if (kobo == null || !Number.isFinite(Number(kobo))) return '₦0';
+  const num = Number(kobo) / 100;
+  const isNegative = num < 0;
+  const formatted = Math.abs(num).toLocaleString('en-NG', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  });
+
+  if (isNegative) return `-₦${formatted}`;
+  if (showSign && num > 0) return `+₦${formatted}`;
+  return `₦${formatted}`;
+}
+
+/** Legacy formatKobo helper */
+export function formatKobo(kobo) {
+  return formatNaira(kobo);
+}
+
+/**
+ * Formats a date string into readable Nigerian date.
  */
 export function formatTripDate(isoString) {
   if (!isoString) return '';
@@ -45,49 +258,140 @@ export function formatTripTime(isoString) {
 }
 
 /**
- * Fetches all orders ever assigned to the currently authenticated rider.
- * Server identifies the rider via auth session (auth.uid()).
- *
- * @returns {Promise<Array<{
- *   order_id: string,
- *   dropoff_label: string,
- *   order_status: string,
- *   price_kobo: number,
- *   rider_earning_kobo: number | null,
- *   payment_status: 'unpaid' | 'paid',
- *   paid_at: string | null,
- *   confirmed_by_rider_at: string | null,
- *   created_at: string
- * }>>}
+ * Loads cached remittances from SecureStore.
  */
-export async function fetchTripHistory() {
-  const { data, error } = await supabase.rpc('my_trip_history');
-
-  if (error) {
-    const msg = (error.message || '').toLowerCase();
-    // When no JWT or active session is bound, return an empty array
-    if (
-      msg.includes('no authenticated rider session') ||
-      msg.includes('jwt') ||
-      msg.includes('not found') ||
-      error.code === 'PGRST116' ||
-      error.code === '42501'
-    ) {
-      return [];
-    }
-    throw new Error(error.message || 'Could not fetch your trip history.');
+export async function getLocalRemittances() {
+  try {
+    const raw = await SecureStore.getItemAsync(REMITTANCES_CACHE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
   }
-
-  return Array.isArray(data) ? data : [];
 }
 
 /**
- * Rider confirms receipt of payout for an order.
- * @param {string} orderId
- * @returns {Promise<{ ok: boolean }>}
+ * Saves cached remittances to SecureStore.
+ */
+async function saveLocalRemittances(list) {
+  try {
+    await SecureStore.setItemAsync(REMITTANCES_CACHE_KEY, JSON.stringify(list));
+  } catch (_) {}
+}
+
+/**
+ * Fetches trip history using portal RPC 'rider_earnings_history'
+ * or fallback direct orders query. Enriched with exact kobo remainder calculations
+ * and payment_method ('cash' | 'online').
+ *
+ * @param {string} [pFrom] - Optional ISO date string YYYY-MM-DD
+ * @param {string} [pTo] - Optional ISO date string YYYY-MM-DD
+ * @returns {Promise<Array>}
+ */
+export async function fetchTripHistory(pFrom, pTo) {
+  await ensureRiderSession().catch(() => {});
+
+  // 1. Try portal RPC rider_earnings_history
+  try {
+    const params = {};
+    if (pFrom) params.p_from = pFrom;
+    if (pTo) params.p_to = pTo;
+
+    const { data, error } = await supabase.rpc('rider_earnings_history', params);
+    if (!error && Array.isArray(data) && data.length > 0) {
+      return data.map((row) => {
+        const split = calculateOrderSplit(row.price_kobo);
+        const isCash = row.payment_method === 'cash';
+        return {
+          order_id: row.order_id,
+          reference_id: row.reference || row.order_id?.slice(0, 8).toUpperCase(),
+          dropoff_label: row.dropoff_address || row.dropoff_label || 'Delivery destination',
+          order_status: 'delivered',
+          price_kobo: Number(row.price_kobo) || 0,
+          commission_kobo: row.commission_kobo != null ? Number(row.commission_kobo) : split.commissionKobo,
+          platform_fee_kobo: row.commission_kobo != null ? Number(row.commission_kobo) : split.commissionKobo,
+          rider_earning_kobo: row.rider_earning_kobo != null ? Number(row.rider_earning_kobo) : split.riderEarningKobo,
+          payment_method: row.payment_method || (isCash ? 'cash' : 'online'),
+          payment_mode: isCash ? 'cod' : 'prepay',
+          payment_status: isCash ? 'paid' : 'paid',
+          delivered_at: row.delivered_at || row.updated_at,
+          created_at: row.delivered_at || row.created_at || new Date().toISOString(),
+        };
+      });
+    }
+  } catch (_) {}
+
+  // 2. Fallback: Query my_trip_history or orders directly
+  let trips = [];
+  try {
+    const { data, error } = await supabase.rpc('my_trip_history');
+    if (!error && Array.isArray(data)) {
+      trips = data;
+    }
+  } catch (_) {}
+
+  let ordersMap = {};
+  try {
+    const { data: ords } = await supabase
+      .from('orders')
+      .select('id, reference, reference_id, payment_method, payment_mode, price_kobo, status, dropoff_label, dropoff_address, created_at, updated_at')
+      .order('created_at', { ascending: false })
+      .limit(60);
+
+    if (Array.isArray(ords)) {
+      ords.forEach((o) => {
+        ordersMap[o.id] = o;
+      });
+
+      if (trips.length === 0) {
+        trips = ords.map((o) => {
+          const split = calculateOrderSplit(o.price_kobo);
+          const isCash = o.payment_method === 'cash' || o.payment_mode === 'cash' || o.payment_mode === 'pod';
+          return {
+            order_id: o.id,
+            dropoff_label: o.dropoff_label || o.dropoff_address || 'Delivery destination',
+            order_status: o.status,
+            price_kobo: o.price_kobo,
+            rider_earning_kobo: split.riderEarningKobo,
+            payment_status: o.status === 'delivered' ? 'unpaid' : 'unpaid',
+            paid_at: null,
+            confirmed_by_rider_at: null,
+            created_at: o.created_at,
+            payment_method: isCash ? 'cash' : 'online',
+          };
+        });
+      }
+    }
+  } catch (_) {}
+
+  return trips.map((t) => {
+    const ordMeta = ordersMap[t.order_id] || {};
+    const isCash =
+      ordMeta.payment_method === 'cash' ||
+      t.payment_method === 'cash' ||
+      ordMeta.payment_mode === 'pod' ||
+      ordMeta.payment_mode === 'cash' ||
+      t.payment_mode === 'pod' ||
+      t.payment_mode === 'cash';
+
+    const split = calculateOrderSplit(t.price_kobo);
+
+    return {
+      ...t,
+      reference_id: ordMeta.reference || ordMeta.reference_id || t.order_id?.slice(0, 8).toUpperCase(),
+      payment_method: isCash ? 'cash' : 'online',
+      payment_mode: isCash ? 'cod' : 'prepay',
+      platform_fee_kobo: split.platformFeeKobo,
+      rider_earning_kobo: t.rider_earning_kobo || split.riderEarningKobo,
+    };
+  });
+}
+
+/**
+ * Rider confirms receipt of payout for an order (Online/Prepay flow).
  */
 export async function confirmOrderPayment(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
+  await ensureRiderSession().catch(() => {});
 
   const { data, error } = await supabase.rpc('confirm_order_payment_received', {
     p_order_id: orderId,
@@ -103,14 +407,11 @@ export async function confirmOrderPayment(orderId) {
 /**
  * Rider reports payment delay for an order.
  * Creates an urgent support ticket.
- *
- * @param {string} orderId
- * @param {string} reason
- * @returns {Promise<{ ok: boolean, ticket_id: string }>}
  */
 export async function reportPaymentDelay(orderId, reason) {
   if (!orderId) throw new Error('Order ID is required.');
   if (!reason || !reason.trim()) throw new Error('A reason for the payment delay report is required.');
+  await ensureRiderSession().catch(() => {});
 
   const { data, error } = await supabase.rpc('report_payment_delay', {
     p_order_id: orderId,
@@ -118,10 +419,8 @@ export async function reportPaymentDelay(orderId, reason) {
   });
 
   if (error) {
-    // Fallback directly to creating a support ticket in public.support_tickets
     try {
       const sess = await session.get().catch(() => null);
-
       const ticket = await createSupportTicket({
         riderId: sess?.riderId,
         riderName: sess?.name,
@@ -132,7 +431,6 @@ export async function reportPaymentDelay(orderId, reason) {
         description: reason.trim(),
         priority: 'urgent',
       });
-
       return { ok: true, ticket_id: ticket?.id };
     } catch (fallbackErr) {
       throw new Error(fallbackErr.message || error.message || 'Could not submit payment delay report.');
@@ -140,4 +438,80 @@ export async function reportPaymentDelay(orderId, reason) {
   }
 
   return data;
+}
+
+/**
+ * Submits a remittance payment proof (bank transfer receipt) for open COD debt.
+ */
+export async function submitRemittanceProof({
+  amountNaira,
+  receiptUri,
+  receiptName,
+  receiptMime,
+  notes = '',
+}) {
+  await ensureRiderSession().catch(() => {});
+  const sess = await session.get();
+  const riderId = sess?.riderId;
+
+  const amountKobo = Math.round(Number(amountNaira) * 100);
+  if (!amountKobo || amountKobo <= 0) {
+    throw new Error('A valid remittance amount is required.');
+  }
+  if (!receiptUri) {
+    throw new Error('Please upload a screenshot or photo of your payment receipt.');
+  }
+
+  let receiptUrl = null;
+  try {
+    const ext = receiptName?.includes('.') ? receiptName.split('.').pop() : 'jpg';
+    const cleanFileName = `remit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const storagePath = `remittances/${riderId || 'general'}/${cleanFileName}`;
+
+    const base64 = await FileSystem.readAsStringAsync(receiptUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    const uploadRes = await supabase.functions.invoke('rider-auth', {
+      body: {
+        action: 'upload_chat_attachment',
+        bucket: 'rider-documents',
+        path: storagePath,
+        base64,
+        contentType: receiptMime || 'image/jpeg',
+      },
+    });
+
+    if (!uploadRes.error && uploadRes.data?.ok) {
+      receiptUrl = uploadRes.data.signedUrl || uploadRes.data.path;
+    }
+  } catch (upErr) {
+    console.warn('[Payments] Receipt upload notice:', upErr.message);
+  }
+
+  const remittanceRecord = {
+    id: `rem_${Date.now()}`,
+    rider_id: riderId,
+    amount_kobo: amountKobo,
+    receipt_url: receiptUrl || receiptUri,
+    receipt_name: receiptName,
+    notes: notes.trim(),
+    status: 'pending', // 'pending' | 'cleared'
+    created_at: new Date().toISOString(),
+  };
+
+  try {
+    await supabase.from('rider_remittances').insert({
+      rider_id: riderId,
+      amount_kobo: amountKobo,
+      receipt_url: receiptUrl,
+      notes: notes.trim(),
+      status: 'pending',
+    });
+  } catch (_) {}
+
+  const localList = await getLocalRemittances();
+  await saveLocalRemittances([remittanceRecord, ...localList]);
+
+  return remittanceRecord;
 }

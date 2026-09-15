@@ -9,44 +9,74 @@ import {
   Alert,
   Modal,
   TextInput,
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { ORDER_STATUS_LABELS } from '@nodelink/shared';
+import * as Haptics from 'expo-haptics';
+import * as DocumentPicker from 'expo-document-picker';
 import { colors, spacing, radius, typography, icons, elevation } from '../lib/theme';
 import { Button } from '../components/Button';
 import { StatusPill } from '../components/StatusPill';
 import { EmptyState } from '../components/EmptyState';
 import { JobCardSkeleton } from '../components/Skeleton';
 import {
+  fetchRiderEarningsSummary,
   fetchTripHistory,
   confirmOrderPayment,
   reportPaymentDelay,
-  formatKobo,
+  submitRemittanceProof,
+  getLocalRemittances,
+  formatNaira,
   formatTripDate,
   formatTripTime,
+  calculateOrderSplit,
+  MAX_DEBT_KOBO,
+  WARNING_DEBT_KOBO,
+  NODELINK_BANK_DETAILS,
 } from '../lib/payments';
+import { getDeclinedAndCancelledTrips, formatOrderRef, fetchRiderOrderHistory } from '../lib/orders';
 
-const FILTER_TABS = [
-  { key: 'all', label: 'All Trips' },
-  { key: 'unpaid', label: 'Unpaid' },
-  { key: 'paid', label: 'Paid' },
-  { key: 'confirmed', label: 'Confirmed' },
+const MAIN_TABS = [
+  { key: 'completed', label: 'Completed' },
+  { key: 'declined', label: 'Declined' },
+  { key: 'ignored', label: 'Ignored' },
+  { key: 'remittances', label: 'Remittances' },
+];
+
+const COMPLETED_FILTERS = [
+  { key: 'all', label: 'All Completed' },
+  { key: 'cod', label: 'Cash (COD)' },
+  { key: 'online', label: 'Online Paid' },
 ];
 
 export default function TripsScreen() {
+  const [summary, setSummary] = useState(null);
   const [trips, setTrips] = useState([]);
+  const [remittances, setRemittances] = useState([]);
+  const [declinedTrips, setDeclinedTrips] = useState([]);
+  const [ignoredTrips, setIgnoredTrips] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState('');
-  const [selectedFilter, setSelectedFilter] = useState('all');
 
-  // Confirmation button loading map: { [orderId]: boolean }
+  // Primary Tab: 'completed' | 'declined' | 'remittances'
+  const [mainTab, setMainTab] = useState('completed');
+  // Sub-filter for completed trips: 'all' | 'cod' | 'online'
+  const [completedFilter, setCompletedFilter] = useState('all');
+
   const [confirmingMap, setConfirmingMap] = useState({});
+
+  // Remittance Proof Modal state
+  const [remitModalVisible, setRemitModalVisible] = useState(false);
+  const [remitAmount, setRemitAmount] = useState('');
+  const [receiptFile, setReceiptFile] = useState(null);
+  const [remitNote, setRemitNote] = useState('');
+  const [submittingRemit, setSubmittingRemit] = useState(false);
+  const [remitError, setRemitError] = useState('');
+  const [copySuccess, setCopySuccess] = useState(false);
 
   // Report delay modal state
   const [delayModalOrder, setDelayModalOrder] = useState(null);
@@ -54,13 +84,43 @@ export default function TripsScreen() {
   const [delaySubmitting, setDelaySubmitting] = useState(false);
   const [delayError, setDelayError] = useState('');
 
-  const loadTrips = useCallback(async () => {
+  const loadData = useCallback(async () => {
     setFetchError('');
     try {
-      const data = await fetchTripHistory();
-      setTrips(data);
+      const [sumData, tripsData, remData, declinedData, serverHistory] = await Promise.all([
+        fetchRiderEarningsSummary().catch(() => null),
+        fetchTripHistory().catch(() => []),
+        getLocalRemittances().catch(() => []),
+        getDeclinedAndCancelledTrips().catch(() => []),
+        fetchRiderOrderHistory().catch(() => []),
+      ]);
+      if (sumData) setSummary(sumData);
+      setRemittances(remData);
+
+      // Merge server-driven order history if available
+      if (serverHistory && serverHistory.length > 0) {
+        const sCompleted = serverHistory.filter((x) => x.outcome === 'completed');
+        const sDeclined = serverHistory.filter((x) => x.outcome === 'declined');
+        const sIgnored = serverHistory.filter((x) => x.outcome === 'ignored');
+
+        setTrips(sCompleted.length > 0 ? sCompleted : tripsData);
+
+        // Merge local declined + server declined
+        const mergedDeclined = [...sDeclined];
+        declinedData.forEach((ld) => {
+          if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
+            mergedDeclined.push(ld);
+          }
+        });
+        setDeclinedTrips(mergedDeclined);
+        setIgnoredTrips(sIgnored);
+      } else {
+        setTrips(tripsData);
+        setDeclinedTrips(declinedData);
+        setIgnoredTrips([]);
+      }
     } catch (err) {
-      setFetchError(err?.message || 'Could not load trip history');
+      setFetchError(err?.message || 'Could not load earnings records');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -68,49 +128,117 @@ export default function TripsScreen() {
   }, []);
 
   useEffect(() => {
-    loadTrips();
-  }, [loadTrips]);
+    loadData();
+  }, [loadData]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    loadTrips();
-  }, [loadTrips]);
+    loadData();
+  }, [loadData]);
 
-  const handleConfirmPayment = (trip) => {
-    Alert.alert(
-      'Confirm payment received',
-      `Have you received your payout of ${formatKobo(
-        trip.rider_earning_kobo
-      )} for this delivery? Once confirmed, this cannot be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Yes, I received it',
-          style: 'default',
-          onPress: async () => {
-            setConfirmingMap((prev) => ({ ...prev, [trip.order_id]: true }));
-            try {
-              await confirmOrderPayment(trip.order_id);
-              // Optimistically update local trip row
-              setTrips((prev) =>
-                prev.map((t) =>
-                  t.order_id === trip.order_id
-                    ? { ...t, confirmed_by_rider_at: new Date().toISOString() }
-                    : t
-                )
-              );
-              Alert.alert('Payment confirmed', 'Thank you for confirming receipt of payment.');
-            } catch (err) {
-              Alert.alert('Could not confirm payment', err?.message || 'Please try again later.');
-            } finally {
-              setConfirmingMap((prev) => ({ ...prev, [trip.order_id]: false }));
-            }
-          },
-        },
-      ]
-    );
+  // Copy Bank Details
+  const handleCopyAccount = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        navigator.clipboard.writeText(NODELINK_BANK_DETAILS.accountNumber);
+      } else {
+        const { Clipboard } = require('react-native');
+        if (Clipboard?.setString) {
+          Clipboard.setString(NODELINK_BANK_DETAILS.accountNumber);
+        }
+      }
+    } catch (_) {}
+    setCopySuccess(true);
+    setTimeout(() => setCopySuccess(false), 2500);
   };
 
+  // Pick Receipt Document
+  const handlePickReceipt = async () => {
+    Haptics.selectionAsync().catch(() => {});
+    setRemitError('');
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ['image/*', 'application/pdf'],
+        copyToCacheDirectory: true,
+      });
+      if (!res.canceled && res.assets && res.assets.length > 0) {
+        const file = res.assets[0];
+        setReceiptFile({
+          uri: file.uri,
+          name: file.name || 'receipt.jpg',
+          mimeType: file.mimeType || 'image/jpeg',
+          size: file.size,
+        });
+      }
+    } catch (err) {
+      setRemitError('Could not select receipt file. Please try again.');
+    }
+  };
+
+  // Submit Remittance Proof
+  const handleSubmitRemittance = async () => {
+    const amountVal = parseFloat(remitAmount);
+    if (!amountVal || amountVal <= 0) {
+      setRemitError('Please enter a valid amount to remit.');
+      return;
+    }
+    if (!receiptFile) {
+      setRemitError('Please attach a screenshot of your bank transfer.');
+      return;
+    }
+
+    setSubmittingRemit(true);
+    setRemitError('');
+    try {
+      const newRemittance = await submitRemittanceProof({
+        amountNaira: amountVal,
+        receiptUri: receiptFile.uri,
+        notes: remitNote.trim(),
+      });
+      setRemittances((prev) => [newRemittance, ...prev]);
+      setRemitModalVisible(false);
+      setReceiptFile(null);
+      setRemitAmount('');
+      setRemitNote('');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Alert.alert(
+        'Remittance Submitted',
+        'Your transfer receipt has been uploaded and is under review. Your debt balance will update once verified by finance.'
+      );
+      loadData();
+    } catch (err) {
+      setRemitError(err?.message || 'Could not submit remittance. Please check your connection.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    } finally {
+      setSubmittingRemit(false);
+    }
+  };
+
+  // Confirm Payout Received (for Online / Prepaid Orders)
+  const handleConfirmPayment = async (trip) => {
+    const orderId = trip.order_id;
+    if (!orderId || confirmingMap[orderId]) return;
+
+    setConfirmingMap((prev) => ({ ...prev, [orderId]: true }));
+    try {
+      await confirmOrderPayment(orderId);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setTrips((prev) =>
+        prev.map((t) =>
+          t.order_id === orderId
+            ? { ...t, confirmed_by_rider_at: new Date().toISOString(), payment_status: 'paid' }
+            : t
+        )
+      );
+    } catch (err) {
+      Alert.alert('Confirmation Error', err?.message || 'Could not confirm payout receipt.');
+    } finally {
+      setConfirmingMap((prev) => ({ ...prev, [orderId]: false }));
+    }
+  };
+
+  // Open Delay Report Modal
   const handleOpenDelayModal = (trip) => {
     setDelayModalOrder(trip);
     setDelayNote('');
@@ -118,91 +246,62 @@ export default function TripsScreen() {
   };
 
   const handleCloseDelayModal = () => {
-    if (delaySubmitting) return;
     setDelayModalOrder(null);
     setDelayNote('');
     setDelayError('');
   };
 
-  const handleSubmitDelayReport = async () => {
-    if (!delayModalOrder) return;
-    if (!delayNote.trim() || delayNote.trim().length < 5) {
-      setDelayError('Please explain the payment delay (at least 5 characters).');
-      return;
-    }
-
+  // Submit Delay Report
+  const handleSubmitDelay = async () => {
+    if (!delayModalOrder?.order_id) return;
     setDelaySubmitting(true);
     setDelayError('');
     try {
-      const res = await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
-      handleCloseDelayModal();
+      await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       Alert.alert(
-        'Payment Dispute Ticket Opened',
-        'An urgent support ticket has been opened with NodeLink operations and your service node agent.',
-        [
-          { text: 'Done', style: 'cancel' },
-          {
-            text: 'Open Ticket Chat',
-            onPress: () => {
-              if (res?.ticket_id) {
-                router.push({
-                  pathname: '/ticket-detail',
-                  params: { ticketId: res.ticket_id },
-                });
-              } else {
-                router.push('/support');
-              }
-            },
-          },
-        ]
+        'Dispute Logged',
+        'NodeLink Finance support has been alerted to review the payout for this delivery.'
       );
+      handleCloseDelayModal();
     } catch (err) {
-      setDelayError(err?.message || 'Could not submit report. Please try again.');
+      setDelayError(err?.message || 'Could not report payment issue.');
     } finally {
       setDelaySubmitting(false);
     }
   };
 
-  const filteredTrips = useMemo(() => {
-    if (selectedFilter === 'unpaid') {
-      return trips.filter((t) => t.payment_status === 'unpaid');
-    }
-    if (selectedFilter === 'paid') {
-      return trips.filter((t) => t.payment_status === 'paid' && !t.confirmed_by_rider_at);
-    }
-    if (selectedFilter === 'confirmed') {
-      return trips.filter((t) => Boolean(t.confirmed_by_rider_at));
-    }
-    return trips;
-  }, [trips, selectedFilter]);
-
-  const earningsStats = useMemo(() => {
-    let totalKobo = 0;
-    let pendingKobo = 0;
-    let confirmedCount = 0;
-
-    trips.forEach((t) => {
-      const earning = t.rider_earning_kobo || (t.price_kobo ? Math.round(t.price_kobo * 0.8) : 0);
-      totalKobo += earning;
-      if (t.payment_status === 'unpaid' || !t.confirmed_by_rider_at) {
-        pendingKobo += earning;
-      }
-      if (t.confirmed_by_rider_at) {
-        confirmedCount += 1;
-      }
-    });
-
-    return {
-      totalFormatted: formatKobo(totalKobo),
-      pendingFormatted: formatKobo(pendingKobo),
-      totalTrips: trips.length,
-      confirmedCount,
-    };
+  // Filtered Completed Trips
+  const completedTrips = useMemo(() => {
+    return trips.filter((t) => t.order_status === 'delivered' || t.status === 'delivered');
   }, [trips]);
+
+  const filteredCompletedTrips = useMemo(() => {
+    if (completedFilter === 'cod') {
+      return completedTrips.filter(
+        (t) => t.payment_method === 'cash' || t.payment_mode === 'cod' || t.payment_mode === 'cash' || t.payment_mode === 'pod'
+      );
+    }
+    if (completedFilter === 'online') {
+      return completedTrips.filter(
+        (t) => t.payment_method === 'online' || t.payment_mode === 'prepay' || t.payment_mode === 'online'
+      );
+    }
+    return completedTrips;
+  }, [completedTrips, completedFilter]);
+
+  // Derived financial stats
+  const weekEarnedFormatted = summary ? formatNaira(summary.week_earned_kobo) : formatNaira(0);
+  const lifetimeEarnedFormatted = summary ? formatNaira(summary.lifetime_earned_kobo) : formatNaira(0);
+  const cashDebtKobo = summary ? summary.cash_debt_kobo : 0;
+  const cashDebtFormatted = formatNaira(cashDebtKobo);
+  const isCashSuspended = Boolean(summary?.cash_suspended_at);
+  const isDebtWarning = !isCashSuspended && cashDebtKobo >= WARNING_DEBT_KOBO;
+  const debtProgress = Math.min(1, Math.max(0, cashDebtKobo / MAX_DEBT_KOBO));
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      {/* Top Header */}
+      {/* HEADER */}
       <View style={styles.topHeader}>
         <Pressable
           onPress={() => router.back()}
@@ -214,28 +313,49 @@ export default function TripsScreen() {
           <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
         </Pressable>
         <View style={styles.topTitles}>
-          <Text style={styles.screenTitle}>Payments & Trips</Text>
-          <Text style={styles.screenSubtitle}>Your delivery history & payouts</Text>
+          <Text style={styles.screenTitle}>Earnings & Remittance</Text>
+          <Text style={styles.screenSubtitle}>Your earnings, payouts & commission remittances</Text>
         </View>
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.tabBar}>
-        {FILTER_TABS.map((tab) => {
-          const active = selectedFilter === tab.key;
+      {/* PRIMARY SEGMENT TABS: COMPLETED | DECLINED | REMITTANCES */}
+      <View style={styles.primaryTabContainer}>
+        {MAIN_TABS.map((tab) => {
+          const active = mainTab === tab.key;
+          const count =
+            tab.key === 'completed'
+              ? completedTrips.length
+              : tab.key === 'declined'
+              ? declinedTrips.length
+              : remittances.length;
+
           return (
             <Pressable
               key={tab.key}
-              onPress={() => setSelectedFilter(tab.key)}
-              style={[styles.tabItem, active && styles.tabItemActive]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setMainTab(tab.key);
+              }}
+              style={[styles.primaryTabBtn, active && styles.primaryTabBtnActive]}
+              accessibilityRole="button"
+              accessibilityLabel={`${tab.label} tab`}
             >
-              <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{tab.label}</Text>
+              <Text style={[styles.primaryTabText, active && styles.primaryTabTextActive]}>
+                {tab.label}
+              </Text>
+              {count > 0 ? (
+                <View style={[styles.primaryTabBadge, active && styles.primaryTabBadgeActive]}>
+                  <Text style={[styles.primaryTabBadgeText, active && styles.primaryTabBadgeTextActive]}>
+                    {count}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           );
         })}
       </View>
 
-      {/* Content Body */}
+      {/* MAIN SCROLL CONTAINER */}
       <ScrollView
         style={styles.container}
         contentContainerStyle={styles.content}
@@ -244,548 +364,1607 @@ export default function TripsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.green} />
         }
       >
-        {/* Liquid Glass Hero Earnings Card */}
-        <View style={styles.heroCard}>
-          <View style={styles.heroAtmosphere} />
-          <View style={styles.heroTop}>
-            <View>
-              <Text style={styles.heroLabel}>LIFETIME PAYOUT</Text>
-              <Text style={styles.heroAmount}>{earningsStats.totalFormatted}</Text>
-            </View>
-            <View style={styles.heroBadge}>
-              <Ionicons name="bicycle" size={13} color={colors.green} />
-              <Text style={styles.heroBadgeText}>{earningsStats.totalTrips} runs</Text>
-            </View>
-          </View>
-          <View style={styles.heroDivider} />
-          <View style={styles.heroBottomRow}>
-            <View style={styles.heroStatItem}>
-              <Text style={styles.heroStatLabel}>Unconfirmed / Pending</Text>
-              <Text style={styles.heroStatValue}>{earningsStats.pendingFormatted}</Text>
-            </View>
-            <View style={styles.heroStatItem}>
-              <Text style={styles.heroStatLabel}>Confirmed Received</Text>
-              <Text style={[styles.heroStatValue, { color: colors.green }]}>
-                {earningsStats.confirmedCount} completed
-              </Text>
-            </View>
-          </View>
-        </View>
-
         {fetchError ? (
-          <View style={styles.errorBanner}>
-            <View style={styles.errorRow}>
-              <Ionicons name={icons.alert} size={20} color={colors.danger} />
-              <View style={styles.errorCopy}>
-                <Text style={styles.errorTitle}>Unable to load trips</Text>
-                <Text style={styles.errorDetail}>{fetchError}</Text>
-              </View>
-            </View>
-            <Button
-              onPress={loadTrips}
-              size="sm"
-              variant="ghost"
-              style={styles.retryBtn}
-            >
-              Try again
-            </Button>
+          <View style={styles.errorCard}>
+            <Ionicons name="alert-circle-outline" size={20} color={colors.danger} />
+            <Text style={styles.errorText}>{fetchError}</Text>
+            <Button onPress={loadData} size="sm" variant="ghost">Retry</Button>
           </View>
         ) : null}
 
         {loading ? (
-          <View>
-            <JobCardSkeleton />
+          <View style={{ gap: 12 }}>
             <JobCardSkeleton />
             <JobCardSkeleton />
           </View>
-        ) : !fetchError && filteredTrips.length === 0 ? (
-          <EmptyState
-            icon="receipt-outline"
-            iconColor={colors.muted}
-            title={
-              selectedFilter === 'all'
-                ? 'No trip history yet'
-                : `No ${selectedFilter} trips found`
-            }
-            body={
-              selectedFilter === 'all'
-                ? 'Completed and assigned orders will appear here along with their payout status.'
-                : `You do not have any orders matching the "${selectedFilter}" filter right now.`
-            }
-          />
-        ) : (
-          filteredTrips.map((trip) => {
-            const isDelivered = trip.order_status === 'delivered';
-            const isPaid = trip.payment_status === 'paid';
-            const isConfirmed = Boolean(trip.confirmed_by_rider_at);
-            const isConfirming = Boolean(confirmingMap[trip.order_id]);
-
-            const orderStatusLabel =
-              ORDER_STATUS_LABELS[trip.order_status] ||
-              trip.order_status.replace(/_/g, ' ');
-
-            return (
-              <View key={trip.order_id} style={styles.card}>
-                {/* Card Header: Dropoff label & date */}
-                <View style={styles.cardHeader}>
-                  <View style={styles.cardTitleWrap}>
-                    <View style={styles.destRow}>
-                      <Ionicons name={icons.dropoff} size={15} color={colors.orange} />
-                      <Text style={styles.destLabel} numberOfLines={2}>
-                        {trip.dropoff_label || 'Delivery destination'}
-                      </Text>
-                    </View>
-                    <Text style={styles.tripDate}>
-                      {formatTripDate(trip.created_at)} · {formatTripTime(trip.created_at)}
-                    </Text>
-                  </View>
-
-                  <StatusPill
-                    label={orderStatusLabel}
-                    variant={
-                      isDelivered ? 'green' : trip.order_status === 'cancelled' ? 'muted' : 'orange'
-                    }
-                  />
-                </View>
-
-                {/* Financial breakdown */}
-                <View style={styles.pricingBox}>
-                  <View style={styles.priceRow}>
-                    <Text style={styles.priceMetaLabel}>Order Total</Text>
-                    <Text style={styles.priceFull}>{formatKobo(trip.price_kobo)}</Text>
-                  </View>
-                  <View style={styles.divider} />
-                  <View style={styles.priceRow}>
-                    <View>
-                      <Text style={styles.earningLabel}>Rider Earning</Text>
-                      {!isDelivered ? (
-                        <Text style={styles.earningNote}>Calculated upon delivery</Text>
-                      ) : null}
-                    </View>
-                    <Text style={styles.earningValue}>
-                      {isDelivered ? formatKobo(trip.rider_earning_kobo) : 'Pending delivery'}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Payment Status / Confirmation Section */}
-                <View style={styles.paymentSection}>
-                  {isConfirmed ? (
-                    <View style={styles.confirmedRow}>
-                      <Ionicons name={icons.check} size={16} color={colors.green} />
-                      <Text style={styles.confirmedText}>
-                        Payment confirmed received
-                        {trip.confirmed_by_rider_at
-                          ? ` · ${formatTripDate(trip.confirmed_by_rider_at)}`
-                          : ''}
-                      </Text>
-                    </View>
-                  ) : isPaid ? (
-                    <View style={styles.paidActions}>
-                      <View style={styles.paidNotice}>
-                        <Ionicons name="cash-outline" size={16} color={colors.blue} />
-                        <Text style={styles.paidNoticeText}>
-                          Paid by NodeLink Billing
-                          {trip.paid_at ? ` (${formatTripDate(trip.paid_at)})` : ''}
-                        </Text>
-                      </View>
-                      <Button
-                        onPress={() => handleConfirmPayment(trip)}
-                        loading={isConfirming}
-                        disabled={isConfirming}
-                        size="md"
-                        variant="primary"
-                        block
-                        style={styles.confirmBtn}
-                      >
-                        I received this payment
-                      </Button>
-                    </View>
-                  ) : (
-                    <View style={styles.unpaidBox}>
-                      <View style={styles.unpaidNotice}>
-                        <Ionicons name="time-outline" size={15} color={colors.muted} />
-                        <Text style={styles.unpaidNoticeText}>
-                          Payout pending from Admin / Billing
-                        </Text>
-                      </View>
-                      {isDelivered ? (
-                        <Pressable
-                          onPress={() => handleOpenDelayModal(trip)}
-                          hitSlop={8}
-                          style={styles.delayLink}
-                        >
-                          <Ionicons name="flag-outline" size={14} color={colors.orange} />
-                          <Text style={styles.delayLinkText}>Report payment delay</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  )}
+        ) : mainTab === 'completed' ? (
+          /* ============================================================ */
+          /* TAB 1: COMPLETED TRIPS & EARNINGS (BOLT STANDARD)           */
+          /* ============================================================ */
+          <>
+            {/* 1. THIS WEEK'S EARNINGS HERO CARD (BOLT STYLE) */}
+            <View style={styles.earningsHeroCard}>
+              <View style={styles.heroEarningsHeader}>
+                <Text style={styles.heroEarningsLabel}>THIS WEEK'S EARNINGS</Text>
+                <View style={styles.heroRunsBadge}>
+                  <Ionicons name="bicycle" size={13} color="#059669" />
+                  <Text style={styles.heroRunsBadgeText}>{completedTrips.length} runs completed</Text>
                 </View>
               </View>
-            );
-          })
-        )}
-      </ScrollView>
+              <Text style={styles.heroEarningsAmount}>{weekEarnedFormatted}</Text>
+              <Text style={styles.heroEarningsHint}>
+                Week starting {summary?.week_start ? formatTripDate(summary.week_start) : 'This week'} • Rider Share
+              </Text>
 
-      {/* Report Payment Delay Modal */}
-      <Modal
-        visible={Boolean(delayModalOrder)}
-        transparent
-        animationType="fade"
-        onRequestClose={handleCloseDelayModal}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={handleCloseDelayModal}>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={styles.modalAvoid}
-          >
-            <Pressable style={styles.modalSheet} onPress={(e) => e.stopPropagation()}>
-              <View style={styles.modalHandle} />
-              <View style={styles.modalHeader}>
-                <Ionicons name="alert-circle-outline" size={24} color={colors.orange} />
-                <View style={styles.modalTitleWrap}>
-                  <Text style={styles.modalTitle}>Report Payment Delay</Text>
-                  <Text style={styles.modalSub} numberOfLines={1}>
-                    Destination: {delayModalOrder?.dropoff_label || 'Order'}
+              <View style={styles.heroCardDivider} />
+
+              <View style={styles.heroBottomRow}>
+                <View style={styles.heroMetricCard}>
+                  <View style={styles.heroMetricHeader}>
+                    <Ionicons name="wallet-outline" size={13} color="#059669" />
+                    <Text style={styles.heroSubLabel}>Lifetime Earned</Text>
+                  </View>
+                  <Text style={[styles.heroSubValue, { color: '#059669' }]}>
+                    {lifetimeEarnedFormatted}
+                  </Text>
+                </View>
+                <View style={styles.heroMetricCard}>
+                  <View style={styles.heroMetricHeader}>
+                    <Ionicons name="cash-outline" size={13} color={cashDebtKobo > 0 ? '#D97706' : '#64748B'} />
+                    <Text style={styles.heroSubLabel}>Cash Debt Balance</Text>
+                  </View>
+                  <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
+                    {cashDebtFormatted}
                   </Text>
                 </View>
               </View>
+            </View>
 
-              <Text style={styles.modalExplain}>
-                Let the Node Agent and support team know about your overdue payment. A ticket will
-                be created for review.
-              </Text>
-
-              <View style={styles.textAreaWrap}>
-                <TextInput
-                  style={styles.textArea}
-                  placeholder="Describe the issue (e.g. delivered 2 days ago, payout not credited to bank)..."
-                  placeholderTextColor={colors.muted}
-                  multiline
-                  numberOfLines={4}
-                  value={delayNote}
-                  onChangeText={(t) => {
-                    setDelayNote(t);
-                    setDelayError('');
+            {/* 2. CASH DEBT STATUS / SUSPENSION BANNER */}
+            {isCashSuspended ? (
+              <View style={styles.cashSuspendedCard}>
+                <View style={styles.cashSuspendedHeader}>
+                  <Ionicons name="alert-circle" size={24} color="#DC2626" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cashSuspendedTitle}>Cash Trips Paused (Limit Reached)</Text>
+                    <Text style={styles.cashSuspendedBody}>
+                      You have reached the ₦10,000 cash debt limit ({cashDebtFormatted} owed). Remit payment in full to resume cash orders.
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.cashSuspendedNotice}>
+                  <Ionicons name="checkmark-circle" size={15} color="#0284C7" />
+                  <Text style={styles.cashSuspendedNoticeText}>
+                    You can still accept Online / Card paid orders!
+                  </Text>
+                </View>
+                <Button
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                    setRemitAmount(String(cashDebtKobo / 100));
+                    setRemitModalVisible(true);
                   }}
-                  autoFocus
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.remitQuickBtn}
+                  icon={<Ionicons name="paper-plane-outline" size={17} color="#FFF" />}
+                >
+                  Clear Cash Debt ({cashDebtFormatted})
+                </Button>
+              </View>
+            ) : isDebtWarning ? (
+              <View style={styles.debtWarningCard}>
+                <View style={styles.debtWarningHeader}>
+                  <Ionicons name="warning" size={20} color="#D97706" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.debtWarningTitle}>Approaching ₦10,000 Cash Limit</Text>
+                    <Text style={styles.debtWarningBody}>
+                      Current cash debt is {cashDebtFormatted} ({formatNaira(MAX_DEBT_KOBO - cashDebtKobo)} remaining until cash trips pause).
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.debtProgressBarBg}>
+                  <View style={[styles.debtProgressBarFill, { width: `${Math.round(debtProgress * 100)}%` }]} />
+                </View>
+                <Pressable
+                  onPress={() => {
+                    setRemitAmount(String(cashDebtKobo / 100));
+                    setRemitModalVisible(true);
+                  }}
+                  style={styles.remitWarningLink}
+                >
+                  <Text style={styles.remitWarningLinkText}>Remit commission now →</Text>
+                </Pressable>
+              </View>
+            ) : cashDebtKobo > 0 ? (
+              <View style={styles.debtCleanCard}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <View>
+                    <Text style={styles.debtCleanLabel}>Cash Commission Due</Text>
+                    <Text style={styles.debtCleanAmount}>{cashDebtFormatted}</Text>
+                  </View>
+                  <Button
+                    onPress={() => {
+                      setRemitAmount(String(cashDebtKobo / 100));
+                      setRemitModalVisible(true);
+                    }}
+                    variant="outline"
+                    size="sm"
+                  >
+                    Remit
+                  </Button>
+                </View>
+              </View>
+            ) : null}
+
+            {/* 3. SUB-FILTER CHIPS FOR COMPLETED TRIPS */}
+            <View style={styles.subFilterRow}>
+              {COMPLETED_FILTERS.map((f) => {
+                const active = completedFilter === f.key;
+                return (
+                  <Pressable
+                    key={f.key}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setCompletedFilter(f.key);
+                    }}
+                    style={[styles.subFilterBtn, active && styles.subFilterBtnActive]}
+                  >
+                    <Text style={[styles.subFilterText, active && styles.subFilterTextActive]}>
+                      {f.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* 4. COMPLETED DELIVERIES LIST */}
+            {filteredCompletedTrips.length === 0 ? (
+              <EmptyState
+                icon="receipt-outline"
+                iconColor={colors.muted}
+                title="No completed deliveries"
+                body="Deliveries you complete will appear here with exact kobo splits."
+              />
+            ) : (
+              filteredCompletedTrips.map((trip) => {
+                const isCash =
+                  trip.payment_method === 'cash' ||
+                  trip.payment_mode === 'cod' ||
+                  trip.payment_mode === 'cash' ||
+                  trip.payment_mode === 'pod';
+                const isOnline = !isCash;
+                const isPaid = trip.payment_status === 'paid';
+                const isConfirmed = Boolean(trip.confirmed_by_rider_at);
+                const isConfirming = Boolean(confirmingMap[trip.order_id]);
+                const split = calculateOrderSplit(trip.price_kobo);
+
+                return (
+                  <View key={trip.order_id} style={styles.tripCard}>
+                    {/* Header: Destination & Ref */}
+                    <View style={styles.tripCardHeader}>
+                      <View style={{ flex: 1, marginRight: 8 }}>
+                        <View style={styles.destHeaderRow}>
+                          <Ionicons name="flag" size={14} color={colors.orange} />
+                          <Text style={styles.tripCardTitle} numberOfLines={1}>
+                            {trip.dropoff_label || 'Delivery Destination'}
+                          </Text>
+                        </View>
+                        <Text style={styles.tripCardDate}>
+                          #{trip.reference_id || trip.order_id?.slice(0, 8)} · {formatTripDate(trip.delivered_at || trip.created_at)} · {formatTripTime(trip.delivered_at || trip.created_at)}
+                        </Text>
+                      </View>
+                      <View style={[styles.statusTag, styles.statusTagGreen]}>
+                        <Text style={[styles.statusTagText, { color: '#065F46' }]}>
+                          DELIVERED
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Financial Pillars (Exact Kobo Remainder Split) */}
+                    <View style={styles.pillarsRow}>
+                      <View style={styles.pillar}>
+                        <Text style={styles.pillarLabel}>Your Earning</Text>
+                        <Text style={[styles.pillarVal, { color: '#059669' }]}>
+                          {formatNaira(trip.rider_earning_kobo || split.riderEarningKobo)}
+                        </Text>
+                      </View>
+                      <View style={styles.pillarDivider} />
+                      <View style={styles.pillar}>
+                        <Text style={styles.pillarLabel}>Order Total</Text>
+                        <Text style={styles.pillarVal}>{formatNaira(trip.price_kobo)}</Text>
+                      </View>
+                      <View style={styles.pillarDivider} />
+                      <View style={styles.pillar}>
+                        <Text style={styles.pillarLabel}>Commission</Text>
+                        <Text style={[styles.pillarVal, { color: '#D97706' }]}>
+                          {formatNaira(trip.commission_kobo || split.commissionKobo)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Footer / Settlement Action */}
+                    <View style={styles.tripCardFooter}>
+                      <View style={[styles.paymentBadge, isCash ? styles.codBadge : styles.onlineBadge]}>
+                        <Ionicons
+                          name={isCash ? 'cash-outline' : 'card-outline'}
+                          size={13}
+                          color={isCash ? '#B45309' : '#0284C7'}
+                        />
+                        <Text style={[styles.paymentBadgeText, isCash ? { color: '#B45309' } : { color: '#0369A1' }]}>
+                          {isCash ? 'COD (Cash on Delivery)' : 'Online / Card Paid'}
+                        </Text>
+                      </View>
+
+                      {isOnline && isPaid && !isConfirmed ? (
+                        <Button
+                          onPress={() => handleConfirmPayment(trip)}
+                          loading={isConfirming}
+                          disabled={isConfirming}
+                          size="sm"
+                          variant="primary"
+                          style={styles.confirmPayoutBtn}
+                        >
+                          Confirm Received
+                        </Button>
+                      ) : isOnline && isConfirmed ? (
+                        <View style={styles.confirmedPill}>
+                          <Ionicons name="checkmark-circle" size={14} color="#059669" />
+                          <Text style={styles.confirmedPillText}>Payout Confirmed</Text>
+                        </View>
+                      ) : isOnline && !isPaid ? (
+                        <Pressable
+                          onPress={() => handleOpenDelayModal(trip)}
+                          hitSlop={6}
+                          style={styles.disputeLink}
+                        >
+                          <Text style={styles.disputeLinkText}>Report dispute</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </>
+        ) : mainTab === 'declined' ? (
+          /* ============================================================ */
+          /* TAB 2: DECLINED & CANCELLED TRIPS                           */
+          /* ============================================================ */
+          <>
+            {/* Notice Card */}
+            <View style={styles.declinedNoticeCard}>
+              <View style={styles.declinedNoticeIcon}>
+                <Ionicons name="information-circle" size={22} color="#64748B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.declinedNoticeTitle}>Declined & Cancelled Orders</Text>
+                <Text style={styles.declinedNoticeBody}>
+                  Orders you declined or cancelled prior to starting trip. These carry ₦0.00 earning and do not affect your payout balance.
+                </Text>
+              </View>
+            </View>
+
+            {/* Declined List */}
+            {declinedTrips.length === 0 ? (
+              <EmptyState
+                icon="checkmark-done-circle-outline"
+                iconColor="#10B981"
+                title="No declined or cancelled orders"
+                body="You haven't declined offers or cancelled any accepted jobs."
+              />
+            ) : (
+              declinedTrips.map((dt, idx) => (
+                <View key={dt.id || idx} style={styles.declinedCard}>
+                  <View style={styles.declinedHeaderRow}>
+                    <View style={styles.declinedRefCol}>
+                      <Text style={styles.declinedRefText}>{dt.ref || formatOrderRef(dt.order_id)}</Text>
+                      <Text style={styles.declinedDateText}>{formatTripDate(dt.created_at)}</Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.declinedTag,
+                        dt.type === 'cancelled' ? styles.tagCancelled : styles.tagDeclined,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.declinedTagText,
+                          dt.type === 'cancelled' ? styles.tagTextCancelled : styles.tagTextDeclined,
+                        ]}
+                      >
+                        {dt.type === 'cancelled' ? 'CANCELLED' : 'DECLINED'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.declinedBody}>
+                    <View style={styles.declinedRouteRow}>
+                      <Ionicons name="business" size={13} color="#64748B" />
+                      <Text style={styles.declinedAddressText} numberOfLines={1}>
+                        {dt.pickup_label || 'Service Node'}
+                      </Text>
+                    </View>
+                    {dt.reason ? (
+                      <View style={styles.declinedReasonRow}>
+                        <Text style={styles.declinedReasonLabel}>Reason:</Text>
+                        <Text style={styles.declinedReasonText}>{dt.reason}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.declinedFooter}>
+                    <Text style={styles.declinedNoPayout}>₦0.00 · No payout</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </>
+        ) : mainTab === 'ignored' ? (
+          /* ============================================================ */
+          /* TAB 3: IGNORED / EXPIRED OFFERS                             */
+          /* ============================================================ */
+          <>
+            <View style={styles.declinedNoticeCard}>
+              <View style={styles.declinedNoticeIcon}>
+                <Ionicons name="timer-outline" size={22} color="#D97706" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.declinedNoticeTitle}>Unanswered / Ignored Offers</Text>
+                <Text style={styles.declinedNoticeBody}>
+                  Orders that timed out without an answer and were reassigned to another available rider.
+                </Text>
+              </View>
+            </View>
+
+            {ignoredTrips.length === 0 ? (
+              <EmptyState
+                icon="checkmark-done-circle-outline"
+                iconColor="#10B981"
+                title="No ignored offers"
+                body="You respond promptly to delivery offers. Great job!"
+              />
+            ) : (
+              ignoredTrips.map((it, idx) => (
+                <View key={it.order_id || idx} style={styles.declinedCard}>
+                  <View style={styles.declinedHeaderRow}>
+                    <View style={styles.declinedRefCol}>
+                      <Text style={styles.declinedRefText}>{it.reference || formatOrderRef(it.order_id)}</Text>
+                      <Text style={styles.declinedDateText}>{formatTripDate(it.occurred_at)}</Text>
+                    </View>
+                    <View style={[styles.declinedTag, { backgroundColor: '#FEF3C7' }]}>
+                      <Text style={[styles.declinedTagText, { color: '#B45309' }]}>IGNORED / TIMEOUT</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.declinedBody}>
+                    <View style={styles.declinedRouteRow}>
+                      <Ionicons name="flag-outline" size={13} color="#64748B" />
+                      <Text style={styles.declinedAddressText} numberOfLines={1}>
+                        {it.dropoff_label || 'Delivery Destination'}
+                      </Text>
+                    </View>
+                    {it.dropoff_zone ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                        <Ionicons name="location-sharp" size={11} color="#C2410C" />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#C2410C' }}>
+                          Zone: {it.dropoff_zone}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.declinedFooter}>
+                    <Text style={styles.declinedNoPayout}>Offer reassigned to pool</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </>
+        ) : (
+          /* ============================================================ */
+          /* TAB 3: COMMISSION REMITTANCES                               */
+          /* ============================================================ */
+          <>
+            {/* 1. COMMISSION REMITTANCE STATUS CARD */}
+            <View style={[styles.remittanceCard, cashDebtKobo > 0 ? styles.remittanceCardDue : styles.remittanceCardClean]}>
+              <View style={styles.remittanceHeader}>
+                <View style={styles.remitIconWrap}>
+                  <Ionicons
+                    name={cashDebtKobo > 0 ? 'alert-circle' : 'checkmark-circle'}
+                    size={22}
+                    color={cashDebtKobo > 0 ? '#D97706' : '#059669'}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.remitTitle, { color: cashDebtKobo > 0 ? '#92400E' : '#065F46' }]}>
+                    {cashDebtKobo > 0 ? 'Commission Due to NodeLink' : 'Commissions Fully Cleared'}
+                  </Text>
+                  <Text style={styles.remitSub}>
+                    {cashDebtKobo > 0
+                      ? 'From cash deliveries you completed' 
+                      : 'No outstanding commission debt. Good standing.'}
+                  </Text>
+                </View>
+                {cashDebtKobo > 0 ? (
+                  <Text style={styles.remitDueAmount}>{cashDebtFormatted}</Text>
+                ) : null}
+              </View>
+
+              {/* Debt warning / cap banner if applicable */}
+              {isCashSuspended ? (
+                <View style={styles.debtBlockedBanner}>
+                  <Ionicons name="alert" size={16} color="#DC2626" />
+                  <Text style={styles.debtBlockedText}>
+                    Cash trips paused: Debt reached maximum ₦10,000 limit. Remit payment in full to unlock cash orders.
+                  </Text>
+                </View>
+              ) : isDebtWarning ? (
+                <View style={styles.debtWarningBanner}>
+                  <Ionicons name="warning" size={16} color="#D97706" />
+                  <Text style={styles.debtWarningText}>
+                    Approaching ₦10,000 limit ({formatNaira(MAX_DEBT_KOBO - cashDebtKobo)} remaining). Please remit soon.
+                  </Text>
+                </View>
+              ) : null}
+
+              {/* Remit Action Button: Only shown when there is an active outstanding debt */}
+              {cashDebtKobo > 0 ? (
+                <Button
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                    setRemitAmount(String(cashDebtKobo / 100));
+                    setRemitModalVisible(true);
+                  }}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.remitActionBtn}
+                  icon={<Ionicons name="paper-plane-outline" size={18} color="#FFF" />}
+                >
+                  Remit Commission ({cashDebtFormatted})
+                </Button>
+              ) : (
+                <View style={styles.allClearBadge}>
+                  <Ionicons name="checkmark-circle-outline" size={16} color="#059669" />
+                  <Text style={styles.allClearText}>All commissions cleared · No remittance needed</Text>
+                </View>
+              )}
+            </View>
+
+            {/* 2. NODELINK BANK DETAILS CARD: Only display when cash debt is outstanding */}
+            {cashDebtKobo > 0 ? (
+              <View style={styles.bankCard}>
+                <View style={styles.bankTopRow}>
+                  <View style={styles.bankLogoWrap}>
+                    <Ionicons name="business" size={18} color="#0284C7" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bankHeading}>NodeLink Remittance Account</Text>
+                    <Text style={styles.bankSub}>Transfer commission to clear your cash debt</Text>
+                  </View>
+                </View>
+
+                <View style={styles.bankInfoGrid}>
+                  <View style={styles.bankInfoRow}>
+                    <Text style={styles.bankInfoKey}>Bank</Text>
+                    <Text style={styles.bankInfoVal}>{NODELINK_BANK_DETAILS.bankName}</Text>
+                  </View>
+                  <View style={styles.bankInfoRow}>
+                    <Text style={styles.bankInfoKey}>Account Name</Text>
+                    <Text style={styles.bankInfoVal}>{NODELINK_BANK_DETAILS.accountName}</Text>
+                  </View>
+                  <View style={[styles.bankInfoRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.bankInfoKey}>Account Number</Text>
+                    <View style={styles.accountNumberRow}>
+                      <Text style={styles.accountNumberVal}>{NODELINK_BANK_DETAILS.accountNumber}</Text>
+                      <Pressable
+                        onPress={handleCopyAccount}
+                        style={[styles.copyBtn, copySuccess && styles.copyBtnSuccess]}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy account number"
+                      >
+                        <Ionicons
+                          name={copySuccess ? 'checkmark' : 'copy-outline'}
+                          size={14}
+                          color={copySuccess ? '#059669' : colors.charcoal}
+                        />
+                        <Text style={[styles.copyBtnText, copySuccess && styles.copyBtnTextSuccess]}>
+                          {copySuccess ? 'Copied' : 'Copy'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              </View>
+            ) : null}
+
+            {/* 3. SUBMITTED REMITTANCE PROOFS LIST */}
+            <Text style={styles.sectionHeading}>Submitted Payment Proofs</Text>
+            {remittances.length === 0 ? (
+              <EmptyState
+                icon="receipt-outline"
+                iconColor={colors.muted}
+                title="No remittances recorded"
+                body="Transfer receipts you submit will appear here with verification status."
+              />
+            ) : (
+              remittances.map((rem, idx) => (
+                <View key={rem.id || idx} style={styles.tripCard}>
+                  <View style={styles.tripCardHeader}>
+                    <View style={styles.remitBadgeIcon}>
+                      <Ionicons name="cloud-done" size={16} color="#059669" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.tripCardTitle}>Commission Remittance</Text>
+                      <Text style={styles.tripCardDate}>
+                        {rem.created_at ? formatTripDate(rem.created_at) : 'Recent'}
+                      </Text>
+                    </View>
+                    <View style={[styles.statusTag, rem.status === 'cleared' ? styles.statusTagGreen : styles.statusTagAmber]}>
+                      <Text style={[styles.statusTagText, rem.status === 'cleared' ? { color: '#065F46' } : { color: '#92400E' }]}>
+                        {rem.status === 'cleared' ? 'CONFIRMED' : 'UNDER REVIEW'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.tripCardBody}>
+                    <Text style={styles.breakdownLabel}>Amount Remitted</Text>
+                    <Text style={styles.remitHighlight}>{formatNaira(rem.amount_kobo)}</Text>
+                  </View>
+                  {rem.notes ? (
+                    <Text style={styles.remitNote}>Note: {rem.notes}</Text>
+                  ) : null}
+                </View>
+              ))
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      {/* REMITTANCE PROOF SUBMISSION MODAL */}
+      <Modal
+        visible={remitModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setRemitModalVisible(false)}
+      >
+        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom']}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>Remit Platform Commission</Text>
+                <Text style={styles.modalSub}>Transfer to NodeLink bank account and attach receipt</Text>
+              </View>
+              <Pressable onPress={() => setRemitModalVisible(false)} hitSlop={10}>
+                <Ionicons name="close" size={24} color={colors.charcoal} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: spacing.md, gap: 16 }}>
+              <View style={styles.modalBankBox}>
+                <Text style={styles.modalBankBoxTitle}>NodeLink Transfer Details</Text>
+                <Text style={styles.modalBankBoxText}>Bank: {NODELINK_BANK_DETAILS.bankName}</Text>
+                <Text style={styles.modalBankBoxText}>Account: {NODELINK_BANK_DETAILS.accountNumber} ({NODELINK_BANK_DETAILS.accountName})</Text>
+              </View>
+
+              <View>
+                <Text style={styles.inputLabel}>Amount Remitted (₦)</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={remitAmount}
+                  onChangeText={setRemitAmount}
+                  placeholder="e.g. 2000"
+                  placeholderTextColor="#94A3B8"
+                  keyboardType="numeric"
                 />
               </View>
 
-              {delayError ? <Text style={styles.modalError}>{delayError}</Text> : null}
-
-              <View style={styles.modalActions}>
-                <Button
-                  onPress={handleSubmitDelayReport}
-                  loading={delaySubmitting}
-                  disabled={delaySubmitting}
-                  variant="orange"
-                  size="md"
-                  block
-                >
-                  Submit report
-                </Button>
-                <Button
-                  onPress={handleCloseDelayModal}
-                  disabled={delaySubmitting}
-                  variant="ghost"
-                  size="md"
-                  block
-                  style={styles.modalCancel}
-                >
-                  Cancel
-                </Button>
+              <View>
+                <Text style={styles.inputLabel}>Bank Transfer Receipt Screenshot</Text>
+                <Pressable onPress={handlePickReceipt} style={styles.receiptPickerBox}>
+                  <Ionicons name="cloud-upload-outline" size={24} color={colors.green} />
+                  <Text style={styles.receiptPickerText}>
+                    {receiptFile ? receiptFile.name : 'Tap to attach payment receipt (Image/PDF)'}
+                  </Text>
+                </Pressable>
               </View>
-            </Pressable>
+
+              <View>
+                <Text style={styles.inputLabel}>Notes / Reference (Optional)</Text>
+                <TextInput
+                  style={[styles.textInput, { height: 60 }]}
+                  value={remitNote}
+                  onChangeText={setRemitNote}
+                  placeholder="e.g. Commission remittance for Monday trips"
+                  placeholderTextColor="#94A3B8"
+                  multiline
+                />
+              </View>
+
+              {remitError ? <Text style={styles.errorText}>{remitError}</Text> : null}
+
+              <Button
+                onPress={handleSubmitRemittance}
+                loading={submittingRemit}
+                disabled={submittingRemit || !receiptFile || !remitAmount}
+                variant="primary"
+                size="lg"
+                block
+                style={{ marginTop: 10 }}
+              >
+                Submit Proof of Payment
+              </Button>
+            </ScrollView>
           </KeyboardAvoidingView>
-        </Pressable>
+        </SafeAreaView>
+      </Modal>
+
+      {/* DELAY REPORT MODAL */}
+      <Modal
+        visible={Boolean(delayModalOrder)}
+        animationType="slide"
+        transparent
+        onRequestClose={handleCloseDelayModal}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.delayCard}>
+            <View style={styles.delayHeader}>
+              <Text style={styles.delayTitle}>Report Payment Issue</Text>
+              <Pressable onPress={handleCloseDelayModal} hitSlop={12}>
+                <Ionicons name="close" size={22} color={colors.charcoal} />
+              </Pressable>
+            </View>
+            <Text style={styles.delaySub}>
+              Order #{delayModalOrder?.order_id?.slice(0, 8)} · Expected payout: {formatNaira(delayModalOrder?.rider_earning_kobo)}
+            </Text>
+            <TextInput
+              style={styles.delayInput}
+              value={delayNote}
+              onChangeText={setDelayNote}
+              placeholder="Describe the issue (e.g. customer didn't transfer, bank delayed...)"
+              placeholderTextColor="#94A3B8"
+              multiline
+              numberOfLines={3}
+            />
+            {delayError ? <Text style={styles.errorText}>{delayError}</Text> : null}
+            <View style={styles.delayActions}>
+              <Button onPress={handleCloseDelayModal} variant="ghost" size="md">
+                Cancel
+              </Button>
+              <Button
+                onPress={handleSubmitDelay}
+                loading={delaySubmitting}
+                disabled={delaySubmitting}
+                variant="primary"
+                size="md"
+              >
+                Submit Issue
+              </Button>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
+  safe: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     backgroundColor: colors.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    marginRight: spacing.sm,
+    padding: 4,
+  },
+  topTitles: {
+    flex: 1,
+  },
+  screenTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  screenSubtitle: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 1,
+  },
+
+  /* Primary Segmented Tabs */
+  primaryTabContainer: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    padding: 4,
+    marginHorizontal: spacing.md,
+    marginTop: spacing.sm,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  primaryTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    marginRight: spacing.sm,
+    paddingVertical: 7,
+    paddingHorizontal: 2,
+    borderRadius: 10,
+    gap: 4,
   },
-  topTitles: { flex: 1 },
-  screenTitle: { ...typography.titleSm, color: colors.charcoal },
-  screenSubtitle: { ...typography.caption, color: colors.muted, marginTop: 1 },
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: colors.white,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-    gap: spacing.xs,
+  primaryTabBtnActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 2,
   },
-  tabItem: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: radius.md,
-  },
-  tabItemActive: {
-    backgroundColor: colors.softGreen,
-  },
-  tabLabel: {
-    ...typography.caption,
-    color: colors.muted,
-    fontWeight: '600',
-  },
-  tabLabelActive: {
-    color: colors.green,
+  primaryTabText: {
+    fontSize: 11.5,
     fontWeight: '700',
+    color: '#64748B',
   },
-  container: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
-  heroCard: {
-    backgroundColor: '#0F172A',
-    borderRadius: radius.xl,
-    padding: spacing.lg,
-    marginBottom: spacing.lg,
-    overflow: 'hidden',
-    position: 'relative',
-    ...elevation.md,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-  },
-  heroAtmosphere: {
-    position: 'absolute',
-    right: -40,
-    top: -40,
-    width: 160,
-    height: 160,
-    borderRadius: 80,
-    backgroundColor: 'rgba(16, 185, 129, 0.22)',
-  },
-  heroTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  heroLabel: {
-    ...typography.micro,
-    color: 'rgba(255, 255, 255, 0.65)',
-    letterSpacing: 0.8,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  heroAmount: {
-    ...typography.title,
-    fontSize: 28,
-    color: colors.white,
+  primaryTabTextActive: {
+    color: colors.charcoal,
     fontWeight: '800',
   },
-  heroBadge: {
+  primaryTabBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    backgroundColor: '#E2E8F0',
+  },
+  primaryTabBadgeActive: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  primaryTabBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#475569',
+  },
+  primaryTabBadgeTextActive: {
+    color: '#059669',
+  },
+
+  container: {
+    flex: 1,
+  },
+  content: {
+    padding: spacing.md,
+    gap: 14,
+    paddingBottom: 48,
+  },
+
+  /* 1. Hero Earnings Card (Refined Mint/Emerald Fintech Card) */
+  earningsHeroCard: {
+    backgroundColor: '#F0FDF4',
+    borderRadius: 20,
+    padding: spacing.lg,
+    borderWidth: 1.5,
+    borderColor: '#BBF7D0',
+    shadowColor: '#059669',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  heroEarningsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  heroEarningsLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#065F46',
+    letterSpacing: 0.8,
+  },
+  heroRunsBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(16, 185, 129, 0.18)',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: 'rgba(16, 185, 129, 0.35)',
+    borderColor: '#A7F3D0',
   },
-  heroBadgeText: {
-    ...typography.micro,
-    color: '#34D399',
+  heroRunsBadgeText: {
+    fontSize: 11,
     fontWeight: '700',
+    color: '#059669',
   },
-  heroDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    marginVertical: spacing.md,
+  heroEarningsAmount: {
+    fontSize: 34,
+    fontWeight: '900',
+    color: '#064E3B',
+    marginTop: 8,
+    letterSpacing: -0.5,
+  },
+  heroEarningsHint: {
+    fontSize: 12,
+    color: '#047857',
+    marginTop: 3,
+    fontWeight: '500',
+  },
+  heroCardDivider: {
+    height: 1,
+    backgroundColor: '#DCFCE7',
+    marginVertical: 14,
   },
   heroBottomRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: 10,
   },
-  heroStatItem: {
+  heroMetricCard: {
     flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 3,
+    elevation: 1,
   },
-  heroStatLabel: {
-    ...typography.caption,
-    fontSize: 11,
-    color: 'rgba(255, 255, 255, 0.55)',
+  heroMetricHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     marginBottom: 2,
   },
-  heroStatValue: {
-    ...typography.bodyStrong,
+  heroSubLabel: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  heroSubValue: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.charcoal,
+    marginTop: 2,
+  },
+
+  /* Cash Suspended Warning Card */
+  cashSuspendedCard: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+    borderWidth: 1.5,
+    borderRadius: 18,
+    padding: spacing.md,
+    gap: 10,
+  },
+  cashSuspendedHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  cashSuspendedTitle: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: '#991B1B',
+  },
+  cashSuspendedBody: {
+    fontSize: 12,
+    color: '#B91C1C',
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  cashSuspendedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#E0F2FE',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  cashSuspendedNoticeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0369A1',
+  },
+  remitQuickBtn: {
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+  },
+
+  /* Debt Warning Card */
+  debtWarningCard: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1.5,
+    borderRadius: 18,
+    padding: spacing.md,
+    gap: 8,
+  },
+  debtWarningHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  debtWarningTitle: {
     fontSize: 13.5,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  debtWarningBody: {
+    fontSize: 11.5,
+    color: '#B45309',
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  debtProgressBarBg: {
+    height: 6,
+    backgroundColor: '#FDE68A',
+    borderRadius: 3,
+    overflow: 'hidden',
+    marginTop: 4,
+  },
+  debtProgressBarFill: {
+    height: '100%',
+    backgroundColor: '#F59E0B',
+    borderRadius: 3,
+  },
+  remitWarningLink: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+  },
+  remitWarningLinkText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#D97706',
+  },
+
+  /* Debt Clean / Small Card */
+  debtCleanCard: {
+    backgroundColor: colors.white,
+    borderColor: '#E2E8F0',
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: spacing.md,
+  },
+  debtCleanLabel: {
+    fontSize: 11,
+    color: colors.muted,
+    fontWeight: '600',
+  },
+  debtCleanAmount: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.charcoal,
+    marginTop: 2,
+  },
+
+  /* Sub-Filter Chips */
+  subFilterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
+  },
+  subFilterBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: '#E2E8F0',
+  },
+  subFilterBtnActive: {
+    backgroundColor: colors.charcoal,
+  },
+  subFilterText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  subFilterTextActive: {
     color: colors.white,
   },
-  errorBanner: {
-    backgroundColor: colors.softDanger,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-    borderWidth: 1,
-    borderColor: `${colors.danger}33`,
-  },
-  errorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
-  errorCopy: { flex: 1 },
-  errorTitle: { ...typography.bodyStrong, color: colors.danger },
-  errorDetail: { ...typography.caption, color: colors.danger, marginTop: 2, lineHeight: 18 },
-  retryBtn: { marginTop: spacing.sm, alignSelf: 'flex-start' },
-  card: {
+
+  /* Trip Cards */
+  tripCard: {
     backgroundColor: colors.white,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: 18,
     padding: spacing.md,
-    marginBottom: spacing.md,
-    ...elevation.sm,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    ...elevation.xs,
   },
-  cardHeader: {
+  tripCardHeader: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  destHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  tripCardTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  tripCardDate: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  pillarsRow: {
+    flexDirection: 'row',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+  },
+  pillar: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  pillarDivider: {
+    width: 1,
+    height: 24,
+    backgroundColor: '#E2E8F0',
+  },
+  pillarLabel: {
+    fontSize: 10.5,
+    color: colors.muted,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  pillarVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  tripCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  paymentBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  codBadge: {
+    backgroundColor: '#FEF3C7',
+  },
+  onlineBadge: {
+    backgroundColor: '#EFF6FF',
+  },
+  paymentBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  confirmPayoutBtn: {
+    height: 32,
+    paddingHorizontal: 12,
+  },
+  confirmedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  confirmedPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  disputeLink: {
+    paddingVertical: 4,
+  },
+  disputeLinkText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+
+  /* Declined Section */
+  declinedNoticeCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  declinedNoticeIcon: {
+    marginTop: 2,
+  },
+  declinedNoticeTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  declinedNoticeBody: {
+    fontSize: 11.5,
+    color: '#64748B',
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  declinedCard: {
+    backgroundColor: colors.white,
+    borderRadius: 16,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    ...elevation.xs,
+  },
+  declinedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  declinedRefCol: {
+    gap: 2,
+  },
+  declinedRefText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  declinedDateText: {
+    fontSize: 11,
+    color: colors.muted,
+  },
+  declinedTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  tagDeclined: {
+    backgroundColor: '#FFE4E6',
+  },
+  tagCancelled: {
+    backgroundColor: '#FEF3C7',
+  },
+  declinedTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  tagTextDeclined: {
+    color: '#BE123C',
+  },
+  tagTextCancelled: {
+    color: '#B45309',
+  },
+  declinedBody: {
+    gap: 6,
+    paddingVertical: 6,
+  },
+  declinedRouteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  declinedAddressText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  declinedReasonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  declinedReasonLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.muted,
+  },
+  declinedReasonText: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  declinedFooter: {
+    marginTop: 6,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  declinedNoPayout: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+  },
+
+  /* Remittances Section */
+  sectionHeading: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.charcoal,
+    marginTop: 6,
+  },
+  remittanceCard: {
+    borderRadius: 20,
+    padding: spacing.md,
+    borderWidth: 1.5,
+  },
+  remittanceCardDue: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  remittanceCardClean: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  remittanceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.sm,
-    marginBottom: spacing.md,
   },
-  cardTitleWrap: { flex: 1 },
-  destRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  destLabel: { ...typography.bodyStrong, color: colors.charcoal, flex: 1 },
-  tripDate: { ...typography.micro, color: colors.muted, marginTop: 4 },
-  pricingBox: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    padding: spacing.sm + 2,
-    marginBottom: spacing.md,
+  remitIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  priceRow: {
+  remitTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  remitSub: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  remitDueAmount: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#B45309',
+  },
+  debtBlockedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEE2E2',
+    padding: 8,
+    borderRadius: 8,
+    marginTop: 10,
+  },
+  debtBlockedText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DC2626',
+    flex: 1,
+  },
+  debtWarningBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF3C7',
+    padding: 8,
+    borderRadius: 8,
+    marginTop: 10,
+  },
+  debtWarningText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#D97706',
+    flex: 1,
+  },
+  remitActionBtn: {
+    marginTop: 12,
+    borderRadius: 12,
+  },
+  allClearBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    alignSelf: 'flex-start',
+  },
+  allClearText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#047857',
+  },
+
+  /* Bank Card */
+  bankCard: {
+    backgroundColor: colors.white,
+    borderRadius: 18,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    ...elevation.xs,
+  },
+  bankTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 10,
+  },
+  bankLogoWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#E0F2FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bankHeading: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  bankSub: {
+    fontSize: 11,
+    color: colors.muted,
+  },
+  bankInfoGrid: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  bankInfoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  bankInfoKey: {
+    fontSize: 11.5,
+    color: colors.muted,
+    fontWeight: '600',
+  },
+  bankInfoVal: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  accountNumberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  accountNumberVal: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: '#0284C7',
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#E0F2FE',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  copyBtnSuccess: {
+    backgroundColor: '#DCFCE7',
+  },
+  copyBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+
+  /* Remit List Item */
+  remitBadgeIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  tripCardBody: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 4,
   },
-  priceMetaLabel: { ...typography.caption, color: colors.muted },
-  priceFull: { ...typography.bodyStrong, color: colors.charcoal },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border,
-    marginVertical: 4,
+  breakdownLabel: {
+    fontSize: 12,
+    color: colors.muted,
+    fontWeight: '600',
   },
-  earningLabel: { ...typography.bodyStrong, color: colors.charcoal },
-  earningNote: { ...typography.micro, color: colors.muted, marginTop: 1 },
-  earningValue: { ...typography.subtitle, color: colors.green, fontWeight: '700' },
-  paymentSection: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingTop: spacing.sm,
+  remitHighlight: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#059669',
   },
-  confirmedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.softGreen,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 8,
-    borderRadius: radius.sm,
+  remitNote: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 4,
+    fontStyle: 'italic',
   },
-  confirmedText: { ...typography.caption, color: colors.green, fontWeight: '600', flex: 1 },
-  paidActions: { gap: spacing.sm },
-  paidNotice: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.softBlue,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-  },
-  paidNoticeText: { ...typography.caption, color: colors.blue, fontWeight: '600' },
-  confirmBtn: { marginTop: 2 },
-  unpaidBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-  unpaidNotice: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  unpaidNoticeText: { ...typography.micro, color: colors.muted },
-  delayLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.softOrange,
+  statusTag: {
     paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
   },
-  delayLinkText: { ...typography.micro, color: colors.orange, fontWeight: '700' },
-  modalBackdrop: {
+  statusTagGreen: {
+    backgroundColor: '#DCFCE7',
+  },
+  statusTagAmber: {
+    backgroundColor: '#FEF3C7',
+  },
+  statusTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+
+  /* Modals */
+  modalSafe: {
     flex: 1,
-    backgroundColor: colors.scrim,
-    justifyContent: 'flex-end',
-  },
-  modalAvoid: { width: '100%' },
-  modalSheet: {
     backgroundColor: colors.white,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.xl + 12,
-    paddingTop: spacing.sm,
-  },
-  modalHandle: {
-    alignSelf: 'center',
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.border,
-    marginBottom: spacing.md,
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    marginBottom: spacing.sm,
+    justifyContent: 'space-between',
+    padding: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
   },
-  modalTitleWrap: { flex: 1 },
-  modalTitle: { ...typography.titleSm, color: colors.charcoal },
-  modalSub: { ...typography.micro, color: colors.muted, marginTop: 1 },
-  modalExplain: { ...typography.caption, color: colors.muted, lineHeight: 18, marginBottom: spacing.md },
-  textAreaWrap: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    padding: spacing.sm,
-    minHeight: 96,
-  },
-  textArea: {
-    fontSize: 15,
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
     color: colors.charcoal,
-    textAlignVertical: 'top',
-    minHeight: 80,
   },
-  modalError: { ...typography.caption, color: colors.danger, marginTop: spacing.xs },
-  modalActions: { marginTop: spacing.lg, gap: spacing.xs },
-  modalCancel: { marginTop: 2 },
+  modalSub: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  modalBankBox: {
+    backgroundColor: '#EFF6FF',
+    borderRadius: 12,
+    padding: spacing.md,
+    gap: 4,
+  },
+  modalBankBoxTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#1E40AF',
+  },
+  modalBankBoxText: {
+    fontSize: 12,
+    color: '#1E3A8A',
+    fontWeight: '600',
+  },
+  inputLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.charcoal,
+    marginBottom: 6,
+  },
+  textInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: colors.charcoal,
+  },
+  receiptPickerBox: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    padding: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F8FAFC',
+    gap: 6,
+  },
+  receiptPickerText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.muted,
+    textAlign: 'center',
+  },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  delayCard: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: spacing.lg,
+    gap: 12,
+  },
+  delayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  delayTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.charcoal,
+  },
+  delaySub: {
+    fontSize: 12,
+    color: colors.muted,
+  },
+  delayInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 10,
+    fontSize: 13,
+    color: colors.charcoal,
+    height: 70,
+    textAlignVertical: 'top',
+  },
+  delayActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 6,
+  },
+
+  errorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FEE2E2',
+  },
+  errorText: {
+    fontSize: 12,
+    color: colors.danger,
+    flex: 1,
+  },
 });

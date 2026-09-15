@@ -17,9 +17,16 @@ export default function Otp() {
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutCooldown, setLockoutCooldown] = useState(0);
   const [error, setError] = useState('');
   const [resent, setResent] = useState('');
 
+  useEffect(() => {
+    if (lockoutCooldown <= 0) return undefined;
+    const timer = setTimeout(() => setLockoutCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [lockoutCooldown]);
   useEffect(() => {
     if (cooldown <= 0) return undefined;
     const timer = setTimeout(() => setCooldown((s) => s - 1), 1000);
@@ -27,7 +34,7 @@ export default function Otp() {
   }, [cooldown]);
 
   const handleNext = async () => {
-    if (loading) return;
+    if (loading || lockoutCooldown > 0) return;
     setLoading(true);
     setError('');
     try {
@@ -37,7 +44,16 @@ export default function Otp() {
       router.push(routeForStep(account.current_step || 'phone_verified'));
     } catch (err) {
       console.warn(err);
-      setError(err?.message || 'That code did not work. Check it and try again.');
+      const nextFailed = failedAttempts + 1;
+      if (nextFailed >= 5) {
+        setFailedAttempts(0);
+        setLockoutCooldown(60);
+        setError('Too many failed attempts. Security lockout active for 60 seconds.');
+      } else {
+        setFailedAttempts(nextFailed);
+        const remaining = 5 - nextFailed;
+        setError(`${err?.message || 'That code did not work.'} (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`);
+      }
     } finally {
       setLoading(false);
     }
@@ -89,7 +105,7 @@ export default function Otp() {
 
       <Button
         onPress={handleNext}
-        disabled={code.length < 6 || loading}
+        disabled={code.length < 6 || loading || lockoutCooldown > 0}
         loading={loading}
         style={styles.cta}
       >

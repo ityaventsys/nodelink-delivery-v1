@@ -33,6 +33,8 @@ import {
   subscribeToTicketMessages,
 } from '../lib/tickets';
 import { supabase } from '../lib/supabaseClient';
+import { setActiveTicketId } from '../lib/globalMessageWatcher';
+import { ensureMicrophonePermission } from '../lib/permissions';
 
 function formatDuration(ms) {
   const total = Math.round(ms / 1000);
@@ -331,6 +333,7 @@ export default function TicketDetailScreen() {
   // Real-time subscription to incoming support agent messages
   useEffect(() => {
     if (!ticketId) return;
+    setActiveTicketId(ticketId);
     const unsubscribe = subscribeToTicketMessages(ticketId, (newMsg) => {
       setMessages((prev) => {
         if (prev.some((m) => m.id === newMsg.id)) return prev;
@@ -338,7 +341,10 @@ export default function TicketDetailScreen() {
       });
       setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 200);
     });
-    return unsubscribe;
+    return () => {
+      setActiveTicketId(null);
+      if (unsubscribe) unsubscribe();
+    };
   }, [ticketId]);
 
   const handleSendMessage = async () => {
@@ -405,11 +411,11 @@ export default function TicketDetailScreen() {
   const startRecording = async () => {
     if (sending || isRecording) return;
     try {
-      const perm = await Audio.requestPermissionsAsync();
-      if (perm.status !== 'granted') {
-        Alert.alert('Permission needed', 'Microphone access is required to record voice notes.');
-        return;
-      }
+      const granted = await ensureMicrophonePermission({
+        showDialog: true,
+        purpose: 'recording voice notes for support',
+      });
+      if (!granted) return;
 
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,

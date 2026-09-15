@@ -1,15 +1,15 @@
 import { Stack } from 'expo-router';
 import { colors } from '@nodelink/shared';
+import StackHeader from '../../components/StackHeader';
 
 export default function MainLayout() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: colors.white },
-        headerTintColor: colors.charcoal,
-        headerTitleStyle: { fontWeight: '700' },
-        headerShadowVisible: false,
-        contentStyle: { backgroundColor: colors.white },
+        // Custom header so we control the top spacing — native-stack won't
+        // honour headerStyle.height. See components/StackHeader.js.
+        header: (props) => <StackHeader {...props} />,
+        contentStyle: { backgroundColor: colors.canvas },
       }}
     />
   );

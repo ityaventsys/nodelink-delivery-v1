@@ -11,21 +11,33 @@
   },
   "dependencies": {
     "@nodelink/shared": "*",
+    "@react-native-community/netinfo": "11.4.1",
     "@supabase/supabase-js": "^2.57.0",
     "expo": "~53.0.0",
+    "expo-audio": "~0.4.9",
     "expo-constants": "~17.1.0",
     "expo-dev-client": "~5.2.4",
+    "expo-document-picker": "~13.1.6",
+    "expo-image-manipulator": "~13.1.7",
+    "expo-image-picker": "~16.1.4",
     "expo-linking": "~7.1.0",
+    "expo-location": "~18.1.6",
     "expo-router": "~5.1.0",
     "expo-secure-store": "~14.2.0",
+    "expo-splash-screen": "~0.30.10",
     "expo-status-bar": "~2.2.0",
+    "expo-web-browser": "~14.2.0",
     "react": "19.0.0",
     "react-native": "0.79.6",
+    "react-native-incall-manager": "^4.2.2",
     "react-native-maps": "1.20.1",
     "react-native-safe-area-context": "5.4.0",
-    "react-native-screens": "~4.11.1"
+    "react-native-screens": "~4.11.1",
+    "react-native-svg": "15.11.2",
+    "react-native-webrtc": "^124.0.8"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.2"
+    "@babel/core": "^7.25.2",
+    "@config-plugins/react-native-webrtc": "^12.0.0"
   }
 }

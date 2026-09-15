@@ -49,10 +49,24 @@ export default function SignIn() {
     return () => clearTimeout(timer);
   }, [cooldown]);
 
-  // Derived formats
-  const canonicalPhone = toNgPhone(phone);
-  const e164Phone = toE164Ng(phone);
-  const isPhoneValid = looksLikePhoneNumber(phone);
+  // Normalize Nigerian phone: user inputs 11 digits (e.g. 08114219349) -> trim leading 0 and attach 234
+  const digits = String(phone || '').replace(/\D/g, '');
+  const canonicalDigits =
+    digits.startsWith('0') && digits.length === 11
+      ? '234' + digits.slice(1)
+      : digits.startsWith('234') && digits.length === 13
+      ? digits
+      : digits.length === 10 && !digits.startsWith('0')
+      ? '234' + digits
+      : digits;
+
+  const e164Phone = canonicalDigits.length === 13 ? `+${canonicalDigits}` : '';
+  const canonicalPhone = canonicalDigits;
+  // Button becomes active once the rider inputs their full 11 digits (or 10 digits without zero)
+  const isPhoneValid =
+    (digits.startsWith('0') && digits.length === 11) ||
+    (digits.startsWith('234') && digits.length === 13) ||
+    (!digits.startsWith('0') && digits.length === 10);
 
   // =========================================================================
   // STEP 1: SEND PHONE OTP (Supabase Auth signInWithOtp)
@@ -131,38 +145,55 @@ export default function SignIn() {
       let foundRider = null;
 
       if (curRiderId) {
-        const { data: rData } = await supabase
+        const { data: rData, error: rErr } = await supabase
           .from('riders')
-          .select('id, phone, first_name, surname, status, pin_hash')
+          .select('*')
           .eq('id', curRiderId)
           .maybeSingle();
-        foundRider = rData;
+
+        if (rErr) {
+          console.warn('[SignIn] riders select by id error:', rErr.message);
+        }
+        foundRider = rData || { id: curRiderId, phone: canonicalPhone, surname: 'Rider' };
       }
 
-      // Fallback query by phone variants if current_rider_id needs an auth_user_id link
+      // Fallback query by phone variants if current_rider_id was null or not yet linked
       if (!foundRider) {
-        const searchNumbers = [canonicalPhone, e164Phone, phone.replace(/\\D/g, '')].filter(Boolean);
-        const { data: rList } = await supabase
+        const cleanDigits = phone.replace(/\D/g, '');
+        const bareDigits = canonicalPhone.startsWith('234') && canonicalPhone.length === 13 ? canonicalPhone.slice(3) : cleanDigits;
+        const localDigits = bareDigits ? `0${bareDigits}` : '';
+        const searchNumbers = Array.from(
+          new Set([canonicalPhone, e164Phone, cleanDigits, bareDigits, localDigits].filter(Boolean))
+        );
+
+        const { data: rList, error: rListErr } = await supabase
           .from('riders')
-          .select('id, phone, first_name, surname, status, pin_hash')
+          .select('*')
           .in('phone', searchNumbers)
           .limit(1);
+
+        if (rListErr) {
+          console.warn('[SignIn] riders select by phone error:', rListErr.message);
+        }
+
         if (rList && rList.length > 0) {
           foundRider = rList[0];
-          // Proactively link auth_user_id on riders table if authenticated session exists
-          if (authData.session.user?.id && !foundRider.auth_user_id) {
-            await supabase
-              .from('riders')
-              .update({ auth_user_id: authData.session.user.id })
-              .eq('id', foundRider.id)
-              .catch(() => {});
-          }
         }
+      }
+
+      // Link auth_user_id on riders table if authenticated session exists
+      if (foundRider && authData.session?.user?.id && !foundRider.auth_user_id) {
+        try {
+          await supabase
+            .from('riders')
+            .update({ auth_user_id: authData.session.user.id })
+            .eq('id', foundRider.id);
+        } catch (_) {}
       }
 
       // If no matching riders row found in database
       if (!foundRider) {
-        console.warn('[SignIn] No registered rider found for verified phone:', targetPhone);
+        console.warn('[SignIn] No registered rider found for verified phone:', canonicalPhone);
         setStep('not_registered');
         return;
       }
@@ -193,27 +224,29 @@ export default function SignIn() {
     setError('');
 
     try {
-      // Test canonical first, then e164
-      let pinSuccess = false;
-      let res = await supabase.rpc('login_rider_with_pin', {
-        p_whatsapp_phone: canonicalPhone,
-        p_pin: pin.trim(),
-      });
+      // Test rider database phone first, then canonical, then e164
+      const riderDbPhone = riderInfo?.phone;
+      const phoneAttempts = Array.from(new Set([riderDbPhone, canonicalPhone, e164Phone].filter(Boolean)));
 
-      if (!res.error && (res.data?.ok || res.data?.account_id || res.data?.rider_id)) {
-        pinSuccess = true;
-      } else {
-        const fallbackRes = await supabase.rpc('login_rider_with_pin', {
-          p_whatsapp_phone: e164Phone,
+      let pinSuccess = false;
+      let lastErrMsg = '';
+
+      for (const phoneAttempt of phoneAttempts) {
+        const res = await supabase.rpc('login_rider_with_pin', {
+          p_whatsapp_phone: phoneAttempt,
           p_pin: pin.trim(),
         });
-        if (!fallbackRes.error && (fallbackRes.data?.ok || fallbackRes.data?.account_id || fallbackRes.data?.rider_id)) {
+        if (!res.error && (res.data?.ok || res.data?.account_id || res.data?.rider_id)) {
           pinSuccess = true;
+          break;
+        }
+        if (res.error?.message) {
+          lastErrMsg = res.error.message;
         }
       }
 
       if (!pinSuccess) {
-        setError(res.error?.message || 'Incorrect PIN. Please enter your 6-digit passcode.');
+        setError(lastErrMsg || 'Incorrect PIN. Please enter your 6-digit passcode.');
         return;
       }
 
@@ -231,21 +264,28 @@ export default function SignIn() {
   // COMPLETE SIGN IN
   // =========================================================================
   const completeSignIn = async (rider) => {
-    const riderId = rider?.id;
-    const riderName = rider?.first_name || rider?.surname || 'Rider';
+    const resolvedRider = rider || riderInfo;
+    const riderId = resolvedRider?.id || resolvedRider?.rider_id || null;
+    const riderName =
+      resolvedRider?.full_name ||
+      [resolvedRider?.first_name, resolvedRider?.last_name || resolvedRider?.surname].filter(Boolean).join(' ') ||
+      resolvedRider?.name ||
+      'Rider Partner';
 
     await session.set({
       riderId,
-      phone: rider?.phone || canonicalPhone,
+      phone: resolvedRider?.phone || canonicalPhone,
       name: riderName,
       approved: true,
+      acceptedPolicyVersion: null, // Forces policy agreement screen for this login session
     });
 
     if (riderId) {
       registerForPushNotificationsAsync(riderId).catch(() => {});
     }
 
-    router.replace('/(main)');
+    // Always require reviewing and agreeing to Rider Risk & Conduct Policy on sign-in
+    router.replace('/(auth)/policy');
   };
 
   // =========================================================================
@@ -321,16 +361,14 @@ export default function SignIn() {
                   label="Phone number"
                   value={phone}
                   onChangeText={(t) => {
-                    setPhone(String(t).replace(/\\D/g, '').slice(0, 11));
+                    setPhone(t);
                     setError('');
                   }}
-                  placeholder="801 234 5678"
+                  placeholder="0803 000 0000"
                   keyboardType="phone-pad"
-                  prefix="+234"
-                  maxLength={11}
+                  maxLength={16}
                 />
-
-                {e164Phone ? <Text style={styles.phoneHint}>Sending code to: {e164Phone}</Text> : null}
+                <Text style={styles.phoneHint}>{e164Phone || '+234 …'}</Text>
 
                 {error ? (
                   <View style={styles.alert}>

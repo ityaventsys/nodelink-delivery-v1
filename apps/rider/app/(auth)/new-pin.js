@@ -34,18 +34,13 @@ export default function NewPin() {
     setError('');
 
     try {
-      // 1. Primary path: Use rider-auth Edge Function
+      // 1. Primary path: Use RPC 'rider_reset_pin' (portal migration 0038)
       try {
-        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
-          body: {
-            action: 'set_new_pin',
-            account_id: accountId,
-            phone,
-            pin: String(pin).trim(),
-          },
+        const { error: rpcErr } = await supabase.rpc('rider_reset_pin', {
+          p_pin: String(pin).trim(),
         });
 
-        if (!edgeErr && edgeData?.ok) {
+        if (!rpcErr) {
           setSuccess(true);
           setTimeout(() => {
             router.replace('/(auth)/sign-in');
@@ -53,15 +48,37 @@ export default function NewPin() {
           return;
         }
 
-        if (edgeData?.error) {
-          setError(edgeData.error);
-          return;
+        if (rpcErr.message && !rpcErr.message.includes('not found') && !rpcErr.message.includes('does not exist')) {
+          console.warn('[NewPin] rider_reset_pin RPC note:', rpcErr.message);
         }
       } catch (_) {
-        // Fall back to direct RPC below
+        // Fall through to edge function fallback
       }
 
-      // 2. Direct set_rider_pin RPC fallback
+      // 2. Fallback path: Use rider-auth Edge Function
+      const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'set_new_pin',
+          account_id: accountId,
+          phone,
+          pin: String(pin).trim(),
+        },
+      });
+
+      if (!edgeErr && edgeData?.ok) {
+        setSuccess(true);
+        setTimeout(() => {
+          router.replace('/(auth)/sign-in');
+        }, 1500);
+        return;
+      }
+
+      if (edgeData?.error) {
+        setError(edgeData.error);
+        return;
+      }
+
+      // 3. Fallback: Direct set_rider_pin RPC
       let pinHash = pin;
       try {
         const msgBuffer = new TextEncoder().encode(pin);

@@ -3,13 +3,23 @@ import * as FileSystem from 'expo-file-system';
 import { ensureRiderSession } from './authSession';
 
 export const TICKET_CATEGORIES = [
+  { key: 'delay', label: 'Delivery Delay / Receiver No-Show' },
   { key: 'payment_delay', label: 'Payment Delay' },
-  { key: 'delay', label: 'Delivery Delay' },
   { key: 'damaged_package', label: 'Damaged Package' },
   { key: 'missing_package', label: 'Missing Package' },
   { key: 'account_security', label: 'Account & Security' },
   { key: 'rider_at_large', label: 'Emergency / Safety' },
   { key: 'other', label: 'Other Inquiries' },
+];
+
+const ALLOWED_CATEGORIES = [
+  'payment_delay',
+  'delay',
+  'damaged_package',
+  'missing_package',
+  'account_security',
+  'rider_at_large',
+  'other',
 ];
 
 /**
@@ -41,6 +51,9 @@ export async function createSupportTicket({
   if (!subject || !subject.trim()) throw new Error('Ticket subject is required.');
   if (!category) throw new Error('Ticket category is required.');
 
+  // Ensure category matches database check constraint (support_ticket_category_check)
+  const safeCategory = ALLOWED_CATEGORIES.includes(category) ? category : 'delay';
+
   // 1. Insert into support_tickets
   const { data: ticket, error: ticketError } = await supabase
     .from('support_tickets')
@@ -51,7 +64,7 @@ export async function createSupportTicket({
       raised_by_phone: riderPhone || null,
       reported_by_node_id: nodeId || null,
       order_id: orderId || null,
-      category: category,
+      category: safeCategory,
       subject: subject.trim(),
       description: description?.trim() || null,
       status: 'open',
@@ -101,6 +114,32 @@ export async function fetchRiderTickets(riderId) {
   }
 
   return data || [];
+}
+
+/**
+ * Checks if there is already an active (open or in_progress) support ticket for an order.
+ * Prevents riders from accidentally creating duplicate tickets.
+ *
+ * @param {string} orderId
+ * @returns {Promise<Object|null>}
+ */
+export async function findActiveTicketForOrder(orderId) {
+  if (!orderId) return null;
+  try {
+    const { data, error } = await supabase
+      .from('support_tickets')
+      .select('*')
+      .eq('order_id', orderId)
+      .in('status', ['open', 'in_progress'])
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (error || !data || data.length === 0) return null;
+    return data[0];
+  } catch (err) {
+    console.warn('[tickets] findActiveTicketForOrder error:', err?.message);
+    return null;
+  }
 }
 
 /**
@@ -300,6 +339,14 @@ export async function sendTicketVoiceNote({ ticketId, uri, durationMs, size }) {
  */
 export function subscribeToTicketMessages(ticketId, onNewMessage) {
   if (!ticketId) return () => {};
+
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    if (session?.access_token) {
+      try {
+        supabase.realtime.setAuth(session.access_token);
+      } catch (_) {}
+    }
+  });
 
   const channel = supabase
     .channel(`ticket-messages-${ticketId}`)

@@ -1,37 +1,22 @@
-/** NodeLink brand tokens — shared across apps; keep additive. */
-
 export const colors = {
   green: '#008751',
   blue: '#0066FF',
   orange: '#FF6B00',
   charcoal: '#1A1A1A',
   white: '#FFFFFF',
-  surface: '#F6F7F9',
+  lightGray: '#F5F5F5',
+  canvas: '#E6EDE8',
   border: '#E0E0E0',
-  muted: '#6B7280',
-  danger: '#DC2626',
-  success: '#008751',
-  // aliases
-  riderGreen: '#008751',
-  riderBlue: '#0066FF',
-  riderOrange: '#FF6B00',
-  riderCharcoal: '#1A1A1A',
   text: '#1A1A1A',
-  primary: '#008751',
+  muted: '#6B7280',
+  success: '#008751',
+  danger: '#FF6B00',
+  surface: '#F5F5F5',
+  navy: '#1A1A1A',
+  teal: '#008751',
+  amber: '#FF6B00',
 };
 
-export const spacing = {
-  xs: 4,
-  sm: 8,
-  md: 16,
-  lg: 24,
-  xl: 32,
-};
-
-export const radius = {
-  sm: 8,
-  md: 12,
-  lg: 16,
-  xl: 24,
-  full: 999,
-};
+export const spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 };
+export const radius = { sm: 8, md: 16, lg: 24 };
+export const fonts = { heading: 'Inter', body: 'Inter' };

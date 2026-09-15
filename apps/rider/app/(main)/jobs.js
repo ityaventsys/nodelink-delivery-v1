@@ -1,13 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, RefreshControl, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  RefreshControl,
+  Alert,
+  Pressable,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../../lib/theme';
 import { JobCard } from '../../components/JobCard';
+import { ActiveZoneModal } from '../../components/ActiveZoneModal';
+import { getActiveZone, subscribeActiveZone } from '../../lib/zones';
 import { Card } from '../../components/Card';
-import { Button } from '../../components/Button';
 import { EmptyState } from '../../components/EmptyState';
 import { JobCardSkeleton } from '../../components/Skeleton';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
@@ -25,6 +34,8 @@ import {
   subscribeToNodeOrders,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
+import { getRiderDebtStatus } from '../../lib/payments';
+import { onNetworkRestored } from '../../lib/network';
 
 export default function JobsScreen() {
   const [state, setState] = useState(getState());
@@ -34,28 +45,51 @@ export default function JobsScreen() {
   const [claimingId, setClaimingId] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [activeZone, setActiveZoneState] = useState(null);
+  const [zoneModalVisible, setZoneModalVisible] = useState(false);
+
   const currentNode = state.currentNode;
   const activeOrder = state.activeOrder;
   const openOrders = state.openOrders;
 
   useEffect(() => {
     session.get().then(setRiderSession);
-    return subscribe(setState);
+    getActiveZone().then(setActiveZoneState);
+    const unsubZone = subscribeActiveZone(setActiveZoneState);
+    const unsubState = subscribe(setState);
+    return () => {
+      unsubZone();
+      unsubState();
+    };
   }, []);
+
+  // Auto-reload jobs when internet is restored
+  useEffect(() => {
+    const unsub = onNetworkRestored(() => {
+      loadJobs();
+    });
+    return unsub;
+  }, [loadJobs]);
 
   const loadJobs = useCallback(async () => {
     setErrorMsg('');
     try {
-      // 1. Sync active order if session is present (regardless of node check-in)
+      // 1. Sync active order if session is present
       const currentRiderSession = await session.get();
       if (currentRiderSession?.riderId) {
         const liveActive = await fetchActiveOrderForRider(currentRiderSession.riderId);
-        setActiveOrder(liveActive);
+        if (liveActive) {
+          setActiveOrder(liveActive);
+        } else {
+          const currentOrder = getState().activeOrder;
+          if (!currentOrder || !['assigned', 'picked_up', 'in_transit'].includes(currentOrder.status)) {
+            setActiveOrder(null);
+          }
+        }
       }
 
       // 2. Fetch available orders via rider_available_orders RPC
       const orders = await fetchAvailableOrders(currentNode?.id);
-      // Open jobs include unassigned orders and offered orders awaiting acceptance
       const availableUnclaimed = orders.filter(
         (o) => o.status === 'created' || (o.status === 'assigned' && !o.accepted_by_rider_at)
       );
@@ -76,7 +110,7 @@ export default function JobsScreen() {
     loadJobs();
   }, [loadJobs]);
 
-  // Periodic polling of available orders (every 10s) as required by backend loop
+  // Periodic polling of available orders (every 10s)
   useEffect(() => {
     const timer = setInterval(() => {
       loadJobs();
@@ -106,6 +140,19 @@ export default function JobsScreen() {
 
     setClaimingId(orderId);
     try {
+      const debtCap = await getRiderDebtStatus();
+      if (debtCap.isBlocked) {
+        Alert.alert(
+          'Job Dispatch Blocked',
+          'Your outstanding COD commission debt has reached ₦10,000. Please remit your commission in Earnings & Settlements to continue claiming cash delivery jobs.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'View Remittance', onPress: () => router.push('/trips') },
+          ]
+        );
+        return;
+      }
+
       const order = await acceptOrder(orderId, riderSession.riderId);
       claimOrderState(order);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -119,6 +166,13 @@ export default function JobsScreen() {
     }
   };
 
+  const handleOpenActiveJob = (orderToOpen) => {
+    const targetId = orderToOpen?.id || activeOrder?.id;
+    if (!targetId) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({ pathname: '/active-job', params: { orderId: targetId } });
+  };
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
@@ -129,6 +183,7 @@ export default function JobsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.green} />
         }
       >
+        {/* Header */}
         <View style={styles.header}>
           <View>
             <Text style={styles.title}>Jobs</Text>
@@ -154,23 +209,60 @@ export default function JobsScreen() {
           </View>
         ) : null}
 
-        {/* 1. If rider has an active/assigned order in DB: show card to open job */}
+        {/* Preferred Dropoff Zone Bar */}
+        <View style={styles.zonePrefContainer}>
+          <View style={styles.zonePrefLabelRow}>
+            <Ionicons name="compass-outline" size={15} color="#059669" />
+            <Text style={styles.zonePrefTitle}>Preferred Dropoff Zone</Text>
+          </View>
+
+          <Pressable
+            onPress={() => setZoneModalVisible(true)}
+            style={({ pressed }) => [
+              styles.zoneDropdownPill,
+              activeZone ? styles.zoneDropdownPillActive : styles.zoneDropdownPillInactive,
+              pressed && styles.btnPressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Select preferred dropoff zone"
+          >
+            <Text
+              style={[
+                styles.zoneDropdownPillText,
+                activeZone ? styles.zoneDropdownPillTextActive : styles.zoneDropdownPillTextInactive,
+              ]}
+              numberOfLines={1}
+            >
+              {activeZone || 'All Zones'}
+            </Text>
+            <Ionicons
+              name="chevron-down"
+              size={13}
+              color={activeZone ? '#059669' : '#64748B'}
+            />
+          </Pressable>
+        </View>
+
+        {/* 1. If rider has an assigned / active order: show clean active notice & JobCard with 'Open job' */}
         {activeOrder ? (
           <View style={styles.activeSection}>
             <View style={styles.activeNotice}>
-              <Ionicons name="bicycle" size={20} color={colors.orange} />
+              <Ionicons
+                name={activeOrder.status === 'in_transit' ? 'navigate' : 'bicycle'}
+                size={18}
+                color={colors.orange}
+              />
               <Text style={styles.activeNoticeText}>
-                {activeOrder.status === 'assigned'
-                  ? 'Delivery assigned to you. Tap to open and manage delivery.'
-                  : 'Active delivery in progress. Tap to open live navigation.'}
+                {activeOrder.status === 'in_transit'
+                  ? 'Delivery in transit · Tap "Open job" to manage trip & routing'
+                  : 'Delivery assigned to you · Tap "Open job" to start trip'}
               </Text>
             </View>
+
             <JobCard
               order={activeOrder}
               showClaim={false}
-              onOpen={() =>
-                router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } })
-              }
+              onOpen={handleOpenActiveJob}
             />
           </View>
         ) : !currentNode ? (
@@ -210,6 +302,7 @@ export default function JobsScreen() {
           ))
         )}
       </ScrollView>
+      <ActiveZoneModal visible={zoneModalVisible} onClose={() => setZoneModalVisible(false)} />
     </SafeAreaView>
   );
 }
@@ -220,9 +313,9 @@ const styles = StyleSheet.create({
   content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.lg },
   header: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.lg,
+    marginBottom: spacing.md,
   },
   title: { color: colors.charcoal, ...typography.display, fontSize: 28 },
   subtitle: { color: colors.muted, ...typography.caption, marginTop: spacing.xs },
@@ -233,7 +326,68 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
   },
   countText: { color: colors.green, fontSize: 13, fontWeight: '700' },
-  activeSection: { gap: spacing.md },
+  zonePrefContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 14,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  zonePrefLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    marginRight: 8,
+  },
+  zonePrefTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  zoneDropdownPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  zoneDropdownPillInactive: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#CBD5E1',
+  },
+  zoneDropdownPillActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  zoneDropdownPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    maxWidth: 110,
+  },
+  zoneDropdownPillTextInactive: {
+    color: '#475569',
+  },
+  zoneDropdownPillTextActive: {
+    color: '#059669',
+  },
+  btnPressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.98 }],
+  },
+  activeSection: { gap: spacing.sm, marginBottom: spacing.md },
   activeNotice: {
     flexDirection: 'row',
     alignItems: 'center',

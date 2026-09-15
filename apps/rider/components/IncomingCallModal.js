@@ -16,9 +16,15 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius } from '../lib/theme';
 import { session } from '../lib/session';
-import { subscribeToIncomingCalls, declineCall, cancelCall } from '../lib/calls';
+import { supabase } from '../lib/supabaseClient';
+import { ensureRiderSession } from '../lib/authSession';
+import { subscribeToIncomingCalls, subscribeToCall, declineCall, cancelCall } from '../lib/calls';
 import { activeCallManager } from '../lib/activeCallManager';
 import { callSoundManager } from '../lib/callSoundManager';
+import {
+  postIncomingCallNotification,
+  dismissIncomingCallNotification,
+} from '../lib/notifications';
 
 const { width } = Dimensions.get('window');
 
@@ -36,32 +42,85 @@ export function IncomingCallModal() {
 
   useEffect(() => {
     let unsubscribe = null;
+    let isMounted = true;
 
-    session.get().then((sess) => {
-      if (sess?.riderId) {
-        unsubscribe = subscribeToIncomingCalls(sess.riderId, (call) => {
-          if (!call || call.status !== 'ringing') return;
+    async function setupSub() {
+      await ensureRiderSession().catch(() => {});
+      const sess = await session.get();
+      if (!isMounted || !sess?.riderId) return;
 
-          // If the rider is already managing this call via ActiveCallModal, don't show incoming popup
-          const activeState = activeCallManager.getState();
-          if (activeState.visible && activeState.callId === call.id) {
-            return;
-          }
+      if (unsubscribe) unsubscribe();
+      unsubscribe = subscribeToIncomingCalls(sess.riderId, (call) => {
+        if (!call || call.status !== 'ringing') return;
 
-          // Incoming call from customer
-          setIncomingCall(call);
-          setVisible(true);
-          callSoundManager.playRingtone().catch(() => {});
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        // If the rider is already managing this call via ActiveCallModal, don't show incoming popup
+        const activeState = activeCallManager.getState();
+        if (activeState.visible && activeState.callId === call.id) {
+          return;
+        }
+
+        // If rider is ALREADY on an active call, reject new call as busy so it does not collide
+        if (activeCallManager.isCallActive() && activeState.callId !== call.id) {
+          console.info('[IncomingCallModal] Rider is busy on another call. Declining incoming call:', call.id);
+          declineCall(call.id, 'busy').catch(() => {});
+          return;
+        }
+
+        // Register incoming call in activeCallManager so outbound calls are blocked
+        activeCallManager.setIncomingCall(call, 'Customer');
+
+        // Incoming call from customer
+        setIncomingCall(call);
+        setVisible(true);
+        callSoundManager.playRingtone().catch(() => {});
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+
+        // Post high-priority heads-up call notification (displays over other apps and on lock screen)
+        postIncomingCallNotification({
+          callId: call.id,
+          orderId: call.order_id,
+          callerName: 'Customer',
+          orderRef: call.order_id ? call.order_id.slice(0, 8).toUpperCase() : undefined,
+        }).catch((err) => {
+          console.warn('[IncomingCallModal] postIncomingCallNotification failed:', err?.message || err);
         });
-      }
+      });
+    }
+
+    setupSub();
+
+    const { data: authSub } = supabase.auth.onAuthStateChange(() => {
+      setupSub();
     });
 
     return () => {
+      isMounted = false;
       if (unsubscribe) unsubscribe();
+      authSub?.subscription?.unsubscribe();
+      activeCallManager.clearIncomingCall();
       callSoundManager.stopAll().catch(() => {});
+      dismissIncomingCallNotification().catch(() => {});
     };
   }, []);
+
+  // Auto-dismiss if incoming call is canceled or ended by caller while ringing
+  useEffect(() => {
+    if (!incomingCall?.id || !visible) return;
+    const unsub = subscribeToCall(incomingCall.id, {
+      onCallUpdate: (updated) => {
+        if (updated?.status && updated.status !== 'ringing') {
+          setVisible(false);
+          dismissIncomingCallNotification(incomingCall.id).catch(() => {});
+          activeCallManager.clearIncomingCall();
+          setIncomingCall(null);
+          callSoundManager.stopAll().catch(() => {});
+        }
+      },
+    });
+    return () => {
+      unsub();
+    };
+  }, [incomingCall?.id, visible]);
 
   // Continuous Concentric Pulse Animations while Ringing
   useEffect(() => {
@@ -128,10 +187,14 @@ export function IncomingCallModal() {
     if (answering || declining) return;
     setAnswering(true);
     callSoundManager.stopAll().catch(() => {});
+    if (incomingCall?.id) {
+      dismissIncomingCallNotification(incomingCall.id).catch(() => {});
+    }
 
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
       const callToAnswer = incomingCall;
+      activeCallManager.clearIncomingCall();
       setVisible(false);
       await activeCallManager.acceptIncomingCall(callToAnswer, 'Customer');
     } catch (err) {
@@ -147,6 +210,10 @@ export function IncomingCallModal() {
     if (answering || declining) return;
     setDeclining(true);
     callSoundManager.stopAll().catch(() => {});
+    activeCallManager.clearIncomingCall();
+    if (incomingCall?.id) {
+      dismissIncomingCallNotification(incomingCall.id).catch(() => {});
+    }
 
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});

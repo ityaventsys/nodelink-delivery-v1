@@ -83,11 +83,11 @@ export default function Phone() {
                 setPhone(t);
                 setError('');
               }}
-              placeholder="801 234 5678"
+              placeholder="0803 000 0000"
               keyboardType="phone-pad"
-              prefix="+234"
-              maxLength={11}
+              maxLength={16}
             />
+            <Text style={styles.phoneHint}>{toE164Ng(phone) || '+234 …'}</Text>
 
             {/* Privacy Policy Agreement Checkbox */}
             <Pressable

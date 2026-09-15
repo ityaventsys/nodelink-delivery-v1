@@ -12,10 +12,16 @@ module.exports = {
   },
   android: {
     ...staticConfig.android,
-    ...(mapsApiKey ? { config: { googleMaps: { apiKey: mapsApiKey } } } : {}),
+    config: {
+      googleMaps: {
+        apiKey: mapsApiKey || staticConfig.android?.config?.googleMaps?.apiKey || 'AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw',
+      },
+    },
   },
   ios: {
     ...staticConfig.ios,
-    ...(mapsApiKey ? { config: { googleMapsApiKey: mapsApiKey } } : {}),
+    config: {
+      googleMapsApiKey: mapsApiKey || 'AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw',
+    },
   },
 };

@@ -1,24 +1,50 @@
+import { useEffect } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius } from '@nodelink/shared';
 import LogoMark from '../../components/LogoMark';
+import ProfileIcon from '../../components/ProfileIcon';
+import { requestAppPermissions } from '../../lib/permissions';
 
 export default function HomeScreen() {
   const router = useRouter();
+
+  // Ask for every runtime permission the app ever needs right here, once,
+  // rather than letting each screen prompt for its own the first time it's
+  // needed — see lib/permissions.js.
+  useEffect(() => {
+    requestAppPermissions();
+  }, []);
 
   return (
     <SafeAreaView style={styles.safe}>
       <Stack.Screen options={{ headerShown: false }} />
       <ScrollView contentContainerStyle={styles.scroll}>
-        <LogoMark />
+        <View style={styles.topBar}>
+          <LogoMark />
+          <Pressable
+            style={styles.profileButton}
+            onPress={() => router.push('/(main)/profile')}
+            hitSlop={8}
+          >
+            <ProfileIcon size={20} color={colors.charcoal} />
+          </Pressable>
+        </View>
         <Text style={styles.hello}>Where should it go?</Text>
         <Text style={styles.lead}>Pickup from a service node. Track like a receipt.</Text>
 
         <Pressable style={styles.primary} onPress={() => router.push('/(main)/pickup')}>
-          <Text style={styles.primaryKicker}>NEW ORDER</Text>
-          <Text style={styles.primaryTitle}>Send a package</Text>
-          <Text style={styles.primarySub}>Use your location or drop a pin on the map</Text>
+          <View style={styles.primaryRow}>
+            <View style={styles.flex}>
+              <Text style={styles.primaryKicker}>NEW ORDER</Text>
+              <Text style={styles.primaryTitle}>Send a package</Text>
+              <Text style={styles.primarySub}>Use your location or drop a pin on the map</Text>
+            </View>
+            <View style={styles.primaryArrow}>
+              <Text style={styles.primaryArrowText}>→</Text>
+            </View>
+          </View>
         </Pressable>
 
         <Pressable style={styles.secondary} onPress={() => router.push('/(main)/track-order')}>
@@ -29,14 +55,51 @@ export default function HomeScreen() {
           </View>
           <Text style={styles.chev}>›</Text>
         </Pressable>
+
+        <Pressable style={styles.secondary} onPress={() => router.push('/(main)/pickup-at-node')}>
+          <View style={styles.flex}>
+            <Text style={styles.secondaryTitle}>Pick up at a node</Text>
+            <Text style={styles.secondarySub}>Drop a parcel at the nearest node</Text>
+          </View>
+          <Text style={styles.chev}>›</Text>
+        </Pressable>
+
+        <Pressable style={styles.secondary} onPress={() => router.push('/(main)/contact-agent')}>
+          <View style={styles.flex}>
+            <Text style={styles.secondaryTitle}>Contact Node Agent</Text>
+            <Text style={styles.secondarySub}>Contact an agent in your service node</Text>
+          </View>
+          <Text style={styles.chev}>›</Text>
+        </Pressable>
+
+        <Pressable style={styles.secondary} onPress={() => router.push('/(main)/order-history')}>
+          <View style={styles.flex}>
+            <Text style={styles.secondaryTitle}>View Order History</Text>
+            <Text style={styles.secondarySub}>View all previous orders</Text>
+          </View>
+          <Text style={styles.chev}>›</Text>
+        </Pressable>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.white },
+  safe: { flex: 1, backgroundColor: colors.canvas },
   scroll: { padding: 24, paddingBottom: 48 },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  profileButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   hello: {
     color: colors.charcoal,
     fontSize: 28,
@@ -59,13 +122,25 @@ const styles = StyleSheet.create({
   },
   primaryTitle: { color: colors.white, fontSize: 24, fontWeight: '700', marginTop: 8 },
   primarySub: { color: colors.white, opacity: 0.9, marginTop: 8, lineHeight: 22 },
+  primaryRow: { flexDirection: 'row', alignItems: 'center' },
+  primaryArrow: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 12,
+  },
+  primaryArrowText: { color: colors.white, fontSize: 18, fontWeight: '700' },
   secondary: {
-    backgroundColor: colors.lightGray,
+    backgroundColor: colors.white,
     borderRadius: radius.lg,
     padding: 20,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    marginBottom: 16,
   },
   liveDot: {
     width: 10,

@@ -18,6 +18,9 @@ export function GlassPanel({
 }) {
   const fill = strong ? colors.glassStrong : colors.glass;
 
+  const flatStyle = StyleSheet.flatten(style) || {};
+  const customRadius = flatStyle.borderRadius !== undefined ? { borderRadius: flatStyle.borderRadius } : null;
+
   return (
     <View style={[styles.wrap, style]}>
       {Platform.OS === 'ios' ? (
@@ -28,7 +31,7 @@ export function GlassPanel({
       {Platform.OS === 'ios' ? (
         <View style={[StyleSheet.absoluteFill, styles.iosWash, { backgroundColor: fill }]} />
       ) : null}
-      <View style={[styles.border, { flex: style?.flex === 1 ? 1 : undefined }, contentStyle]}>
+      <View style={[styles.border, customRadius, { flex: style?.flex === 1 ? 1 : undefined }, contentStyle]}>
         {children}
       </View>
     </View>

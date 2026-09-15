@@ -38,7 +38,11 @@ export default function Splash() {
 
       if (sess) {
         ensureRiderSession().catch(() => {});
-        router.replace('/(main)');
+        if (sess.acceptedPolicyVersion) {
+          router.replace('/(main)');
+        } else {
+          router.replace('/(auth)/policy');
+        }
       } else if (state.currentStep && state.currentStep !== 'phone_pending') {
         router.replace(routeForStep(state.currentStep));
       } else {

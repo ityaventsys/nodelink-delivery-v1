@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import * as SecureStore from 'expo-secure-store';
 
 function numberValue(...values) {
   const value = values.find((item) => item !== undefined && item !== null && item !== '');
@@ -49,13 +50,43 @@ export function normalizeNode(row) {
   };
 }
 
-export async function fetchActiveNodes() {
-  const { data, error } = await supabase
-    .from('service_nodes')
-    .select('*')
-    .eq('status', 'active');
+const NODES_CACHE_KEY = 'nodelink_service_nodes_cache_v1';
 
-  if (error) throw error;
-  return (data || []).map(normalizeNode).filter(Boolean);
+export async function fetchActiveNodes() {
+  // 1. Fetch from Supabase with timeout
+  try {
+    const fetchPromise = supabase
+      .from('service_nodes')
+      .select('*')
+      .eq('status', 'active');
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Network timeout loading service nodes')), 6000)
+    );
+
+    const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const normalized = data.map(normalizeNode).filter(Boolean);
+      // Cache successful response locally
+      try {
+        await SecureStore.setItemAsync(NODES_CACHE_KEY, JSON.stringify(normalized));
+      } catch (_) {}
+      return normalized;
+    }
+  } catch (err) {
+    console.warn('[Nodes] Failed to fetch active nodes from remote, attempting cache:', err?.message);
+  }
+
+  // 2. Fallback to cached service nodes if network is slow or offline
+  try {
+    const cached = await SecureStore.getItemAsync(NODES_CACHE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+
+  return [];
 }
 

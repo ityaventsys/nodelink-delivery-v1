@@ -35,6 +35,8 @@ import {
 } from '../lib/orderChat';
 import { getStorageSignedUrl } from '../lib/tickets';
 import { activeCallManager } from '../lib/activeCallManager';
+import { setActiveChatThreadId } from '../lib/globalMessageWatcher';
+import { ensureMicrophonePermission } from '../lib/permissions';
 
 const QUICK_REPLIES = [
   "I'm on my way with your package! 🛵",
@@ -448,6 +450,8 @@ export default function OrderChatScreen() {
   useEffect(() => {
     if (!thread?.id || isExpired) return;
 
+    setActiveChatThreadId(thread.id);
+
     const sub = subscribeToOrderChat({
       threadId: thread.id,
       onNewMessage: (newMsg) => {
@@ -489,6 +493,7 @@ export default function OrderChatScreen() {
     }, 3000);
 
     return () => {
+      setActiveChatThreadId(null);
       sub.unsubscribe();
       clearInterval(pollTimer);
     };
@@ -619,11 +624,11 @@ export default function OrderChatScreen() {
   const startRecording = async () => {
     if (sending || isRecording || !thread?.id || isClosed) return;
     try {
-      const perm = await Audio.requestPermissionsAsync();
-      if (perm.status !== 'granted') {
-        Alert.alert('Permission needed', 'Microphone access is required to record voice notes.');
-        return;
-      }
+      const granted = await ensureMicrophonePermission({
+        showDialog: true,
+        purpose: 'recording voice notes',
+      });
+      if (!granted) return;
 
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
@@ -713,6 +718,15 @@ export default function OrderChatScreen() {
   // Trigger outbound voice call to customer
   const handleCallCustomer = async () => {
     if (!orderId) return;
+    if (activeCallManager.isCallActive()) {
+      Alert.alert(
+        'Call Already in Progress',
+        activeCallManager.hasIncomingCall()
+          ? 'You have an incoming call ringing. Please answer or decline the call first.'
+          : 'You are already on an active call. Please end the current call before placing a new one.'
+      );
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
       await activeCallManager.startOutboundCall({
@@ -798,36 +812,39 @@ export default function OrderChatScreen() {
         {/* Header */}
         <View style={styles.header}>
           <Pressable
-            style={styles.backBtn}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.btnPressed]}
             onPress={() => router.back()}
             accessibilityRole="button"
             accessibilityLabel="Back"
           >
-            <Ionicons name="chevron-back" size={24} color={colors.charcoal} />
+            <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
           </Pressable>
 
           <View style={styles.headerTitleWrap}>
             <View style={styles.customerRow}>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {customerName}
+              <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
+                {customerName || 'Customer'}
               </Text>
               <View style={styles.roleBadge}>
-                <Text style={styles.roleBadgeText}>Customer</Text>
+                <Text style={styles.roleBadgeText}>Client</Text>
               </View>
             </View>
-            <Text style={styles.headerSubtitle}>
-              {orderRef ? `Order ${orderRef}` : 'Delivery Chat'} · {isClosed ? 'Closed' : 'Active'}
+            <Text style={styles.headerSubtitle} numberOfLines={1}>
+              {orderRef ? `Ref: ${orderRef}` : 'Delivery Chat'} · {isClosed ? 'Closed' : 'Active'}
             </Text>
           </View>
 
           {!isClosed && !isExpired && (
             <Pressable
-              style={styles.callHeaderBtn}
+              style={({ pressed }) => [styles.callHeaderBtn, pressed && styles.btnPressed]}
               onPress={handleCallCustomer}
               accessibilityRole="button"
               accessibilityLabel="Call Customer"
             >
-              <Ionicons name="call" size={18} color={colors.white} />
+              <View style={styles.callHeaderInner}>
+                <Ionicons name="call" size={15} color="#FFFFFF" />
+                <Text style={styles.callHeaderText}>Call</Text>
+              </View>
             </Pressable>
           )}
         </View>
@@ -876,6 +893,10 @@ export default function OrderChatScreen() {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
+              initialNumToRender={15}
+              maxToRenderPerBatch={10}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS === 'android'}
             />
           )}
 
@@ -1011,51 +1032,75 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#F1F5F9',
   },
   headerTitleWrap: {
     flex: 1,
+    marginRight: 4,
   },
   customerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'nowrap',
   },
   headerTitle: {
-    ...typography.titleSm,
+    fontSize: 15,
     color: colors.charcoal,
     fontWeight: '700',
+    flexShrink: 1,
   },
   roleBadge: {
-    backgroundColor: 'rgba(11, 91, 79, 0.1)',
+    backgroundColor: 'rgba(11, 91, 79, 0.08)',
     paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    paddingVertical: 2,
     borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(11, 91, 79, 0.15)',
+    flexShrink: 0,
   },
   roleBadgeText: {
-    fontSize: 10,
-    fontWeight: '600',
+    fontSize: 9,
+    fontWeight: '700',
     color: colors.green,
     textTransform: 'uppercase',
+    letterSpacing: 0.4,
   },
   headerSubtitle: {
-    ...typography.caption,
+    fontSize: 11,
     color: colors.muted,
     marginTop: 1,
+    fontWeight: '500',
   },
   callHeaderBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: colors.green,
+    backgroundColor: '#10B981',
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
     ...elevation.sm,
+    shadowColor: '#10B981',
+    shadowOpacity: 0.28,
+  },
+  callHeaderInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  callHeaderText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  btnPressed: {
+    opacity: 0.75,
+    transform: [{ scale: 0.97 }],
   },
   chatArea: {
     flex: 1,

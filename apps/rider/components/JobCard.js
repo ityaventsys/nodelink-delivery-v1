@@ -1,7 +1,8 @@
-import React from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, StyleSheet, Pressable, Image, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, spacing, radius, typography, icons } from '../lib/theme';
+import * as Haptics from 'expo-haptics';
+import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo } from '../lib/payments';
 import { formatOrderRef } from '../lib/orders';
@@ -16,6 +17,12 @@ function timeAgo(iso) {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+function formatNaira(kobo) {
+  if (kobo == null || !Number.isFinite(Number(kobo))) return '₦0';
+  const val = Math.round(Number(kobo) / 100);
+  return `₦${val.toLocaleString('en-NG')}`;
+}
+
 export function JobCard({
   order,
   onClaim,
@@ -23,6 +30,7 @@ export function JobCard({
   onOpen,
   claiming = false,
 }) {
+  const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   if (!order) return null;
 
   const rawEarning =
@@ -32,30 +40,153 @@ export function JobCard({
         ? Math.round(order.price_kobo * 0.8)
         : null;
 
-  const formattedEarning = rawEarning != null ? formatKobo(rawEarning) : null;
+  const formattedEarning = rawEarning != null ? formatNaira(rawEarning) : null;
   const pkgType = (order.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
-  const pickupText = order.pickup_label || order.pickup_address || 'Service Node Pickup';
+  const pickupText = order.customer_address || order.pickup_label || order.pickup_address || 'Service Node Pickup';
   const dropoffText = order.dropoff_label || order.dropoff_address || 'Delivery Destination';
   const shortRef = order.ref || order.order_code || formatOrderRef(order.id);
 
+  const isCash =
+    order.payment_method === 'cash' ||
+    order.payment_mode === 'cash' ||
+    order.payment_mode === 'cod' ||
+    order.payment_mode === 'pod';
+
+  const deliveryOption = (order.delivery_option || 'INSTANT').toUpperCase();
+  const isScheduled = deliveryOption === 'SCHEDULED';
+  const isInstant = deliveryOption === 'INSTANT';
+  const isSameDay = deliveryOption === 'SAME_DAY';
+  const isStandard = deliveryOption === 'STANDARD';
+
+  const bonusPct = Number(order.zone_commission_discount_pct) || 0;
+
+  const customerRating =
+    order.customer_rating != null
+      ? Number(order.customer_rating).toFixed(1)
+      : '5.0';
+
+  const handleClaimPress = () => {
+    if (onClaim) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      onClaim(order.id);
+    }
+  };
+
   return (
     <Pressable onPress={onOpen ? () => onOpen(order) : undefined} style={styles.card}>
-      {/* Header: Ref, Time, and 80% Earning */}
+      {/* Top Product Type & Surge Zone Bonus Row */}
+      <View style={styles.topOptionRow}>
+        <View
+          style={[
+            styles.optionBadge,
+            isInstant
+              ? styles.optionInstant
+              : isScheduled
+              ? styles.optionScheduled
+              : isSameDay
+              ? styles.optionSameDay
+              : styles.optionStandard,
+          ]}
+        >
+          <Ionicons
+            name={
+              isInstant
+                ? 'flash'
+                : isScheduled
+                ? 'time'
+                : isSameDay
+                ? 'cube'
+                : 'calendar'
+            }
+            size={11}
+            color={
+              isInstant
+                ? '#B45309'
+                : isScheduled
+                ? '#6D28D9'
+                : isSameDay
+                ? '#1D4ED8'
+                : '#475569'
+            }
+          />
+          <Text
+            style={[
+              styles.optionBadgeText,
+              isInstant
+                ? styles.optionInstantText
+                : isScheduled
+                ? styles.optionScheduledText
+                : isSameDay
+                ? styles.optionSameDayText
+                : styles.optionStandardText,
+            ]}
+          >
+            {isInstant
+              ? 'INSTANT'
+              : isScheduled
+              ? 'SCHEDULED'
+              : isSameDay
+              ? 'SAME-DAY'
+              : 'STANDARD'}
+          </Text>
+        </View>
+
+        {bonusPct > 0 ? (
+          <View style={styles.zoneBonusBadge}>
+            <Text style={styles.zoneBonusFire}>🔥</Text>
+            <Text style={styles.zoneBonusText}>+{bonusPct}% Zone Bonus</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {/* Scheduled Deadline Notice */}
+      {isScheduled && order.rbt_latest_arrival_at ? (
+        <View style={styles.scheduledDeadlineBanner}>
+          <Ionicons name="alarm-outline" size={13} color="#7C3AED" />
+          <Text style={styles.scheduledDeadlineText}>
+            Deliver by {formatDeadlineTime(order.rbt_latest_arrival_at)} (Lagos Time)
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Header: Ref, Time, Customer Rating & Pure Naira Earning */}
       <View style={styles.header}>
-        <View>
-          <Text style={styles.ref}>{shortRef}</Text>
+        <View style={styles.headerLeft}>
+          <View style={styles.refRow}>
+            <Text style={styles.ref}>{shortRef}</Text>
+            <View style={styles.ratingBadge}>
+              <Ionicons name="star" size={11} color="#F59E0B" />
+              <Text style={styles.ratingText}>{customerRating}</Text>
+            </View>
+          </View>
           <Text style={styles.time}>{timeAgo(order.created_at)}</Text>
         </View>
+
         {formattedEarning ? (
           <View style={styles.earningBadge}>
+            <Text style={styles.earningSub}>Rider Earning</Text>
             <Text style={styles.earningAmount}>{formattedEarning}</Text>
           </View>
         ) : null}
       </View>
 
-      {/* Package Attributes: Wet/Fragile/Dry & Weight */}
+      {/* Payment Method Badge: COD vs Prepaid Online */}
+      <View style={[styles.paymentBadge, isCash ? styles.paymentCod : styles.paymentOnline]}>
+        <Ionicons
+          name={isCash ? 'cash-outline' : 'card-outline'}
+          size={13}
+          color={isCash ? '#B45309' : '#0369A1'}
+        />
+        <Text style={[styles.paymentText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
+          {isCash
+            ? `COD (Cash on Delivery) • Collect ${formatNaira(order.price_kobo)}`
+            : 'Prepaid Online • No cash collection'}
+        </Text>
+      </View>
+
+      {/* Package Specs Badge Row */}
       <View style={styles.metaRow}>
         <View
           style={[
@@ -69,7 +200,7 @@ export function JobCard({
         >
           <Ionicons
             name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
-            size={13}
+            size={12}
             color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
           />
           <Text
@@ -83,20 +214,42 @@ export function JobCard({
             ]}
           >
             {isFragile
-              ? 'FRAGILE (HANDLE WITH CARE)'
+              ? 'FRAGILE'
               : isWet
-              ? 'WET (LIQUIDS/FOOD)'
+              ? 'WET (FOOD/LIQUIDS)'
               : 'DRY GOODS'}
           </Text>
         </View>
 
         {order.package_weight_kg ? (
           <View style={styles.weightBadge}>
-            <Ionicons name="scale-outline" size={13} color={colors.muted} />
+            <Ionicons name="scale-outline" size={12} color={colors.muted} />
             <Text style={styles.weightText}>{order.package_weight_kg} kg</Text>
           </View>
         ) : null}
+
+        {order.package_photo_url ? (
+          <Pressable
+            onPress={() => setPhotoViewerVisible(true)}
+            style={styles.photoBadge}
+            hitSlop={6}
+          >
+            <Ionicons name="image-outline" size={12} color="#4F46E5" />
+            <Text style={styles.photoBadgeText}>Package Photo</Text>
+          </Pressable>
+        ) : null}
       </View>
+
+      {/* Package Photo Preview Thumbnail if available */}
+      {order.package_photo_url ? (
+        <Pressable onPress={() => setPhotoViewerVisible(true)} style={styles.photoThumbContainer}>
+          <Image source={{ uri: order.package_photo_url }} style={styles.photoThumb} />
+          <View style={styles.photoThumbOverlay}>
+            <Ionicons name="expand-outline" size={14} color="#FFF" />
+            <Text style={styles.photoThumbText}>Tap to enlarge</Text>
+          </View>
+        </Pressable>
+      ) : null}
 
       {/* Package Description Note if present */}
       {order.package_description ? (
@@ -107,44 +260,58 @@ export function JobCard({
         </View>
       ) : null}
 
-      {/* Pickup Location */}
-      <View style={styles.routeRow}>
-        <View style={[styles.iconWrap, { backgroundColor: colors.softGreen }]}>
-          <Ionicons name={icons.pickup} size={15} color={colors.green} />
+      {/* Route: Pickup & Dropoff */}
+      <View style={styles.routeContainer}>
+        {/* Pickup Row */}
+        <View style={styles.routeRow}>
+          <View style={[styles.iconWrap, { backgroundColor: '#DCFCE7' }]}>
+            <Ionicons name="business" size={14} color="#10B981" />
+          </View>
+          <View style={styles.routeCopy}>
+            <Text style={[styles.kicker, { color: '#059669' }]}>Pickup (Node / Sender)</Text>
+            <Text style={styles.address} numberOfLines={2}>
+              {pickupText}
+            </Text>
+          </View>
         </View>
-        <View style={styles.routeCopy}>
-          <Text style={[styles.kicker, { color: colors.green }]}>Pickup</Text>
-          <Text style={styles.address} numberOfLines={2}>
-            {pickupText}
-          </Text>
-        </View>
-      </View>
 
-      {/* Dropoff Location */}
-      <View style={styles.routeRow}>
-        <View style={[styles.iconWrap, { backgroundColor: colors.softOrange }]}>
-          <Ionicons name={icons.dropoff} size={15} color={colors.orange} />
-        </View>
-        <View style={styles.routeCopy}>
-          <Text style={[styles.kicker, { color: colors.orange }]}>Dropoff</Text>
-          <Text style={styles.address} numberOfLines={2}>
-            {dropoffText}
-          </Text>
+        <View style={styles.routeConnector} />
+
+        {/* Dropoff Row */}
+        <View style={styles.routeRow}>
+          <View style={[styles.iconWrap, { backgroundColor: '#FFEDD5' }]}>
+            <Ionicons name="flag" size={14} color="#F97316" />
+          </View>
+          <View style={styles.routeCopy}>
+            <View style={styles.dropoffKickerRow}>
+              <Text style={[styles.kicker, { color: '#EA580C' }]}>Dropoff Destination</Text>
+              {order.dropoff_zone ? (
+                <View style={styles.dropoffZonePill}>
+                  <Ionicons name="location-sharp" size={10} color="#C2410C" />
+                  <Text style={styles.dropoffZonePillText} numberOfLines={1}>{order.dropoff_zone}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={styles.address} numberOfLines={2}>
+              {dropoffText}
+            </Text>
+          </View>
         </View>
       </View>
 
       {/* Action CTA */}
       {showClaim && onClaim ? (
         <Button
-          onPress={() => onClaim(order.id)}
+          onPress={handleClaimPress}
           loading={claiming}
           disabled={claiming}
-          variant="orange"
+          variant="primary"
           size="md"
           block
           style={styles.cta}
+          icon={<Ionicons name="flash-outline" size={17} color="#FFF" />}
         >
-          Claim job
+          Claim Delivery Job
         </Button>
       ) : null}
 
@@ -155,9 +322,42 @@ export function JobCard({
           size="md"
           block
           style={styles.cta}
+          icon={<Ionicons name="navigate-outline" size={17} color="#FFF" />}
         >
-          Open job
+          Open Job
         </Button>
+      ) : null}
+
+      {/* Full Photo Modal Viewer */}
+      {order.package_photo_url ? (
+        <Modal
+          visible={photoViewerVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPhotoViewerVisible(false)}
+        >
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setPhotoViewerVisible(false)}
+          >
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Package Photo</Text>
+                <Pressable
+                  onPress={() => setPhotoViewerVisible(false)}
+                  style={styles.modalCloseBtn}
+                >
+                  <Ionicons name="close" size={20} color="#FFF" />
+                </Pressable>
+              </View>
+              <Image
+                source={{ uri: order.package_photo_url }}
+                style={styles.modalImage}
+                resizeMode="contain"
+              />
+            </View>
+          </Pressable>
+        </Modal>
       ) : null}
     </Pressable>
   );
@@ -166,25 +366,101 @@ export function JobCard({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.white,
-    borderRadius: radius.lg,
+    borderRadius: 18,
     padding: spacing.md,
     marginBottom: spacing.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 2,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: spacing.sm,
+    marginBottom: 8,
   },
-  ref: { ...typography.bodyStrong, color: colors.charcoal },
-  time: { ...typography.caption, color: colors.muted, marginTop: 1 },
+  headerLeft: {
+    gap: 2,
+  },
+  refRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ref: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.charcoal,
+    letterSpacing: 0.2,
+  },
+  ratingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  ratingText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  time: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  earningBadge: {
+    alignItems: 'flex-end',
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  earningSub: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#059669',
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  earningAmount: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#047857',
+  },
+  paymentBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  paymentCod: {
+    backgroundColor: '#FEF3C7',
+  },
+  paymentOnline: {
+    backgroundColor: '#F0F9FF',
+  },
+  paymentText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.xs,
-    marginBottom: spacing.sm,
+    gap: 6,
+    marginBottom: 10,
     flexWrap: 'wrap',
   },
   typeBadge: {
@@ -193,10 +469,10 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radius.sm,
+    borderRadius: 6,
   },
   typeWet: {
-    backgroundColor: colors.softBlue,
+    backgroundColor: '#EFF6FF',
   },
   typeFragile: {
     backgroundColor: '#FEF3C7',
@@ -204,99 +480,173 @@ const styles = StyleSheet.create({
     borderColor: '#F59E0B',
   },
   typeDry: {
-    backgroundColor: colors.surface,
+    backgroundColor: '#F1F5F9',
   },
   typeText: {
-    ...typography.micro,
     fontWeight: '700',
     fontSize: 10,
     letterSpacing: 0.3,
   },
   typeTextWet: {
-    color: colors.blue,
+    color: '#1D4ED8',
   },
   typeTextFragile: {
     color: '#B45309',
   },
   typeTextDry: {
-    color: colors.charcoal,
+    color: '#475569',
   },
   weightBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.surface,
+    backgroundColor: '#F1F5F9',
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radius.sm,
+    borderRadius: 6,
   },
   weightText: {
-    ...typography.micro,
-    color: colors.muted,
+    color: '#64748B',
     fontWeight: '600',
     fontSize: 10,
   },
+  photoBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+  },
+  photoBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4338CA',
+  },
+  photoThumbContainer: {
+    height: 90,
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginBottom: 10,
+    position: 'relative',
+    backgroundColor: '#1E293B',
+  },
+  photoThumb: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  photoThumbOverlay: {
+    position: 'absolute',
+    bottom: 6,
+    right: 8,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  photoThumbText: {
+    color: '#FFF',
+    fontSize: 10,
+    fontWeight: '600',
+  },
   descBox: {
-    backgroundColor: `${colors.surface}`,
-    borderLeftWidth: 2,
+    backgroundColor: '#F8FAFC',
+    borderLeftWidth: 3,
     borderLeftColor: colors.green,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-    borderRadius: radius.xs,
-    marginBottom: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: 4,
+    marginBottom: 10,
   },
   descText: {
-    ...typography.caption,
-    color: colors.muted,
+    fontSize: 12,
+    color: colors.charcoal,
     fontStyle: 'italic',
+  },
+  routeContainer: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
   },
   routeRow: {
     flexDirection: 'row',
-    marginBottom: spacing.sm,
     alignItems: 'flex-start',
+    gap: 8,
+  },
+  routeConnector: {
+    width: 2,
+    height: 12,
+    backgroundColor: '#CBD5E1',
+    marginLeft: 13,
+    marginVertical: 2,
   },
   iconWrap: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: spacing.sm,
-    marginTop: 2,
   },
-  routeCopy: { flex: 1 },
+  routeCopy: {
+    flex: 1,
+  },
   kicker: {
-    ...typography.label,
-    fontSize: 11,
-    marginBottom: 1,
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
   },
   address: {
-    ...typography.body,
-    fontSize: 13,
+    fontSize: 12,
+    fontWeight: '600',
     color: colors.charcoal,
-    lineHeight: 18,
-  },
-  cta: { marginTop: spacing.sm, alignSelf: 'stretch' },
-  earningBadge: {
-    backgroundColor: colors.softGreen,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 4,
-    borderRadius: radius.md,
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: `${colors.green}33`,
-  },
-  earningAmount: {
-    ...typography.bodyStrong,
-    color: colors.green,
-    fontSize: 15,
-  },
-  earningKicker: {
-    ...typography.micro,
-    color: colors.green,
-    fontWeight: '700',
-    fontSize: 10,
     marginTop: 1,
+    lineHeight: 16,
+  },
+  cta: {
+    borderRadius: 12,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.88)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalContent: {
+    width: '100%',
+    maxHeight: '85%',
+    backgroundColor: '#0F172A',
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#334155',
+  },
+  modalTitle: {
+    color: '#FFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  modalCloseBtn: {
+    padding: 4,
+  },
+  modalImage: {
+    width: '100%',
+    height: 380,
+    backgroundColor: '#020617',
   },
 });

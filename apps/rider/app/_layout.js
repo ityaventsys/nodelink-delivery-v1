@@ -8,12 +8,19 @@ import { colors } from '@nodelink/shared';
 import { OrderAlertModal } from '../components/OrderAlertModal';
 import { IncomingCallModal } from '../components/IncomingCallModal';
 import { ActiveCallModal } from '../components/ActiveCallModal';
+import { NetworkOfflineModal } from '../components/NetworkOfflineModal';
 import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
 import {
   registerForPushNotificationsAsync,
   setupNotificationListeners,
+  ensureNotificationChannels,
 } from '../lib/notifications';
+import { activeCallManager } from '../lib/activeCallManager';
+import { declineCall } from '../lib/calls';
+import { startGlobalMessageWatcher } from '../lib/globalMessageWatcher';
+import { onNetworkRestored } from '../lib/network';
+import { ensureNotificationPermission } from '../lib/permissions';
 
 LogBox.ignoreLogs([
   '[expo-av]: Expo AV has been deprecated',
@@ -23,6 +30,12 @@ LogBox.ignoreLogs([
 
 export default function RootLayout() {
   useEffect(() => {
+    let stopWatcher = null;
+
+    // 0. Initialize notification channels and system permissions immediately
+    ensureNotificationChannels().catch(() => {});
+    ensureNotificationPermission({ showDialog: false }).catch(() => {});
+
     // 1. Setup notification tap responses (auto-navigates on tap)
     const cleanupListeners = setupNotificationListeners({
       onOrderTap: (orderId) => {
@@ -31,20 +44,41 @@ export default function RootLayout() {
       onTicketTap: (ticketId) => {
         router.push({ pathname: '/ticket-detail', params: { ticketId } });
       },
+      onChatTap: (orderId) => {
+        router.push({ pathname: '/order-chat', params: { orderId } });
+      },
+      onCallAccept: (callId, orderId) => {
+        activeCallManager.startCall(callId, { orderId, mode: 'incoming' });
+      },
+      onCallDecline: (callId) => {
+        declineCall(callId).catch(() => {});
+      },
     });
 
-    // 2. Ensure active Supabase Auth session & register push token for active rider
+    // 2. Ensure active Supabase Auth session & register push token + message watcher for active rider
     ensureRiderSession().catch(() => {});
-    session.get().then((sess) => {
-      if (sess?.riderId) {
-        registerForPushNotificationsAsync(sess.riderId).catch((err) => {
-          console.warn('[RootLayout] Push registration error:', err.message);
-        });
-      }
+    const registerPushAndWatchers = () => {
+      session.get().then((sess) => {
+        if (sess?.riderId) {
+          registerForPushNotificationsAsync(sess.riderId).catch((err) => {
+            console.warn('[RootLayout] Push registration note:', err?.message || err);
+          });
+          if (!stopWatcher) {
+            stopWatcher = startGlobalMessageWatcher(sess.riderId);
+          }
+        }
+      });
+    };
+
+    registerPushAndWatchers();
+    const unsubNet = onNetworkRestored(() => {
+      registerPushAndWatchers();
     });
 
     return () => {
       if (cleanupListeners) cleanupListeners();
+      if (unsubNet) unsubNet();
+      if (stopWatcher) stopWatcher();
     };
   }, []);
   return (
@@ -64,10 +98,12 @@ export default function RootLayout() {
         <Stack.Screen name="trips" options={{ headerShown: false }} />
         <Stack.Screen name="support" options={{ headerShown: false }} />
         <Stack.Screen name="ticket-detail" options={{ headerShown: false }} />
+        <Stack.Screen name="order-chat" options={{ headerShown: false }} />
       </Stack>
       <OrderAlertModal />
       <IncomingCallModal />
       <ActiveCallModal />
+      <NetworkOfflineModal />
     </GestureHandlerRootView>
   );
 }

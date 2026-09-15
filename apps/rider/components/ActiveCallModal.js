@@ -14,6 +14,10 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius } from '../lib/theme';
 import { activeCallManager } from '../lib/activeCallManager';
+import {
+  postOngoingCallNotification,
+  dismissOngoingCallNotification,
+} from '../lib/notifications';
 
 const { width } = Dimensions.get('window');
 
@@ -127,6 +131,25 @@ export function ActiveCallModal() {
       };
     }
   }, [callState.status]);
+
+  // Post & sync ongoing call notification pinned in Android notification shade
+  useEffect(() => {
+    if (callState.visible && (callState.status === 'connected' || callState.status === 'accepted')) {
+      postOngoingCallNotification({
+        callId: callState.callId,
+        callerName: callState.customerName || 'Customer',
+        durationText: formatDuration(callState.durationSeconds || 0),
+      }).catch(() => {});
+    } else {
+      dismissOngoingCallNotification().catch(() => {});
+    }
+  }, [callState.visible, callState.status, callState.durationSeconds, callState.customerName, callState.callId]);
+
+  useEffect(() => {
+    return () => {
+      dismissOngoingCallNotification().catch(() => {});
+    };
+  }, []);
 
   if (!callState.visible) return null;
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,12 +7,10 @@ import {
   Dimensions,
   Pressable,
   Image,
+  Alert,
+  Linking,
+  Modal,
 } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withTiming,
-} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
@@ -20,12 +18,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, radius, typography, elevation, icons } from '../../lib/theme';
 import * as Haptics from 'expo-haptics';
 import { getDirectionsRoute } from '../../lib/directions';
+import { resolveVehicleHeading, getVehiclePin } from '../../lib/bearing';
 import { Button } from '../../components/Button';
-import { JobCard } from '../../components/JobCard';
 import { StatusPill } from '../../components/StatusPill';
 import { Avatar } from '../../components/Avatar';
 import { GlassPanel } from '../../components/GlassPanel';
-import { PresenceCardSkeleton } from '../../components/Skeleton';
+import { OrderStepper } from '../../components/OrderStepper';
+import { ActiveZoneModal } from '../../components/ActiveZoneModal';
+import { ContactCallModal } from '../../components/ContactCallModal';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
 import {
   getState,
@@ -36,15 +36,28 @@ import {
 } from '../../lib/riderState';
 import { presenceStore } from '../../lib/presenceStore';
 import { fetchActiveNodes } from '../../lib/nodes';
-import { requestForegroundLocation, watchForegroundLocation, openLocationSettings } from '../../lib/location';
+import {
+  requestForegroundLocation,
+  watchForegroundLocation,
+  getCachedLocation,
+} from '../../lib/location';
 import { checkIn as checkInPresence, checkOut as checkOutPresence, pingLocation } from '../../lib/presence';
-import { fetchActiveOrderForRider } from '../../lib/orders';
+import {
+  fetchActiveOrderForRider,
+  updateOrderStatus,
+  startTrip,
+  markPickedUp,
+  cancelAcceptedOrder,
+  formatOrderRef,
+  normalizeOrder,
+} from '../../lib/orders';
 import { session } from '../../lib/session';
+import { fetchRiderLiveProfile } from '../../lib/riderProfile';
 import { supabase } from '../../lib/supabaseClient';
+import { getRiderDebtStatus, formatKobo } from '../../lib/payments';
+import { onNetworkRestored } from '../../lib/network';
+import { ensureLocationPermission, openAppSettings } from '../../lib/permissions';
 
-const { height: SCREEN_H } = Dimensions.get('window');
-const MAP_H = Math.min(SCREEN_H * 0.48, 360);
-const MAP_H_EXPANDED = Math.min(SCREEN_H * 0.62, Math.max(SCREEN_H - 300, MAP_H + 50));
 const DEFAULT_REGION = { latitude: 9.082, longitude: 8.6753, latitudeDelta: 8, longitudeDelta: 8 };
 const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 
@@ -85,11 +98,24 @@ function formatDistance(distance) {
   return distance < 1000 ? `${Math.round(distance)} m` : `${(distance / 1000).toFixed(1)} km`;
 }
 
+function formatNaira(kobo) {
+  const amount = Math.round(Number(kobo || 0) / 100);
+  return '₦' + amount.toLocaleString('en-NG');
+}
+
+const CANCEL_REASONS = [
+  'Customer unreachable / delayed pickup',
+  'Package oversized or damaged',
+  'Vehicle mechanical breakdown',
+  'Extreme weather or route obstruction',
+  'Other dispatch issue',
+];
+
 export default function Home() {
   const [state, setState] = useState(getState());
   const [riderSession, setRiderSession] = useState(null);
   const [nodes, setNodes] = useState([]);
-  const [location, setLocation] = useState(null);
+  const [location, setLocation] = useState(getCachedLocation());
   const [locationGranted, setLocationGranted] = useState(false);
   const [locationLoading, setLocationLoading] = useState(true);
   const [nodesLoading, setNodesLoading] = useState(true);
@@ -97,33 +123,55 @@ export default function Home() {
   const [locationAttempt, setLocationAttempt] = useState(0);
   const [presenceLoading, setPresenceLoading] = useState(false);
   const [presenceError, setPresenceError] = useState('');
-  const [expanded, setExpanded] = useState(true);
-  const [mapTheme, setMapTheme] = useState('dark');
+  const [mapTheme, setMapTheme] = useState('light');
+  const [refreshing, setRefreshing] = useState(false);
   const [nodeRoute, setNodeRoute] = useState(null);
-  const mapRef = useRef(null);
-  const currentRegionRef = useRef(null);
-  const mapHeight = useSharedValue(MAP_H_EXPANDED);
+  const [deliveryRoute, setDeliveryRoute] = useState(null);
+  const [updatingJob, setUpdatingJob] = useState(false);
+  const [activeZone, setActiveZone] = useState(null);
+  const [zoneModalVisible, setZoneModalVisible] = useState(false);
+  const [cancelModalVisible, setCancelModalVisible] = useState(false);
+  const [callModalVisible, setCallModalVisible] = useState(false);
+  const [selectedCancelReason, setSelectedCancelReason] = useState(CANCEL_REASONS[0]);
+  const [vehicleType, setVehicleType] = useState('motorcycle');
 
+  const mapRef = useRef(null);
+  const hasCenteredOnMount = useRef(false);
+  const prevLocationRef = useRef(null);
+  const headingRef = useRef(0);
+
+  // 1. Initial bootstrap: fetch session & presence
   useEffect(() => {
     session.get().then((sess) => {
       setRiderSession(sess);
+      if (sess?.riderId || sess?.phone) {
+        fetchRiderLiveProfile(sess?.riderId, sess?.phone)
+          .then((prof) => {
+            if (prof && (prof.first_name || prof.full_name)) {
+              const bestName = prof.first_name || prof.full_name;
+              setRiderSession((prev) => ({ ...prev, name: bestName, first_name: prof.first_name }));
+            }
+          })
+          .catch(() => {});
+      }
       if (sess?.riderId) {
         fetchActiveOrderForRider(sess.riderId)
           .then((active) => {
             if (active) setActiveOrder(active);
           })
           .catch(() => {});
+
+        supabase
+          .from('rider_vehicle_details')
+          .select('vehicle_type')
+          .eq('riders_account_id', sess.riderId)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (data?.vehicle_type) setVehicleType(data.vehicle_type);
+          })
+          .catch(() => {});
       }
     });
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (data?.session?.user) {
-        const ph = data.session.user.phone || data.session.user.user_metadata?.phone || 'attached';
-        console.log('[Auth] Active Supabase session for rider uid:', data.session.user.id, 'phone:', ph);
-      } else {
-        console.log('[Auth] Warning: No active Supabase JWT session held by supabase-js');
-      }
-    }).catch(() => {});
 
     presenceStore.get().then((storedNode) => {
       if (storedNode && !getState().currentNode) {
@@ -133,28 +181,93 @@ export default function Home() {
     return subscribe(setState);
   }, []);
 
+  // 2. Continuous sync of active order for the rider
   useEffect(() => {
-    let mounted = true;
-    setNodesLoading(true);
-    fetchActiveNodes()
-      .then((activeNodes) => {
-        if (mounted) {
-          setNodes(activeNodes);
-          setNodesError('');
-        }
-      })
-      .catch(() => {
-        if (mounted) {
-          setNodes([]);
-          setNodesError('Could not load service nodes.');
-        }
-      })
-      .finally(() => mounted && setNodesLoading(false));
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    if (!riderSession?.riderId) return;
+    let isMounted = true;
 
+    const syncActiveJob = async () => {
+      try {
+        const active = await fetchActiveOrderForRider(riderSession.riderId);
+        if (isMounted) {
+          if (active) {
+            setActiveOrder(active);
+          } else {
+            setActiveOrder(null);
+          }
+        }
+      } catch (_) {}
+    };
+
+    const timer = setInterval(syncActiveJob, 5000);
+    return () => {
+      isMounted = false;
+      clearInterval(timer);
+    };
+  }, [riderSession?.riderId, state.activeOrder?.status]);
+
+  // 3. UNIFIED FULL PAGE REFRESH (Refreshes GPS, Nodes, Active Orders, Presence)
+  const reloadFullPage = useCallback(async (isManual = false) => {
+    if (isManual) {
+      setRefreshing(true);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+
+    // Refresh active service nodes
+    try {
+      setNodesLoading(true);
+      const activeNodes = await fetchActiveNodes();
+      setNodes(activeNodes || []);
+      setNodesError('');
+    } catch (err) {
+      setNodesError(err?.message || 'Could not load service nodes.');
+    } finally {
+      setNodesLoading(false);
+    }
+
+    // Refresh active rider order
+    try {
+      const sess = riderSession || (await session.get());
+      if (sess?.riderId) {
+        const active = await fetchActiveOrderForRider(sess.riderId);
+        if (active) {
+          setActiveOrder(active);
+        }
+      }
+    } catch (_) {}
+
+    // Refresh GPS location and ping presence
+    try {
+      const { granted, position } = await requestForegroundLocation();
+      setLocationGranted(granted);
+      if (position?.coords) {
+        setLocation(position.coords);
+        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
+      }
+    } catch (_) {
+    } finally {
+      setLocationLoading(false);
+      if (isManual) {
+        setRefreshing(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+    }
+  }, [riderSession]);
+
+  // Initial load on mount
+  useEffect(() => {
+    reloadFullPage(false);
+  }, [reloadFullPage]);
+
+  // AUTO-REFRESH ON INTERNET RESTORED: As soon as network reconnects, reload everything automatically!
+  useEffect(() => {
+    const unsubscribe = onNetworkRestored(() => {
+      reloadFullPage(false);
+    });
+    return unsubscribe;
+  }, [reloadFullPage]);
+
+  // GPS Foreground Watcher
   useFocusEffect(
     React.useCallback(() => {
       let mounted = true;
@@ -164,20 +277,23 @@ export default function Home() {
         .then(({ granted, position }) => {
           if (!mounted) return;
           setLocationGranted(granted);
-          setLocation(position?.coords || null);
+          if (position?.coords) {
+            setLocation(position.coords);
+          }
           setLocationLoading(false);
           if (granted) {
             watchForegroundLocation((nextPosition) => {
               if (mounted && nextPosition?.coords) {
-                setLocation(nextPosition.coords);
+                setLocation((prev) => {
+                  if (prev) prevLocationRef.current = prev;
+                  return nextPosition.coords;
+                });
                 pingLocation(nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
               }
-            }).then(
-              (subscription) => {
-                if (mounted) watcher = subscription;
-                else subscription.remove();
-              }
-            );
+            }).then((sub) => {
+              if (mounted) watcher = sub;
+              else sub.remove();
+            });
           }
         })
         .catch(() => mounted && setLocationLoading(false));
@@ -188,63 +304,85 @@ export default function Home() {
     }, [locationAttempt])
   );
 
+  const activeOrder = state.activeOrder;
+  const isOnActiveJob = Boolean(activeOrder && ['assigned', 'picked_up', 'in_transit'].includes(activeOrder.status));
+
+  // Extract delivery points
+  const pickupPoint = useMemo(() => {
+    if (!activeOrder) return null;
+    const lat = activeOrder.pickup_lat || activeOrder.pickup_latitude;
+    const lng = activeOrder.pickup_lng || activeOrder.pickup_longitude;
+    return lat && lng ? { latitude: Number(lat), longitude: Number(lng) } : null;
+  }, [activeOrder]);
+
+  const dropoffPoint = useMemo(() => {
+    if (!activeOrder) return null;
+    const lat = activeOrder.dropoff_lat || activeOrder.dropoff_latitude;
+    const lng = activeOrder.dropoff_lng || activeOrder.dropoff_longitude;
+    return lat && lng ? { latitude: Number(lat), longitude: Number(lng) } : null;
+  }, [activeOrder]);
+
+  // Destination for active delivery routing:
+  // If 'assigned': target is pickup location
+  // If 'picked_up' or 'in_transit': target is dropoff destination
+  const activeDeliveryTarget = useMemo(() => {
+    if (!isOnActiveJob) return null;
+    if (activeOrder.status === 'assigned') {
+      return pickupPoint || dropoffPoint;
+    }
+    return dropoffPoint || pickupPoint;
+  }, [isOnActiveJob, activeOrder?.status, pickupPoint, dropoffPoint]);
+
+  // 1. DELIVERY ROUTE CALCULATION (when on active delivery)
   useEffect(() => {
-    mapHeight.value = withTiming(expanded ? MAP_H_EXPANDED : MAP_H, { duration: 320 });
-  }, [expanded, mapHeight]);
+    if (!isOnActiveJob || !activeDeliveryTarget || !location) {
+      setDeliveryRoute(null);
+      return;
+    }
+    let mounted = true;
+    const origin = { latitude: location.latitude, longitude: location.longitude };
+    const dest = { latitude: activeDeliveryTarget.latitude, longitude: activeDeliveryTarget.longitude };
 
-  const animatedMapStyle = useAnimatedStyle(() => ({
-    height: mapHeight.value,
-  }));
+    getDirectionsRoute(origin, dest, GOOGLE_MAPS_API_KEY)
+      .then((res) => {
+        if (!mounted) return;
+        if (Array.isArray(res)) {
+          setDeliveryRoute({ coordinates: res, distanceKm: null, durationMins: null });
+        } else if (res && res.coordinates) {
+          setDeliveryRoute(res);
+        }
+        if (mapRef.current) {
+          mapRef.current.fitToCoordinates([origin, dest], {
+            edgePadding: { top: 90, right: 40, bottom: 270, left: 40 },
+            animated: true,
+          });
+        }
+      })
+      .catch(() => {});
 
+    return () => {
+      mounted = false;
+    };
+  }, [isOnActiveJob, activeDeliveryTarget?.latitude, activeDeliveryTarget?.longitude, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000)]);
+
+  // 2. NODE ROUTE CALCULATION (when NOT on active delivery)
   const nearest = useMemo(() => {
-    if (!location || nodes.length === 0) return null;
+    if (isOnActiveJob || !location || nodes.length === 0) return null;
     return nodes
       .map((node) => {
         const distance = distanceBetween(location, { latitude: node.lat, longitude: node.lng });
         return { node, distance, inside: distance <= node.radius_m };
       })
       .sort((a, b) => a.distance - b.distance)[0];
-  }, [location, nodes]);
-
-  useEffect(() => {
-    if (!mapRef.current || nodes.length === 0) return;
-    if (location) return;
-    mapRef.current.fitToCoordinates(
-      nodes.map((node) => ({ latitude: node.lat, longitude: node.lng })),
-      { edgePadding: { top: 80, right: 48, bottom: 80, left: 48 }, animated: true }
-    );
-  }, [location, nodes, expanded]);
-
-  const centerOnUser = (animate = true, zoomLevel = 0.0055) => {
-    if (!mapRef.current || !location) return;
-    mapRef.current.animateToRegion(
-      {
-        latitude: location.latitude,
-        longitude: location.longitude,
-        latitudeDelta: zoomLevel,
-        longitudeDelta: zoomLevel,
-      },
-      animate ? 700 : 0
-    );
-  };
-
-  useEffect(() => {
-    if (!location) return;
-    const timer = setTimeout(() => {
-      centerOnUser(true, 0.0055);
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [location?.latitude, location?.longitude]);
+  }, [isOnActiveJob, location, nodes]);
 
   const checkedIn = Boolean(state.currentNode);
 
-  // Fetch driving/walking routing coordinates to nearest service node when outside zone
   useEffect(() => {
-    if (checkedIn || !location || !nearest?.node) {
+    if (isOnActiveJob || checkedIn || !nearest?.node || !location) {
       setNodeRoute(null);
       return;
     }
-
     let mounted = true;
     const origin = { latitude: location.latitude, longitude: location.longitude };
     const dest = { latitude: nearest.node.lat, longitude: nearest.node.lng };
@@ -258,26 +396,82 @@ export default function Home() {
           setNodeRoute(res);
         }
       })
-      .catch((err) => {
-        console.warn('[HomeMap] Route to node error:', err?.message);
-      });
+      .catch(() => {});
 
     return () => {
       mounted = false;
     };
-  }, [
-    checkedIn,
-    nearest?.node?.id,
-    Math.round((location?.latitude || 0) * 1000),
-    Math.round((location?.longitude || 0) * 1000),
-  ]);
+  }, [isOnActiveJob, checkedIn, nearest?.node?.id, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000)]);
 
-  const activeOrder = state.activeOrder;
-  const status = activeOrder
-    ? { label: 'On job', variant: 'orange', pulse: true }
+  const activeRouteCoordinates = useMemo(() => {
+    if (isOnActiveJob && deliveryRoute?.coordinates?.length > 0) {
+      return deliveryRoute.coordinates;
+    }
+    if (nodeRoute?.coordinates?.length > 0) {
+      return nodeRoute.coordinates;
+    }
+    return null;
+  }, [isOnActiveJob, deliveryRoute?.coordinates, nodeRoute?.coordinates]);
+
+  const vehicleHeading = useMemo(() => {
+    const resolved = resolveVehicleHeading({
+      location,
+      prevLocation: prevLocationRef.current,
+      routeCoordinates: activeRouteCoordinates,
+      lastHeading: headingRef.current,
+    });
+    headingRef.current = resolved;
+    return resolved;
+  }, [location?.latitude, location?.longitude, location?.heading, activeRouteCoordinates]);
+
+  const centerOnUser = (animated = true, delta = 0.012) => {
+    if (!mapRef.current) return;
+    const target =
+      location ||
+      activeDeliveryTarget ||
+      (nearest?.node ? { latitude: nearest.node.lat, longitude: nearest.node.lng } : null);
+    if (target) {
+      mapRef.current.animateToRegion(
+        {
+          latitude: target.latitude,
+          longitude: target.longitude,
+          latitudeDelta: delta,
+          longitudeDelta: delta,
+        },
+        animated ? 600 : 0
+      );
+    }
+  };
+
+  // Auto-center map on rider location as soon as first GPS coordinate arrives
+  useEffect(() => {
+    if (location?.latitude && location?.longitude && !hasCenteredOnMount.current) {
+      hasCenteredOnMount.current = true;
+      centerOnUser(true, 0.009);
+    }
+  }, [location?.latitude, location?.longitude]);
+
+  // Dynamic Status Header Information
+  const status = isOnActiveJob
+    ? { label: activeOrder.status === 'in_transit' ? 'In transit' : 'On job', variant: 'orange', pulse: true }
     : checkedIn
       ? { label: 'Available', variant: 'green', pulse: true }
-      : { label: 'Offline', variant: 'muted', pulse: false };
+      : nodesError
+        ? { label: 'Offline', variant: 'danger', pulse: false }
+        : { label: 'Offline', variant: 'muted', pulse: false };
+
+  const headerNode = isOnActiveJob
+    ? activeOrder.status === 'assigned'
+      ? 'Heading to Pickup'
+      : activeOrder.status === 'picked_up'
+      ? 'Package Picked Up'
+      : 'In Transit to Dropoff'
+    : checkedIn
+      ? `At ${state.currentNode.name}`
+      : nodesError
+        ? 'Connection Offline'
+        : 'Not checked in';
+
   const mapRegion = location
     ? {
         latitude: location.latitude,
@@ -285,9 +479,16 @@ export default function Home() {
         latitudeDelta: 0.025,
         longitudeDelta: 0.025,
       }
-    : nodes[0]
-      ? { latitude: nodes[0].lat, longitude: nodes[0].lng, latitudeDelta: 0.025, longitudeDelta: 0.025 }
-      : DEFAULT_REGION;
+    : activeDeliveryTarget
+      ? {
+          latitude: activeDeliveryTarget.latitude,
+          longitude: activeDeliveryTarget.longitude,
+          latitudeDelta: 0.025,
+          longitudeDelta: 0.025,
+        }
+      : nodes[0]
+        ? { latitude: nodes[0].lat, longitude: nodes[0].lng, latitudeDelta: 0.025, longitudeDelta: 0.025 }
+        : DEFAULT_REGION;
 
   const zoneLabel = checkedIn
     ? 'Checked in'
@@ -295,22 +496,20 @@ export default function Home() {
       ? 'Locating…'
       : !locationGranted
         ? 'Location needed'
-        : nearest?.inside
-          ? 'Inside zone'
-          : nearest
-            ? 'Outside zone'
-            : 'No nodes';
-  const zoneColor = checkedIn ? colors.green : nearest?.inside ? colors.green : colors.orange;
-  const zoneBg = checkedIn ? colors.softGreen : nearest?.inside ? colors.softGreen : colors.softOrange;
-
-  const hour = new Date().getHours();
-  const daypart = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-  const firstName = (riderSession?.name || 'Rider').split(' ')[0];
-  const headerNode = activeOrder
-    ? 'On an active job'
-    : checkedIn
-      ? `At ${state.currentNode.name}`
-      : 'Not checked in';
+        : nodesError
+          ? 'Network Offline'
+          : nearest?.inside
+            ? 'Inside service node'
+            : nearest
+              ? 'Outside service node'
+              : 'No service nodes nearby';
+  const zoneColor = checkedIn
+    ? colors.green
+    : nodesError
+      ? '#EF4444'
+      : nearest?.inside
+        ? colors.green
+        : colors.orange;
 
   if (!riderSession) {
     return (
@@ -323,11 +522,157 @@ export default function Home() {
     );
   }
 
+  // ----------------------------------------------------------------
+  // ----------------------------------------------------------------
+  // ACTIVE ORDER ACTION HANDLERS (Direct execution from Home Screen)
+  // ----------------------------------------------------------------
+  const handleMarkPickedUpAction = async () => {
+    if (!activeOrder?.id || updatingJob) return;
+    setUpdatingJob(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const updated = await markPickedUp(activeOrder.id);
+      setActiveOrder(updated || { ...activeOrder, status: 'picked_up' });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
+    } finally {
+      setUpdatingJob(false);
+    }
+  };
+
+  const handleStartTripAction = async () => {
+    if (!activeOrder?.id || updatingJob) return;
+    setUpdatingJob(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const updated = await startTrip(activeOrder.id);
+      setActiveOrder(updated || { ...activeOrder, status: 'in_transit' });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      Alert.alert('Trip Start Error', err?.message || 'Could not start trip.');
+    } finally {
+      setUpdatingJob(false);
+    }
+  };
+
+  const handlePromptCancelOrder = () => {
+    if (!activeOrder?.id || updatingJob) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setCancelModalVisible(true);
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (!activeOrder?.id || updatingJob) return;
+    setUpdatingJob(true);
+    setCancelModalVisible(false);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      await cancelAcceptedOrder(activeOrder.id, selectedCancelReason);
+      setActiveOrder(null);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert('Order Cancelled', 'The delivery order has been released back to the node queue.');
+    } catch (err) {
+      Alert.alert('Cancel Error', err?.message || 'Could not cancel order.');
+    } finally {
+      setUpdatingJob(false);
+    }
+  };
+
+  const handleOpenActiveJob = () => {
+    if (!activeOrder?.id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } });
+  };
+
+  const isPickupStage = activeOrder?.status === 'assigned' || activeOrder?.status === 'picked_up';
+
+  const handleCallContact = async () => {
+    const { activeCallManager } = await import('../../lib/activeCallManager');
+    if (activeCallManager.isCallActive()) {
+      Alert.alert(
+        'Call Already in Progress',
+        activeCallManager.hasIncomingCall()
+          ? 'You have an incoming call ringing. Please answer or decline the call first.'
+          : 'You are already on an active call. Please end the current call before placing a new one.'
+      );
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setCallModalVisible(true);
+  };
+
+  const handleStartInAppCall = async () => {
+    setCallModalVisible(false);
+    if (!activeOrder?.id) return;
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const { activeCallManager } = await import('../../lib/activeCallManager');
+      await activeCallManager.startOutboundCall({
+        orderId: activeOrder.id,
+        orderRef,
+        customerName: isPickupStage
+          ? (activeOrder.customer_name || 'Sender')
+          : (activeOrder.receiver_name || activeOrder.customer_name || 'Recipient'),
+      });
+    } catch (err) {
+      Alert.alert(
+        'Call Initiation',
+        err?.message || 'Could not place in-app call. You can call directly via phone dialer.'
+      );
+    }
+  };
+
+  const handleStartCellularCall = () => {
+    setCallModalVisible(false);
+    const phone = isPickupStage
+      ? (activeOrder?.customer_phone || activeOrder?.receiver_phone)
+      : (activeOrder?.receiver_phone || activeOrder?.customer_phone);
+    if (!phone) {
+      Alert.alert('Phone Number', 'Phone number not provided for this contact.');
+      return;
+    }
+    const cleanPhone = String(phone).replace(/\s+/g, '');
+    Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+      Alert.alert('Dialer Error', `Unable to open dialer with ${cleanPhone}`);
+    });
+  };
+
+  const handleChatContact = () => {
+    if (!activeOrder?.id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({
+      pathname: '/order-chat',
+      params: {
+        orderId: activeOrder.id,
+        orderRef: activeOrder.reference || formatOrderRef(activeOrder.id),
+        customerName: isPickupStage
+          ? (activeOrder.customer_name || 'Merchant')
+          : (activeOrder.receiver_name || 'Recipient'),
+      },
+    });
+  };
+
+  // ----------------------------------------------------------------
+  // SERVICE NODE PRESENCE ACTIONS (When NOT on active delivery)
+  // ----------------------------------------------------------------
   const handleCheckIn = async () => {
+    const locPerm = await ensureLocationPermission({ showDialog: true });
+    if (!locPerm.granted) {
+      setLocationGranted(false);
+      return;
+    }
+    setLocationGranted(true);
+
     if (!nearest?.inside || presenceLoading) return;
     setPresenceLoading(true);
     setPresenceError('');
     try {
+      const debtCap = await getRiderDebtStatus();
+      if (debtCap.isBlocked) {
+        setPresenceError('Debt limit reached (≥ ₦10,000). Remit commission in Earnings & Remittance to continue dispatch.');
+        return;
+      }
       await checkInPresence(riderSession, nearest.node.id);
       checkInToNode(nearest.node);
       presenceStore.set(nearest.node).catch(() => {});
@@ -339,7 +684,7 @@ export default function Home() {
   };
 
   const handleCheckOut = async () => {
-    if (presenceLoading || activeOrder) return;
+    if (presenceLoading || isOnActiveJob) return;
     setPresenceLoading(true);
     setPresenceError('');
     try {
@@ -359,709 +704,1115 @@ export default function Home() {
     }
   };
 
-  const fitRouteToNearestNode = () => {
-    if (!mapRef.current || !location || !nearest?.node) return;
-    Haptics.selectionAsync().catch(() => {});
-    const coords =
-      nodeRoute?.coordinates && nodeRoute.coordinates.length > 0
-        ? nodeRoute.coordinates
-        : [
-            { latitude: location.latitude, longitude: location.longitude },
-            { latitude: nearest.node.lat, longitude: nearest.node.lng },
-          ];
-    mapRef.current.fitToCoordinates(coords, {
-      edgePadding: { top: 90, right: 60, bottom: 90, left: 60 },
-      animated: true,
-    });
-  };
+  const orderRef = isOnActiveJob ? formatOrderRef(activeOrder) : '';
+  const orderEarning = isOnActiveJob
+    ? activeOrder.rider_earning_kobo || Math.round((activeOrder.price_kobo || 0) * 0.8)
+    : 0;
+  const isFragile = activeOrder?.package_type?.toLowerCase() === 'fragile';
+  const isWet = activeOrder?.package_type?.toLowerCase() === 'wet';
+  const isCash =
+    activeOrder?.payment_method === 'cash' ||
+    activeOrder?.payment_mode === 'cash' ||
+    activeOrder?.payment_mode === 'cod' ||
+    activeOrder?.payment_mode === 'pod';
+  const customerRating =
+    activeOrder?.customer_rating != null
+      ? Number(activeOrder.customer_rating).toFixed(1)
+      : '5.0';
+  const targetAddress = isOnActiveJob
+    ? activeOrder.status === 'assigned'
+      ? activeOrder.customer_address || activeOrder.pickup_label || 'Service Node Pickup'
+      : activeOrder.dropoff_label || 'Delivery Destination'
+    : '';
 
   return (
-    <View style={styles.root}>
-      {/* Full-bleed informative map */}
-      <Animated.View style={[styles.mapStage, animatedMapStyle]}>
-        <MapView
-          key={`map-${mapTheme}`}
-          ref={mapRef}
-          style={StyleSheet.absoluteFill}
-          initialRegion={currentRegionRef.current || mapRegion}
-          provider={GOOGLE_MAPS_API_KEY ? PROVIDER_GOOGLE : undefined}
-          customMapStyle={mapTheme === 'dark' ? DARK_MAP_STYLE : []}
-          userInterfaceStyle={mapTheme}
-          onRegionChangeComplete={(region) => {
-            currentRegionRef.current = region;
-          }}
-          onMapReady={() => {
-            if (currentRegionRef.current) {
-              mapRef.current?.animateToRegion(currentRegionRef.current, 0);
-            } else if (location) {
-              centerOnUser(true, 0.0055);
-            }
-          }}
-          showsUserLocation={false}
-          showsCompass
-          showsBuildings
-          scrollEnabled
-          zoomEnabled
-          rotateEnabled={false}
-          pitchEnabled={false}
-        >
-          {/* Direction route polyline to nearest service node when outside zone */}
-          {!checkedIn && nodeRoute?.coordinates?.length > 0 ? (
-            <>
-              {/* Outer soft glowing halo */}
-              <Polyline
-                coordinates={nodeRoute.coordinates}
-                strokeColor="rgba(16, 185, 129, 0.35)"
-                strokeWidth={7}
-                lineCap="round"
-                lineJoin="round"
-                zIndex={12}
-              />
-              {/* Vibrant solid route path */}
-              <Polyline
-                coordinates={nodeRoute.coordinates}
-                strokeColor="#10B981"
-                strokeWidth={3.5}
-                lineCap="round"
-                lineJoin="round"
-                zIndex={13}
-              />
-            </>
-          ) : null}
-
-          {location ? (
-            <Marker
-              coordinate={{ latitude: location.latitude, longitude: location.longitude }}
-              title="You"
-              image={require('../../assets/pins/rider.png')}
-              anchor={{ x: 0.5, y: 0.5 }}
-              zIndex={20}
-            />
-          ) : null}
-          {nodes.map((node) => {
-            const isNearest = nearest?.node?.id === node.id;
-            const isCheckedIn = state.currentNode?.id === node.id;
-            return (
-              <React.Fragment key={node.id}>
-                <Marker
-                  coordinate={{ latitude: node.lat, longitude: node.lng }}
-                  title={node.name}
-                  description={isNearest && !checkedIn ? 'Nearest service node' : undefined}
-                  image={require('../../assets/pins/node.png')}
-                  anchor={{ x: 0.5, y: 0.5 }}
-                  zIndex={isCheckedIn || isNearest ? 15 : 5}
+    <View style={styles.container}>
+      {/* ================================================================ */}
+      {/* FULL-SCREEN MAP DISPLAY                                         */}
+      {/* ================================================================ */}
+      <MapView
+        ref={mapRef}
+        style={StyleSheet.absoluteFillObject}
+        provider={PROVIDER_GOOGLE}
+        initialRegion={mapRegion}
+        customMapStyle={mapTheme === 'dark' ? DARK_MAP_STYLE : []}
+        toolbarEnabled={false}
+        showsMyLocationButton={false}
+        mapPadding={{
+          top: 80,
+          right: 16,
+          bottom: 230 + TAB_BAR_CLEARANCE,
+          left: 16,
+        }}
+        showsUserLocation={false}
+        showsCompass
+        showsBuildings
+        scrollEnabled
+        zoomEnabled
+        rotateEnabled={false}
+        pitchEnabled={false}
+      >
+        {/* -------------------------------------------------------- */}
+        {/* SCENARIO A: ON ACTIVE ORDER -> SHOW ORDER ROUTE & PINS   */}
+        {/* -------------------------------------------------------- */}
+        {isOnActiveJob ? (
+          <>
+            {/* Delivery Route Polyline */}
+            {deliveryRoute?.coordinates?.length > 0 ? (
+              <>
+                <Polyline
+                  coordinates={deliveryRoute.coordinates}
+                  strokeColor="rgba(16, 185, 129, 0.4)"
+                  strokeWidth={8}
+                  lineCap="round"
+                  lineJoin="round"
                 />
-                <Circle
-                  center={{ latitude: node.lat, longitude: node.lng }}
-                  radius={node.radius_m}
-                  strokeColor={isCheckedIn ? '#10B981' : isNearest ? '#059669' : 'rgba(5, 150, 105, 0.7)'}
-                  fillColor={
-                    isCheckedIn
-                      ? 'rgba(16, 185, 129, 0.24)'
-                      : isNearest
-                        ? 'rgba(16, 185, 129, 0.14)'
-                        : 'rgba(16, 185, 129, 0.07)'
-                  }
-                  strokeWidth={isCheckedIn ? 3 : 2}
+                <Polyline
+                  coordinates={deliveryRoute.coordinates}
+                  strokeColor="#10B981"
+                  strokeWidth={5}
+                  lineCap="round"
+                  lineJoin="round"
                 />
-              </React.Fragment>
-            );
-          })}
-        </MapView>
-
-        <SafeAreaView edges={['top']} style={styles.mapHeaderSafe} pointerEvents="box-none">
-          <Pressable onPress={() => router.push('/(main)/account')} style={styles.headerPress}>
-            <GlassPanel style={styles.headerGlass} contentStyle={styles.headerInner} strong intensity={35}>
-              <Avatar
-                name={riderSession.name}
-                size="sm"
-                tone={activeOrder ? 'orange' : 'green'}
-              />
-              <View style={styles.headerCopy}>
-                <View style={styles.headerNameRow}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {riderSession.name || 'Rider Partner'}
-                  </Text>
-                  <Ionicons name="shield-checkmark" size={13} color="#10B981" />
-                </View>
-                <View style={styles.headerNodeRow}>
-                  <Ionicons
-                    name={checkedIn ? 'business' : activeOrder ? 'flash' : 'location-outline'}
-                    size={11}
-                    color={checkedIn ? colors.green : activeOrder ? colors.orange : '#94A3B8'}
-                  />
-                  <Text
-                    style={[
-                      styles.headerNode,
-                      !checkedIn && !activeOrder && styles.headerNodeOffline,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {headerNode}
-                  </Text>
-                </View>
-              </View>
-              <StatusPill label={status.label} variant={status.variant} pulse={status.pulse} />
-              <Ionicons name="chevron-forward" size={14} color="#94A3B8" />
-            </GlassPanel>
-          </Pressable>
-        </SafeAreaView>
-
-        <GlassPanel style={styles.legend} contentStyle={styles.legendInner} intensity={22} strong>
-          <View style={styles.legendItem}>
-            <Image source={require('../../assets/pins/rider.png')} style={styles.legendPin} />
-            <Text style={styles.legendText}>You</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <Image source={require('../../assets/pins/node.png')} style={styles.legendPin} />
-            <Text style={styles.legendText}>Service node</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendRing]} />
-            <Text style={styles.legendText}>Check-in zone</Text>
-          </View>
-          <View style={styles.legendDivider} />
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setExpanded((v) => !v);
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={expanded ? 'Collapse map' : 'Expand map'}
-            style={styles.legendExpand}
-          >
-            <Ionicons
-              name={expanded ? icons.contract : icons.expand}
-              size={16}
-              color={colors.charcoal}
-            />
-          </Pressable>
-        </GlassPanel>
-
-        <View style={styles.mapActionsStack} pointerEvents="box-none">
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-              setMapTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={`Switch to ${mapTheme === 'dark' ? 'light' : 'dark'} map`}
-            style={styles.mapFab}
-          >
-            <Ionicons
-              name={mapTheme === 'dark' ? 'sunny' : 'moon'}
-              size={19}
-              color={mapTheme === 'dark' ? '#F59E0B' : '#475569'}
-            />
-          </Pressable>
-
-          {!checkedIn && nearest?.node && !locationLoading && location ? (
-            <Pressable
-              onPress={fitRouteToNearestNode}
-              accessibilityRole="button"
-              accessibilityLabel="Direct to nearest service node"
-              style={[styles.mapFab, styles.mapFabHighlight]}
-            >
-              <Ionicons name="navigate" size={19} color="#10B981" />
-            </Pressable>
-          ) : null}
-
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              centerOnUser(true, 0.0055);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Center on my location"
-            style={styles.mapFab}
-          >
-            <Ionicons name={icons.locate} size={21} color={colors.charcoal} />
-          </Pressable>
-        </View>
-      </Animated.View>
-
-      {/* Presence + jobs sheet — compact bar when the map is expanded */}
-      {expanded ? (
-        <View style={styles.compactWrap}>
-          <View style={styles.compactCard}>
-            <View style={styles.compactTop}>
-              <View style={[styles.statusDot, { backgroundColor: zoneColor }]} />
-              <Text style={[styles.compactStatus, { color: zoneColor }]}>{zoneLabel}</Text>
-              {nearest && !checkedIn ? (
-                <Text style={styles.statusDist}>{formatDistance(nearest.distance)}</Text>
-              ) : null}
-            </View>
-            <Text style={styles.compactNode} numberOfLines={1}>
-              {checkedIn
-                ? state.currentNode.name
-                : nearest?.node.name || 'No service nodes nearby'}
-            </Text>
-            {!checkedIn && nearest ? (
-              <Text
-                style={[
-                  styles.distLine,
-                  { color: nearest.inside ? colors.green : colors.orange },
-                ]}
-              >
-                {nearest.inside
-                  ? `✓ Inside zone boundary (${Math.round(nearest.distance)}m to center)`
-                  : `→ ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to reach check-in boundary`}
-              </Text>
+              </>
             ) : null}
-            {presenceError ? <Text style={styles.error}>{presenceError}</Text> : null}
-            {activeOrder ? (
-              <Button
-                onPress={() =>
-                  router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } })
-                }
-                size="sm"
-                block
-                style={styles.actionCompact}
-              >
-                Open active job
-              </Button>
-            ) : checkedIn ? (
-              <View style={styles.actionRowCompact}>
-                <Button
-                  onPress={() => router.push('/(main)/jobs')}
-                  size="sm"
-                  style={styles.actionPrimary}
-                >
-                  Open jobs
-                </Button>
-                <Button
-                  onPress={handleCheckOut}
-                  disabled={presenceLoading}
-                  loading={presenceLoading}
-                  variant="ghost"
-                  size="sm"
-                  style={styles.actionSecondary}
-                >
-                  Check out
-                </Button>
-              </View>
-            ) : (
-              <Button
-                onPress={handleCheckIn}
-                disabled={!nearest?.inside || presenceLoading || locationLoading}
-                loading={presenceLoading}
-                size="sm"
-                block
-                style={styles.actionCompact}
-              >
-                {locationLoading ? 'Locating…' : nearest?.inside ? 'Check in to Node' : 'Move into zone'}
-              </Button>
-            )}
-          </View>
-        </View>
-      ) : (
-      <View style={styles.sheet}>
-        <View style={styles.sheetHandle} />
-        {nodesLoading && !checkedIn ? (
-          <PresenceCardSkeleton />
-        ) : (
-          <View style={styles.presenceCard}>
-            <View style={[styles.statusStrip, { backgroundColor: zoneBg }]}>
-              <View style={[styles.statusDot, { backgroundColor: zoneColor }]} />
-              <Text style={[styles.statusStripText, { color: zoneColor }]}>
-                {checkedIn ? 'CHECKED IN • READY FOR DISPATCH' : zoneLabel.toUpperCase()}
-              </Text>
-              {nearest && !checkedIn ? (
-                <View style={styles.distBadge}>
-                  <Text style={styles.statusDist}>{formatDistance(nearest.distance)}</Text>
-                </View>
-              ) : checkedIn ? (
-                <View style={styles.inZoneBadge}>
-                  <Ionicons name="shield-checkmark" size={12} color="#10B981" />
-                  <Text style={styles.inZoneBadgeText}>ACTIVE</Text>
-                </View>
-              ) : null}
-            </View>
 
-            <View style={styles.presenceBody}>
-              <View style={styles.presenceTop}>
+            {/* Rider Location Pin with Pulsing Halo */}
+            {location ? (
+              <>
+                <Circle
+                  center={{ latitude: location.latitude, longitude: location.longitude }}
+                  radius={28}
+                  fillColor="rgba(16, 185, 129, 0.18)"
+                  strokeColor="rgba(16, 185, 129, 0.45)"
+                  strokeWidth={1.5}
+                  zIndex={12}
+                />
+                <Marker
+                  coordinate={{ latitude: location.latitude, longitude: location.longitude }}
+                  title="You (Rider)"
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  flat={true}
+                  rotation={vehicleHeading}
+                  image={getVehiclePin(vehicleType)}
+                  zIndex={25}
+                />
+              </>
+            ) : null}
+
+            {/* Active Destination Pin */}
+            {activeOrder.status === 'assigned' && pickupPoint ? (
+              <Marker
+                coordinate={pickupPoint}
+                title="Pickup Point"
+                description={activeOrder.pickup_label || 'Collect package here'}
+                anchor={{ x: 0.5, y: 0.9 }}
+                image={require('../../assets/pins/pickup.png')}
+                zIndex={15}
+              />
+            ) : dropoffPoint ? (
+              <Marker
+                coordinate={dropoffPoint}
+                title="Dropoff Destination"
+                description={activeOrder.dropoff_label || 'Deliver package here'}
+                anchor={{ x: 0.5, y: 0.9 }}
+                image={require('../../assets/pins/dropoff.png')}
+                zIndex={15}
+              />
+            ) : null}
+          </>
+        ) : (
+          /* -------------------------------------------------------- */
+          /* SCENARIO B: NO ACTIVE ORDER -> SHOW NODE MAP & ROUTE     */
+          /* -------------------------------------------------------- */
+          <>
+            {!checkedIn && nodeRoute?.coordinates?.length > 0 ? (
+              <>
+                <Polyline
+                  coordinates={nodeRoute.coordinates}
+                  strokeColor="rgba(16, 185, 129, 0.35)"
+                  strokeWidth={7}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+                <Polyline
+                  coordinates={nodeRoute.coordinates}
+                  strokeColor="#10B981"
+                  strokeWidth={4}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              </>
+            ) : null}
+
+            {location ? (
+              <>
+                <Circle
+                  center={{ latitude: location.latitude, longitude: location.longitude }}
+                  radius={28}
+                  fillColor="rgba(16, 185, 129, 0.18)"
+                  strokeColor="rgba(16, 185, 129, 0.45)"
+                  strokeWidth={1.5}
+                  zIndex={8}
+                />
+                <Marker
+                  coordinate={{ latitude: location.latitude, longitude: location.longitude }}
+                  title="You"
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  image={getVehiclePin(vehicleType)}
+                  flat={true}
+                  rotation={vehicleHeading}
+                  zIndex={20}
+                />
+              </>
+            ) : null}
+
+            {nodes.map((node) => {
+              const isCheckedIn = state.currentNode?.id === node.id;
+              const isTargetNearest = !checkedIn && nearest?.node?.id === node.id;
+              return (
+                <React.Fragment key={node.id}>
+                  <Marker
+                    coordinate={{ latitude: node.lat, longitude: node.lng }}
+                    title={node.name}
+                    description={node.address || 'NodeLink Service Node'}
+                    image={require('../../assets/pins/node.png')}
+                    zIndex={isCheckedIn ? 9 : 5}
+                  />
+                  <Circle
+                    center={{ latitude: node.lat, longitude: node.lng }}
+                    radius={node.radius_m}
+                    fillColor={
+                      isCheckedIn
+                        ? 'rgba(16, 185, 129, 0.22)'
+                        : isTargetNearest
+                        ? 'rgba(59, 130, 246, 0.16)'
+                        : 'rgba(59, 130, 246, 0.07)'
+                    }
+                    strokeColor={
+                      isCheckedIn
+                        ? '#10B981'
+                        : isTargetNearest
+                        ? '#3B82F6'
+                        : 'rgba(59, 130, 246, 0.32)'
+                    }
+                    strokeWidth={isCheckedIn ? 3 : 2}
+                  />
+                </React.Fragment>
+              );
+            })}
+          </>
+        )}
+      </MapView>
+
+      {/* TOP FLOATING RIDER PROFILE HEADER (DYNAMIC ISLAND PILL) */}
+      <SafeAreaView edges={['top']} style={styles.mapHeaderSafe} pointerEvents="box-none">
+        <Pressable
+          onPress={() => router.push('/(main)/account')}
+          style={({ pressed }) => [styles.headerPress, pressed && styles.btnPressed]}
+        >
+          <GlassPanel style={styles.headerGlass} contentStyle={styles.headerInner} strong intensity={35}>
+            <Avatar name={riderSession.name} size="xs" tone={isOnActiveJob ? 'orange' : 'green'} />
+            <View style={styles.headerCopy}>
+              <View style={styles.headerNameRow}>
+                <Text style={styles.name} numberOfLines={1}>
+                  {riderSession.first_name || riderSession.name || 'Rider Partner'}
+                </Text>
+                <Ionicons name="shield-checkmark" size={13} color="#10B981" />
+              </View>
+              <View style={styles.headerNodeRow}>
+                <Ionicons
+                  name={isOnActiveJob ? 'navigate' : checkedIn ? 'business' : 'location-outline'}
+                  size={11}
+                  color={isOnActiveJob ? colors.orange : checkedIn ? colors.green : '#94A3B8'}
+                />
+                <Text style={[styles.headerNode, !checkedIn && !isOnActiveJob && styles.headerNodeOffline]} numberOfLines={1}>
+                  {headerNode}
+                </Text>
+              </View>
+            </View>
+            <StatusPill label={status.label} variant={status.variant} pulse={status.pulse} size="sm" />
+            <Ionicons name="chevron-forward" size={13} color="#94A3B8" />
+          </GlassPanel>
+        </Pressable>
+
+        {/* Dynamic Route Info Pill (Distance & Duration if navigating) */}
+        {isOnActiveJob && deliveryRoute?.distanceKm != null ? (
+          <View style={styles.routeInfoPill}>
+            <Ionicons name="compass-outline" size={14} color="#0284C7" />
+            <Text style={styles.routeInfoPillText}>
+              {activeOrder.status === 'assigned' ? 'Pickup in ' : 'Dropoff in '}
+              {deliveryRoute.distanceKm} km
+              {deliveryRoute.durationMins ? ` (${Math.round(deliveryRoute.durationMins)} mins)` : ''}
+            </Text>
+          </View>
+        ) : null}
+      </SafeAreaView>
+
+      {/* FLOATING MAP FABS */}
+      <View style={styles.mapActionsStack} pointerEvents="box-none">
+        {/* Unified Full-Page Refresh Button: Refreshes GPS, Nodes, Orders, Presence */}
+        <Pressable
+          onPress={() => reloadFullPage(true)}
+          disabled={refreshing}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh all app data and GPS location"
+          style={styles.mapFab}
+        >
+          {refreshing ? (
+            <ActivityIndicator size="small" color={colors.green} />
+          ) : (
+            <Ionicons name="refresh" size={20} color={colors.green} />
+          )}
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setMapTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Toggle map theme"
+          style={styles.mapFab}
+        >
+          <Ionicons
+            name={mapTheme === 'dark' ? 'sunny' : 'moon'}
+            size={19}
+            color={mapTheme === 'dark' ? '#F59E0B' : '#475569'}
+          />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            centerOnUser(true, 0.0055);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Center on my location"
+          style={styles.mapFab}
+        >
+          <Ionicons name="navigate" size={20} color="#10B981" />
+        </Pressable>
+      </View>
+
+      {/* ================================================================ */}
+      {/* SLEEK BOTTOM CARD (ABOVE TAB BAR)                               */}
+      {/* ================================================================ */}
+      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+        {isOnActiveJob ? (
+          /* ------------------------------------------------------------ */
+          /* SCENARIO 1: ACTIVE ORDER CONTROL CARD                        */
+          /* ------------------------------------------------------------ */
+          <View style={[styles.bottomStatusCard, styles.activeJobCard]}>
+            {/* Header: Stage Badge + Pure Naira Earning + Order Ref */}
+            <View style={styles.activeJobHeaderRow}>
+              <View style={styles.activeJobBadgeCol}>
                 <View
                   style={[
-                    styles.nodeIcon,
-                    { backgroundColor: checkedIn ? 'rgba(16, 185, 129, 0.12)' : 'rgba(59, 130, 246, 0.1)' },
+                    styles.jobStagePill,
+                    activeOrder.status === 'in_transit'
+                      ? styles.jobStageGreen
+                      : activeOrder.status === 'picked_up'
+                      ? styles.jobStageBlue
+                      : styles.jobStageOrange,
                   ]}
                 >
-                  <Ionicons
-                    name={checkedIn ? 'business' : 'business-outline'}
-                    size={22}
-                    color={checkedIn ? colors.green : colors.blue}
-                  />
-                </View>
-                <View style={styles.presenceCopy}>
-                  <Text style={styles.kicker}>
-                    {checkedIn ? 'CURRENT SERVICE NODE' : 'NEAREST SERVICE NODE'}
-                  </Text>
-                  <Text style={styles.nodeName} numberOfLines={2}>
-                    {checkedIn
-                      ? state.currentNode.name
-                      : nearest?.node.name ||
-                        (nodesLoading ? 'Finding service nodes...' : 'No service nodes available')}
-                  </Text>
-                  {!checkedIn && nearest ? (
-                    <Text
-                      style={[
-                        styles.distLine,
-                        { color: nearest.inside ? colors.green : colors.orange },
-                      ]}
-                    >
-                      {nearest.inside
-                        ? `✓ You are inside the geofence (${Math.round(nearest.distance)}m to center)`
-                        : `→ Walk ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to enter check-in boundary`}
-                    </Text>
-                  ) : null}
-                  {!checkedIn && location && location.accuracy > 40 ? (
-                    <Text style={styles.gpsLine}>
-                      GPS ±{Math.round(location.accuracy)}m — improving accuracy…
-                    </Text>
-                  ) : null}
-                  <Text style={styles.sub}>
-                    {checkedIn
-                      ? 'You are actively clocked in to this service node. Ready for jobs.'
-                      : locationLoading
-                        ? 'Locating your GPS coordinates…'
-                        : !locationGranted
-                          ? 'Location permission needed to clock into node.'
-                          : nearest?.inside
-                            ? 'Inside check-in boundary. Tap below to start dispatch.'
-                            : nearest
-                              ? 'Move closer to node perimeter to clock in.'
-                              : 'No service nodes found in this region.'}
+                  <View style={styles.pulseDotInner} />
+                  <Text style={styles.jobStagePillText}>
+                    {activeOrder.status === 'in_transit'
+                      ? 'IN TRANSIT'
+                      : activeOrder.status === 'picked_up'
+                      ? 'PACKAGE PICKED UP'
+                      : 'HEADING TO PICKUP'}
                   </Text>
                 </View>
+                <Text style={styles.activeJobRefText}>{orderRef}</Text>
               </View>
 
-              {nodesError ? <Text style={styles.hint}>{nodesError}</Text> : null}
-              {presenceError ? <Text style={styles.error}>{presenceError}</Text> : null}
+              <View style={styles.activeJobEarnBadge}>
+                <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
+                <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
+              </View>
+            </View>
 
-              {activeOrder && checkedIn ? (
+            {/* Streamlined 3-Stage Milestone Stepper */}
+            <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 4 }} />
+
+            {/* Payment Method Badge: COD vs Online Paid */}
+            <View style={[styles.activeJobPaymentRow, isCash ? styles.activeJobPayCod : styles.activeJobPayOnline]}>
+              <Ionicons
+                name={isCash ? 'cash-outline' : 'card-outline'}
+                size={13}
+                color={isCash ? '#B45309' : '#0369A1'}
+              />
+              <Text style={[styles.activeJobPayText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
+                {isCash
+                  ? `COD (Cash on Delivery) • Collect ${formatNaira(activeOrder.price_kobo)}`
+                  : 'Prepaid Online • No cash collection'}
+              </Text>
+            </View>
+
+            {/* Target Location Row */}
+            <View style={styles.activeJobTargetRow}>
+              <View
+                style={[
+                  styles.targetIconWrap,
+                  activeOrder.status === 'assigned' ? styles.targetIconGreen : styles.targetIconOrange,
+                ]}
+              >
+                <Ionicons
+                  name={activeOrder.status === 'assigned' ? 'business' : 'flag'}
+                  size={16}
+                  color="#FFF"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.targetLabelText}>
+                  {activeOrder.status === 'assigned' ? 'PICKUP FROM SENDER' : 'DELIVERY DESTINATION'}
+                </Text>
+                <Text style={styles.targetAddressText} numberOfLines={1}>
+                  {targetAddress}
+                </Text>
+                {activeOrder.status === 'assigned' ? (
+                  <View style={styles.customerSubLine}>
+                    <View style={styles.ratingBadgeSmall}>
+                      <Ionicons name="star" size={10} color="#F59E0B" />
+                      <Text style={styles.ratingBadgeSmallText}>{customerRating}</Text>
+                    </View>
+                    <Text style={styles.targetSubNote} numberOfLines={1}>
+                      {activeOrder.customer_name || 'Merchant'} • {activeOrder.pickup_instructions || 'Inside node'}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.targetSubNote} numberOfLines={1}>
+                    {isCash ? `Collect ${formatNaira(activeOrder.price_kobo)} cash at dropoff` : 'Hand over package to recipient'}
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            {/* Package & Customer Quick Actions Row */}
+            <View style={styles.activeJobMetaRow}>
+              <View style={[styles.packageMiniBadge, isFragile && styles.pkgFragile]}>
+                <Ionicons
+                  name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
+                  size={12}
+                  color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
+                />
+                <Text style={[styles.packageMiniText, isFragile && { color: '#B45309' }]}>
+                  {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
+                  {activeOrder.package_weight_kg ? ` • ${activeOrder.package_weight_kg}kg` : ''}
+                </Text>
+              </View>
+
+              <View style={styles.quickContactGroup}>
+                <Pressable
+                  onPress={handleCallContact}
+                  style={({ pressed }) => [styles.quickContactBtn, styles.quickCallBtn, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={activeOrder.status === 'assigned' ? 'Call sender' : 'Call recipient'}
+                >
+                  <Ionicons name="call" size={13} color="#059669" />
+                  <Text style={styles.quickCallText}>
+                    {activeOrder.status === 'assigned' ? 'Call Sender' : 'Call'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleChatContact}
+                  style={({ pressed }) => [styles.quickContactBtn, styles.quickChatBtn, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chat with customer"
+                >
+                  <Ionicons name="chatbubble-ellipses" size={13} color="#0284C7" />
+                  <Text style={styles.quickChatText}>Chat</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Primary Order Action Area */}
+            <View style={styles.activeJobActionArea}>
+              {activeOrder.status === 'in_transit' ? (
+                <View style={styles.pickupActionButtonsCol}>
+                  <Button
+                    onPress={handleOpenActiveJob}
+                    variant="primary"
+                    size="md"
+                    block
+                    style={styles.actionJobBtn}
+                    icon={<Ionicons name="checkmark-done-circle" size={18} color="#FFF" />}
+                  >
+                    Complete Delivery
+                  </Button>
+
+                  <Pressable
+                    onPress={handleOpenActiveJob}
+                    style={({ pressed }) => [styles.issueAcceptedPress, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Receiver unreachable or no show"
+                  >
+                    <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
+                    <Text style={styles.issueAcceptedLinkText}>Can't meet receiver? Report issue</Text>
+                  </Pressable>
+                </View>
+              ) : activeOrder.status === 'picked_up' ? (
+                <View style={styles.pickupActionButtonsCol}>
+                  <Button
+                    onPress={handleStartTripAction}
+                    loading={updatingJob}
+                    disabled={updatingJob}
+                    variant="primary"
+                    size="md"
+                    block
+                    style={styles.actionJobBtn}
+                    icon={<Ionicons name="navigate" size={17} color="#FFF" />}
+                  >
+                    Start Trip
+                  </Button>
+
+                  <Pressable
+                    onPress={handlePromptCancelOrder}
+                    disabled={updatingJob}
+                    style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel order"
+                  >
+                    <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                    <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.pickupActionButtonsCol}>
+                  <Button
+                    onPress={handleMarkPickedUpAction}
+                    loading={updatingJob}
+                    disabled={updatingJob}
+                    variant="primary"
+                    size="md"
+                    block
+                    style={styles.actionJobBtn}
+                    icon={<Ionicons name="cube" size={17} color="#FFF" />}
+                  >
+                    Confirm Pickup
+                  </Button>
+
+                  <Pressable
+                    onPress={handlePromptCancelOrder}
+                    disabled={updatingJob}
+                    style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel order"
+                  >
+                    <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                    <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
+          </View>
+        ) : (
+          /* ------------------------------------------------------------ */
+          /* SCENARIO 2: NO ACTIVE ORDER -> SERVICE NODE STATUS CARD      */
+          /* ------------------------------------------------------------ */
+          <View style={styles.bottomStatusCard}>
+            {/* Top Zone Status Row */}
+            <View style={styles.bottomStatusTop}>
+              <View style={[styles.statusIndicatorDot, { backgroundColor: zoneColor }]} />
+              <Text style={[styles.statusIndicatorText, { color: zoneColor }]}>{zoneLabel.toUpperCase()}</Text>
+              {nearest && !checkedIn ? (
+                <View style={styles.distanceBadge}>
+                  <Text style={styles.distanceBadgeText}>{formatDistance(nearest.distance)}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Active Dropoff Zone Preference Control */}
+            <View style={styles.activeZoneBar}>
+              <View style={styles.activeZoneLeft}>
+                <Ionicons name="compass-outline" size={14} color="#059669" />
+                <Text style={styles.activeZoneLabel}>Preferred Dropoff Zone</Text>
+              </View>
+              <Pressable
+                onPress={() => setZoneModalVisible(true)}
+                style={({ pressed }) => [
+                  styles.zoneDropdownPill,
+                  activeZone ? styles.zoneDropdownPillActive : styles.zoneDropdownPillInactive,
+                  pressed && styles.btnPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Set preferred dropoff zone"
+              >
+                <Text
+                  style={[
+                    styles.zoneDropdownPillText,
+                    activeZone ? styles.zoneDropdownPillTextActive : styles.zoneDropdownPillTextInactive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {activeZone || 'All Zones'}
+                </Text>
+                <Ionicons
+                  name="chevron-down"
+                  size={12}
+                  color={activeZone ? '#059669' : '#64748B'}
+                />
+              </Pressable>
+            </View>
+
+            {/* Node Name Title or Offline notice */}
+            <Text style={styles.bottomCardNodeName} numberOfLines={1}>
+              {!locationGranted
+                ? 'Location Access Required'
+                : checkedIn
+                ? state.currentNode.name
+                : nearest?.node?.name || (nodesError ? 'Service Nodes Offline' : 'No service nodes nearby')}
+            </Text>
+
+            {/* Proximity / Boundary text / Offline explanation */}
+            {!locationGranted ? (
+              <Text style={[styles.boundaryText, { color: '#EF4444' }]}>
+                GPS permission is needed to locate your node and dispatch orders.
+              </Text>
+            ) : !checkedIn && nearest ? (
+              <Text style={[styles.boundaryText, { color: nearest.inside ? colors.green : colors.orange }]}>
+                {nearest.inside
+                  ? `✓ Inside service node boundary (${Math.round(nearest.distance)}m to center)`
+                  : `→ ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to enter boundary`}
+              </Text>
+            ) : nodesError ? (
+              <Text style={[styles.boundaryText, { color: '#EF4444' }]}>
+                Network timeout. Reconnecting to sync service nodes…
+              </Text>
+            ) : null}
+
+            {presenceError ? <Text style={styles.errorText}>{presenceError}</Text> : null}
+
+            {/* Action CTAs */}
+            <View style={styles.bottomCardActions}>
+              {!locationGranted ? (
                 <Button
-                  onPress={() => router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } })}
+                  onPress={async () => {
+                    const res = await ensureLocationPermission({ showDialog: true });
+                    if (res.granted) {
+                      setLocationGranted(true);
+                      setLocationAttempt((c) => c + 1);
+                    }
+                  }}
+                  variant="primary"
                   size="md"
                   block
-                  style={styles.actionActiveOrder}
-                  icon={<Ionicons name="flash" size={18} color={colors.white} />}
+                  icon={<Ionicons name="shield-checkmark" size={18} color="#FFF" />}
                 >
-                  Continue Active Delivery
+                  Grant Location Access
                 </Button>
               ) : checkedIn ? (
-                <View style={styles.actionRow}>
-                  <Button
-                    onPress={() => router.push('/(main)/jobs')}
-                    size="md"
-                    style={styles.actionPrimary}
-                    icon={<Ionicons name="cube-outline" size={17} color={colors.white} />}
-                  >
-                    Open Jobs
-                  </Button>
-                  <Button
-                    onPress={handleCheckOut}
-                    disabled={presenceLoading}
-                    loading={presenceLoading}
-                    variant="ghost"
-                    size="md"
-                    style={styles.actionSecondary}
-                  >
-                    Check out
-                  </Button>
-                </View>
-              ) : !locationGranted ? (
-                <View style={styles.actionRow}>
-                  <Button onPress={openLocationSettings} size="md" style={styles.actionPrimary}>
-                    Settings
-                  </Button>
-                  <Button
-                    onPress={() => setLocationAttempt((a) => a + 1)}
-                    variant="ghost"
-                    size="md"
-                    style={styles.actionSecondary}
-                  >
-                    Retry
-                  </Button>
-                </View>
+                <Button
+                  onPress={handleCheckOut}
+                  loading={presenceLoading}
+                  disabled={presenceLoading}
+                  variant="danger"
+                  size="md"
+                  block
+                  icon={<Ionicons name="exit-outline" size={18} color="#FFF" />}
+                >
+                  Check out of node
+                </Button>
               ) : (
                 <Button
                   onPress={handleCheckIn}
-                  disabled={!nearest?.inside || presenceLoading || locationLoading}
                   loading={presenceLoading}
+                  disabled={presenceLoading || !nearest?.inside}
+                  variant="primary"
                   size="md"
                   block
-                  style={nearest?.inside && !locationLoading ? styles.actionCheckIn : styles.actionDisabled}
-                  icon={
-                    <Ionicons
-                      name={nearest?.inside && !locationLoading ? 'checkmark-circle' : 'location-outline'}
-                      size={18}
-                      color={nearest?.inside && !locationLoading ? colors.white : '#94A3B8'}
-                    />
-                  }
+                  icon={<Ionicons name="location" size={18} color="#FFF" />}
                 >
-                  {locationLoading
-                    ? 'Locating your position…'
-                    : nearest?.inside
-                      ? 'Check in to Service Node'
-                      : 'Move into Zone to Check in'}
+                  {nearest?.inside ? 'Check in to receive orders' : 'Move inside node to check in'}
                 </Button>
               )}
             </View>
           </View>
         )}
-
-        {activeOrder ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Active job</Text>
-            <JobCard
-              order={activeOrder}
-              showClaim={false}
-              onOpen={(order) =>
-                router.push({ pathname: '/active-job', params: { orderId: order.id } })
-              }
-            />
-          </View>
-        ) : null}
       </View>
-      )}
+
+      {/* Active Dropoff Zone Preference Modal */}
+      <ActiveZoneModal
+        visible={zoneModalVisible}
+        onClose={() => setZoneModalVisible(false)}
+      />
+
+      {/* Uniform Contact Call Modal: In-App Voice vs Cellular Phone Call */}
+      {isOnActiveJob ? (
+        <ContactCallModal
+          visible={callModalVisible}
+          onClose={() => setCallModalVisible(false)}
+          customerName={
+            isPickupStage
+              ? (activeOrder?.customer_name || 'Sender')
+              : (activeOrder?.receiver_name || activeOrder?.customer_name || 'Recipient')
+          }
+          orderRef={orderRef}
+          phone={
+            isPickupStage
+              ? (activeOrder?.customer_phone || activeOrder?.receiver_phone)
+              : (activeOrder?.receiver_phone || activeOrder?.customer_phone)
+          }
+          onInAppCall={handleStartInAppCall}
+          onCellularCall={handleStartCellularCall}
+        />
+      ) : null}
+
+      {/* UNIFORM CANCEL ORDER MODAL (Matching Active Job screen) */}
+      <Modal
+        visible={cancelModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCancelModalVisible(false)}
+      >
+        <Pressable style={styles.modalOverlay} onPress={() => setCancelModalVisible(false)}>
+          <Pressable style={styles.cancelSheet} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.cancelHeader}>
+              <View style={styles.cancelIconWrap}>
+                <Ionicons name="warning" size={20} color="#EF4444" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelTitle}>Cancel Delivery Order?</Text>
+                <Text style={styles.cancelSub}>
+                  The order will be released back to the node queue for other riders.
+                </Text>
+              </View>
+            </View>
+
+            <Text style={styles.cancelReasonHeader}>SELECT REASON FOR CANCELLATION:</Text>
+            {CANCEL_REASONS.map((reason) => {
+              const isSelected = selectedCancelReason === reason;
+              return (
+                <Pressable
+                  key={reason}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setSelectedCancelReason(reason);
+                  }}
+                  style={[styles.reasonItem, isSelected && styles.reasonItemSelected]}
+                >
+                  <View style={[styles.reasonRadio, isSelected && styles.reasonRadioSelected]}>
+                    {isSelected ? <View style={styles.reasonRadioDot} /> : null}
+                  </View>
+                  <Text style={[styles.reasonText, isSelected && styles.reasonTextSelected]}>
+                    {reason}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            <View style={styles.cancelActions}>
+              <Button
+                onPress={() => setCancelModalVisible(false)}
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Keep Order
+              </Button>
+              <Button
+                onPress={handleConfirmCancelOrder}
+                loading={updatingJob}
+                disabled={updatingJob}
+                variant="danger"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Confirm Cancel
+              </Button>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  mapStage: {
-    width: '100%',
-    backgroundColor: colors.skeleton,
-  },
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  sessionLoading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
+  sessionLoadingText: { fontSize: 14, color: colors.charcoal, fontWeight: '500' },
+
+  // Profile Header (Dynamic Island Capsule)
   mapHeaderSafe: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: spacing.md,
-  },
-  headerGlass: {
-    borderRadius: 26,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.9)',
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-    shadowColor: '#000',
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    alignItems: 'center',
+    zIndex: 30,
   },
   headerPress: {
-    marginTop: spacing.xs,
-    borderRadius: 26,
+    alignSelf: 'center',
+    maxWidth: 390,
+  },
+  headerGlass: {
+    borderRadius: 30,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(226, 232, 240, 0.95)',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 6,
   },
   headerInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 26,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
     gap: 10,
   },
-  headerCopy: { flex: 1 },
+  headerCopy: {
+    flexShrink: 1,
+    marginRight: 2,
+  },
   headerNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
-  name: { color: colors.charcoal, fontSize: 15, fontWeight: '700', letterSpacing: -0.2 },
+  name: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
   headerNodeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginTop: 2,
+    marginTop: 1,
   },
-  headerNode: { color: colors.green, fontSize: 11, fontWeight: '600' },
-  headerNodeOffline: { color: '#94A3B8' },
-  legend: {
-    position: 'absolute',
-    left: spacing.md,
-    bottom: spacing.md,
-    borderRadius: radius.md,
+  headerNode: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.green,
+    maxWidth: 130,
   },
-  legendInner: {
+  headerNodeOffline: {
+    color: '#94A3B8',
+  },
+
+  // Dynamic Route Info Pill
+  routeInfoPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.sm,
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
     paddingVertical: 6,
-    borderRadius: radius.md,
-    gap: spacing.sm,
-  },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  legendPin: { width: 22, height: 22 },
-  legendDivider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', backgroundColor: colors.border },
-  legendExpand: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-  },
-  legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendRing: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 2,
-    borderColor: colors.green,
-    backgroundColor: `${colors.green}22`,
-  },
-  legendText: { ...typography.micro, color: colors.charcoal },
-  sheet: {
-    flex: 1,
-    marginTop: -20,
-    backgroundColor: colors.bg,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: TAB_BAR_CLEARANCE + spacing.md,
-  },
-  sheetHandle: {
-    alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.border,
-    marginTop: spacing.sm,
-    marginBottom: spacing.md,
-  },
-  presenceCard: {
-    backgroundColor: colors.white,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 14,
-    elevation: 3,
-  },
-  statusStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 11,
-    gap: 8,
-  },
-  statusDot: { width: 8, height: 8, borderRadius: 4 },
-  statusStripText: { fontSize: 11, fontWeight: '800', flex: 1, letterSpacing: 0.5 },
-  distBadge: {
-    backgroundColor: 'rgba(59, 130, 246, 0.1)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
-  },
-  statusDist: { fontSize: 11, color: colors.blue, fontWeight: '700' },
-  inZoneBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
-  },
-  inZoneBadgeText: { fontSize: 10, fontWeight: '800', color: '#10B981', letterSpacing: 0.4 },
-  presenceBody: { padding: spacing.lg },
-  presenceTop: { flexDirection: 'row', alignItems: 'flex-start' },
-  nodeIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: spacing.md,
-  },
-  presenceCopy: { flex: 1 },
-  kicker: { color: colors.green, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
-  nodeName: { color: colors.charcoal, fontSize: 18, fontWeight: '700', marginTop: 2, letterSpacing: -0.2 },
-  sub: { color: colors.muted, ...typography.caption, marginTop: 4, lineHeight: 18 },
-  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm },
-  error: { color: colors.danger, fontSize: 13, marginTop: spacing.sm },
-  hint: { color: colors.muted, fontSize: 12, marginTop: spacing.sm },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: spacing.md,
-  },
-  actionPrimary: { flex: 1.3, borderRadius: 14 },
-  actionSecondary: { flex: 1, borderRadius: 14, borderColor: '#CBD5E1' },
-  action: { marginTop: spacing.md, borderRadius: 14 },
-  actionCheckIn: { marginTop: spacing.md, borderRadius: 14, backgroundColor: colors.green },
-  actionDisabled: { marginTop: spacing.md, borderRadius: 14, backgroundColor: '#E2E8F0' },
-  actionActiveOrder: { marginTop: spacing.md, borderRadius: 14, backgroundColor: colors.orange },
-  section: { marginTop: spacing.lg },
-  sectionTitle: { color: colors.charcoal, ...typography.subtitle, marginBottom: spacing.md },
-  sessionLoading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  sessionLoadingText: { color: colors.muted, fontSize: 13, marginTop: spacing.sm },
-  safe: { flex: 1, backgroundColor: colors.bg },
-  compactWrap: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.md,
-    paddingTop: 8,
-    paddingBottom: TAB_BAR_CLEARANCE + 6,
-    justifyContent: 'center',
-  },
-  compactCard: {
-    backgroundColor: colors.white,
+    paddingHorizontal: 14,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  compactTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  compactStatus: { ...typography.micro, fontWeight: '700', flex: 1 },
-  compactNode: { color: colors.charcoal, fontSize: 15, fontWeight: '700', marginTop: 2 },
-  distLine: { fontSize: 12, fontWeight: '600', marginTop: 2, lineHeight: 16 },
-  actionCompact: { marginTop: 8, borderRadius: 12 },
-  actionRowCompact: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    borderColor: '#BAE6FD',
     marginTop: 8,
+    ...elevation.sm,
   },
+  routeInfoPillText: { fontSize: 12, fontWeight: '700', color: '#0369A1' },
+
+  // Map FABs
   mapActionsStack: {
     position: 'absolute',
-    right: spacing.md,
-    bottom: spacing.md,
-    gap: 8,
-    zIndex: 50,
-    elevation: 10,
+    right: 16,
+    top: 130,
+    gap: 10,
+    zIndex: 25,
   },
   mapFab: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
-    elevation: 5,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    ...elevation.md,
   },
-  mapFabHighlight: {
-    borderColor: 'rgba(16, 185, 129, 0.4)',
+
+  // Bottom Card Container
+  activeZoneBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginBottom: 8,
+  },
+  activeZoneLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    marginRight: 8,
+  },
+  activeZoneLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  zoneDropdownPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  zoneDropdownPillInactive: {
     backgroundColor: '#FFFFFF',
+    borderColor: '#CBD5E1',
+  },
+  zoneDropdownPillActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  zoneDropdownPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    maxWidth: 100,
+  },
+  zoneDropdownPillTextInactive: {
+    color: '#475569',
+  },
+  zoneDropdownPillTextActive: {
+    color: '#059669',
+  },
+  bottomCardContainer: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: TAB_BAR_CLEARANCE + 10,
+    zIndex: 35,
+    alignItems: 'center',
+  },
+  bottomStatusCard: {
+    width: '100%',
+    maxWidth: 500,
+    backgroundColor: 'rgba(255, 255, 255, 0.98)',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(226, 232, 240, 0.9)',
+    ...elevation.lg,
+  },
+
+  // Node Status Card specifics
+  bottomStatusTop: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  statusIndicatorDot: { width: 8, height: 8, borderRadius: 4 },
+  statusIndicatorText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  distanceBadge: { backgroundColor: '#F1F5F9', paddingVertical: 2, paddingHorizontal: 6, borderRadius: 6 },
+  distanceBadgeText: { fontSize: 10, fontWeight: '700', color: '#475569' },
+  bottomCardNodeName: { fontSize: 17, fontWeight: '800', color: colors.charcoal, marginBottom: 2 },
+  boundaryText: { fontSize: 12, fontWeight: '600', marginBottom: 12 },
+  errorText: { fontSize: 12, color: '#EF4444', fontWeight: '600', marginBottom: 8 },
+  bottomCardActions: { marginTop: 4 },
+
+  // Active Job Card specifics
+  activeJobCard: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+    borderTopWidth: 3,
+    borderTopColor: '#10B981',
+  },
+  activeJobHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  activeJobBadgeCol: { gap: 4 },
+  jobStagePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    alignSelf: 'flex-start',
+  },
+  jobStageOrange: { backgroundColor: '#FEF3C7' },
+  jobStageBlue: { backgroundColor: '#E0F2FE' },
+  jobStageGreen: { backgroundColor: '#DCFCE7' },
+  pulseDotInner: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#10B981' },
+  jobStagePillText: { fontSize: 10, fontWeight: '800', color: '#0F172A', letterSpacing: 0.5 },
+  activeJobRefText: { fontSize: 13, fontWeight: '700', color: '#64748B' },
+  activeJobEarnBadge: { alignItems: 'flex-end' },
+  activeJobEarnSub: { fontSize: 10, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
+  activeJobEarnAmount: { fontSize: 18, fontWeight: '900', color: '#10B981' },
+
+  activeJobPaymentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  activeJobPayCod: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  activeJobPayOnline: {
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+  },
+  activeJobPayText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+
+  // Target address row
+  activeJobTargetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    padding: 10,
+    borderRadius: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  targetIconWrap: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  targetIconGreen: { backgroundColor: '#10B981' },
+  targetIconOrange: { backgroundColor: '#F97316' },
+  targetLabelText: { fontSize: 10, fontWeight: '800', color: '#64748B', letterSpacing: 0.5 },
+  targetAddressText: { fontSize: 12, fontWeight: '700', color: colors.charcoal, lineHeight: 16 },
+  customerSubLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  ratingBadgeSmall: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  ratingBadgeSmallText: { fontSize: 9.5, fontWeight: '800', color: '#B45309' },
+  targetSubNote: { fontSize: 11, fontWeight: '500', color: '#64748B', flex: 1 },
+
+  // Meta & Quick Actions
+  activeJobMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  packageMiniBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  pkgFragile: { backgroundColor: '#FEF3C7' },
+  packageMiniText: { fontSize: 11, fontWeight: '700', color: colors.charcoal },
+  quickContactGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quickContactBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  quickCallBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  quickCallText: { fontSize: 11, fontWeight: '700', color: '#065F46' },
+  quickChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
+  quickChatText: { fontSize: 11, fontWeight: '700', color: '#0369A1' },
+  btnPressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
+
+  // Actions Area
+  activeJobActionArea: { gap: 6 },
+  actionJobBtn: { borderRadius: 12 },
+  pickupActionButtonsCol: { gap: 6, alignItems: 'center', width: '100%' },
+  cancelAcceptedPress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  cancelAcceptedLinkText: { fontSize: 12, fontWeight: '700', color: '#EF4444' },
+  issueAcceptedPress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+  },
+  issueAcceptedLinkText: { fontSize: 12, fontWeight: '700', color: '#D97706' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  cancelSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: spacing.lg,
+    paddingBottom: 36,
+  },
+  cancelHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+  cancelIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
+  cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
+  reasonItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 6,
+  },
+  reasonItemSelected: { borderColor: '#EF4444', backgroundColor: '#FEF2F2' },
+  reasonRadio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reasonRadioSelected: { borderColor: '#EF4444' },
+  reasonRadioDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' },
+  reasonText: { fontSize: 13, fontWeight: '600', color: colors.charcoal, flex: 1 },
+  reasonTextSelected: { color: '#991B1B', fontWeight: '700' },
+  cancelActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  btnPressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.98 }],
   },
 });

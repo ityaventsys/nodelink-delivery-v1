@@ -86,6 +86,23 @@ export const supabase = createClient(url, anonKey, {
   },
 });
 
+// Keep Realtime socket authenticated with session JWT so postgres_changes RLS works
+supabase.auth.getSession().then(({ data: { session } }) => {
+  if (session?.access_token) {
+    try {
+      supabase.realtime.setAuth(session.access_token);
+    } catch (_) {}
+  }
+});
+
+supabase.auth.onAuthStateChange((_event, session) => {
+  if (session?.access_token) {
+    try {
+      supabase.realtime.setAuth(session.access_token);
+    } catch (_) {}
+  }
+});
+
 AppState.addEventListener('change', (state) => {
   if (state === 'active') {
     supabase.auth.startAutoRefresh();
