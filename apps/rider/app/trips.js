@@ -97,28 +97,90 @@ export default function TripsScreen() {
       if (sumData) setSummary(sumData);
       setRemittances(remData);
 
-      // Merge server-driven order history if available
-      if (serverHistory && serverHistory.length > 0) {
-        const sCompleted = serverHistory.filter((x) => x.outcome === 'completed');
-        const sDeclined = serverHistory.filter((x) => x.outcome === 'declined');
-        const sIgnored = serverHistory.filter((x) => x.outcome === 'ignored');
+      const sCompleted = (serverHistory || []).filter((x) => x.outcome === 'completed');
+      const sDeclined = (serverHistory || []).filter((x) => x.outcome === 'declined');
+      const sIgnored = (serverHistory || []).filter((x) => x.outcome === 'ignored');
 
-        setTrips(sCompleted.length > 0 ? sCompleted : tripsData);
+      // Intelligently merge completed trips:
+      // tripsData contains rich financial data (payment_method, rider_earning_kobo, commission_kobo from rider_earnings_history)
+      // sCompleted contains dispatch records (dropoff_label, dropoff_zone, delivery_option, occurred_at from rider_order_history)
+      const completedMap = new Map();
 
-        // Merge local declined + server declined
-        const mergedDeclined = [...sDeclined];
-        declinedData.forEach((ld) => {
-          if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
-            mergedDeclined.push(ld);
-          }
+      // 1. Seed from tripsData
+      (tripsData || []).forEach((t) => {
+        if (!t?.order_id) return;
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const split = calculateOrderSplit(t.price_kobo || 0);
+
+        completedMap.set(t.order_id, {
+          ...t,
+          order_status: 'delivered',
+          status: 'delivered',
+          outcome: 'completed',
+          payment_method: isCash ? 'cash' : 'online',
+          payment_mode: isCash ? 'cod' : 'prepay',
+          rider_earning_kobo: t.rider_earning_kobo != null ? t.rider_earning_kobo : split.riderEarningKobo,
+          commission_kobo: t.commission_kobo != null ? t.commission_kobo : split.commissionKobo,
+          platform_fee_kobo: t.platform_fee_kobo != null ? t.platform_fee_kobo : split.platformFeeKobo,
         });
-        setDeclinedTrips(mergedDeclined);
-        setIgnoredTrips(sIgnored);
-      } else {
-        setTrips(tripsData);
-        setDeclinedTrips(declinedData);
-        setIgnoredTrips([]);
-      }
+      });
+
+      // 2. Merge / enrich with sCompleted
+      sCompleted.forEach((sc) => {
+        if (!sc?.order_id) return;
+        const existing = completedMap.get(sc.order_id) || {};
+        const priceKobo = Number(sc.price_kobo || existing.price_kobo) || 0;
+        const split = calculateOrderSplit(priceKobo);
+        const isCash =
+          existing.payment_method === 'cash' ||
+          existing.payment_mode === 'cod' ||
+          sc.payment_method === 'cash' ||
+          sc.payment_mode === 'cod';
+
+        completedMap.set(sc.order_id, {
+          ...existing,
+          ...sc,
+          order_id: sc.order_id,
+          reference_id: existing.reference_id || sc.reference || existing.reference || formatOrderRef(sc.order_id),
+          dropoff_label: sc.dropoff_label || existing.dropoff_label || 'Delivery Destination',
+          dropoff_zone: sc.dropoff_zone || existing.dropoff_zone || null,
+          delivery_option: sc.delivery_option || existing.delivery_option || 'INSTANT',
+          order_status: 'delivered',
+          status: 'delivered',
+          outcome: 'completed',
+          price_kobo: priceKobo,
+          rider_earning_kobo: existing.rider_earning_kobo != null ? existing.rider_earning_kobo : split.riderEarningKobo,
+          commission_kobo: existing.commission_kobo != null ? existing.commission_kobo : split.commissionKobo,
+          platform_fee_kobo: existing.platform_fee_kobo != null ? existing.platform_fee_kobo : split.platformFeeKobo,
+          payment_method: isCash ? 'cash' : 'online',
+          payment_mode: isCash ? 'cod' : 'prepay',
+          payment_status: existing.payment_status || 'paid',
+          delivered_at: existing.delivered_at || sc.occurred_at || new Date().toISOString(),
+          created_at: existing.created_at || sc.occurred_at || new Date().toISOString(),
+        });
+      });
+
+      const mergedCompleted = Array.from(completedMap.values()).sort((a, b) => {
+        const dateA = new Date(a.delivered_at || a.created_at || 0).getTime();
+        const dateB = new Date(b.delivered_at || b.created_at || 0).getTime();
+        return dateB - dateA;
+      });
+
+      setTrips(mergedCompleted);
+
+      // Merge local declined + server declined
+      const mergedDeclined = [...sDeclined];
+      declinedData.forEach((ld) => {
+        if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
+          mergedDeclined.push(ld);
+        }
+      });
+      setDeclinedTrips(mergedDeclined);
+      setIgnoredTrips(sIgnored);
     } catch (err) {
       setFetchError(err?.message || 'Could not load earnings records');
     } finally {
@@ -273,18 +335,28 @@ export default function TripsScreen() {
 
   // Filtered Completed Trips
   const completedTrips = useMemo(() => {
-    return trips.filter((t) => t.order_status === 'delivered' || t.status === 'delivered');
+    return trips.filter(
+      (t) => t.order_status === 'delivered' || t.status === 'delivered' || t.outcome === 'completed'
+    );
   }, [trips]);
 
   const filteredCompletedTrips = useMemo(() => {
     if (completedFilter === 'cod') {
       return completedTrips.filter(
-        (t) => t.payment_method === 'cash' || t.payment_mode === 'cod' || t.payment_mode === 'cash' || t.payment_mode === 'pod'
+        (t) =>
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod'
       );
     }
     if (completedFilter === 'online') {
       return completedTrips.filter(
-        (t) => t.payment_method === 'online' || t.payment_mode === 'prepay' || t.payment_mode === 'online'
+        (t) =>
+          t.payment_method !== 'cash' &&
+          t.payment_mode !== 'cod' &&
+          t.payment_mode !== 'cash' &&
+          t.payment_mode !== 'pod'
       );
     }
     return completedTrips;
@@ -327,6 +399,8 @@ export default function TripsScreen() {
               ? completedTrips.length
               : tab.key === 'declined'
               ? declinedTrips.length
+              : tab.key === 'ignored'
+              ? ignoredTrips.length
               : remittances.length;
 
           return (

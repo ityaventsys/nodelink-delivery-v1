@@ -264,16 +264,23 @@ export async function fetchRiderOrderHistory({ from, to } = {}) {
 
     const { data, error } = await supabase.rpc('rider_order_history', rpcParams);
     if (!error && Array.isArray(data)) {
-      return data.map((row) => ({
-        order_id: row.order_id,
-        reference: row.reference || formatOrderRef(row.order_id),
-        dropoff_label: row.dropoff_label || 'Delivery Destination',
-        dropoff_zone: row.dropoff_zone || null,
-        delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
-        price_kobo: Number(row.price_kobo) || 0,
-        outcome: (row.outcome || 'completed').toLowerCase(),
-        occurred_at: row.occurred_at || row.created_at || new Date().toISOString(),
-      }));
+      return data.map((row) => {
+        const outcome = (row.outcome || 'completed').toLowerCase();
+        const isCompleted = outcome === 'completed';
+        return {
+          order_id: row.order_id,
+          reference: row.reference || formatOrderRef(row.order_id),
+          dropoff_label: row.dropoff_label || 'Delivery Destination',
+          dropoff_zone: row.dropoff_zone || null,
+          delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
+          price_kobo: Number(row.price_kobo) || 0,
+          outcome,
+          order_status: isCompleted ? 'delivered' : 'cancelled',
+          status: isCompleted ? 'delivered' : 'cancelled',
+          delivered_at: row.occurred_at || row.created_at || new Date().toISOString(),
+          occurred_at: row.occurred_at || row.created_at || new Date().toISOString(),
+        };
+      });
     }
     if (error) {
       console.warn('[Orders] rider_order_history RPC error:', error.message);

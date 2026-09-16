@@ -306,6 +306,8 @@ export async function fetchTripHistory(pFrom, pTo) {
           reference_id: row.reference || row.order_id?.slice(0, 8).toUpperCase(),
           dropoff_label: row.dropoff_address || row.dropoff_label || 'Delivery destination',
           order_status: 'delivered',
+          status: 'delivered',
+          outcome: 'completed',
           price_kobo: Number(row.price_kobo) || 0,
           commission_kobo: row.commission_kobo != null ? Number(row.commission_kobo) : split.commissionKobo,
           platform_fee_kobo: row.commission_kobo != null ? Number(row.commission_kobo) : split.commissionKobo,
