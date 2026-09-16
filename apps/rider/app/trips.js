@@ -363,7 +363,52 @@ export default function TripsScreen() {
   }, [completedTrips, completedFilter]);
 
   // Derived financial stats
-  const weekEarnedFormatted = summary ? formatNaira(summary.week_earned_kobo) : formatNaira(0);
+  // 1. Pending Balance (Online orders completed where payout has NOT yet been confirmed received by rider)
+  const pendingPayoutKobo = useMemo(() => {
+    return completedTrips
+      .filter((t) => {
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const isOnline = !isCash;
+        const isConfirmed = Boolean(t.confirmed_by_rider_at);
+        return isOnline && !isConfirmed;
+      })
+      .reduce((sum, t) => {
+        const split = calculateOrderSplit(t.price_kobo || 0);
+        return sum + (t.rider_earning_kobo || split.riderEarningKobo || 0);
+      }, 0);
+  }, [completedTrips]);
+
+  // 2. Confirmed / Cleared Earnings Balance:
+  // - All COD earnings (collected in cash directly by the rider at dropoff)
+  // - Online earnings where rider confirmed receipt (admin paid rider and rider confirmed received)
+  const confirmedEarningsKobo = useMemo(() => {
+    const fromTrips = completedTrips
+      .filter((t) => {
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const isConfirmed = Boolean(t.confirmed_by_rider_at);
+        return isCash || isConfirmed;
+      })
+      .reduce((sum, t) => {
+        const split = calculateOrderSplit(t.price_kobo || 0);
+        return sum + (t.rider_earning_kobo || split.riderEarningKobo || 0);
+      }, 0);
+
+    if (completedTrips.length > 0) return fromTrips;
+    const weekKobo = summary ? summary.week_earned_kobo : 0;
+    return Math.max(0, weekKobo - pendingPayoutKobo);
+  }, [completedTrips, summary, pendingPayoutKobo]);
+
+  const pendingPayoutFormatted = formatNaira(pendingPayoutKobo);
+  const confirmedEarningsFormatted = formatNaira(confirmedEarningsKobo);
+  const weekEarnedFormatted = formatNaira(confirmedEarningsKobo);
   const lifetimeEarnedFormatted = summary ? formatNaira(summary.lifetime_earned_kobo) : formatNaira(0);
   const cashDebtKobo = summary ? summary.cash_debt_kobo : 0;
   const cashDebtFormatted = formatNaira(cashDebtKobo);
@@ -459,15 +504,15 @@ export default function TripsScreen() {
             {/* 1. THIS WEEK'S EARNINGS HERO CARD (BOLT STYLE) */}
             <View style={styles.earningsHeroCard}>
               <View style={styles.heroEarningsHeader}>
-                <Text style={styles.heroEarningsLabel}>THIS WEEK'S EARNINGS</Text>
+                <Text style={styles.heroEarningsLabel}>CLEARED EARNINGS</Text>
                 <View style={styles.heroRunsBadge}>
                   <Ionicons name="bicycle" size={13} color="#059669" />
                   <Text style={styles.heroRunsBadgeText}>{completedTrips.length} runs completed</Text>
                 </View>
               </View>
-              <Text style={styles.heroEarningsAmount}>{weekEarnedFormatted}</Text>
+              <Text style={styles.heroEarningsAmount}>{confirmedEarningsFormatted}</Text>
               <Text style={styles.heroEarningsHint}>
-                Week starting {summary?.week_start ? formatTripDate(summary.week_start) : 'This week'} • Rider Share
+                Cash collected + Received & confirmed payouts
               </Text>
 
               <View style={styles.heroCardDivider} />
@@ -475,24 +520,52 @@ export default function TripsScreen() {
               <View style={styles.heroBottomRow}>
                 <View style={styles.heroMetricCard}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="wallet-outline" size={13} color="#059669" />
-                    <Text style={styles.heroSubLabel}>Lifetime Earned</Text>
+                    <Ionicons name="time-outline" size={13} color={pendingPayoutKobo > 0 ? '#D97706' : '#64748B'} />
+                    <Text style={styles.heroSubLabel}>Pending Payout</Text>
                   </View>
-                  <Text style={[styles.heroSubValue, { color: '#059669' }]}>
-                    {lifetimeEarnedFormatted}
+                  <Text style={[styles.heroSubValue, pendingPayoutKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
+                    {pendingPayoutFormatted}
                   </Text>
                 </View>
+
                 <View style={styles.heroMetricCard}>
                   <View style={styles.heroMetricHeader}>
                     <Ionicons name="cash-outline" size={13} color={cashDebtKobo > 0 ? '#D97706' : '#64748B'} />
-                    <Text style={styles.heroSubLabel}>Cash Debt Balance</Text>
+                    <Text style={styles.heroSubLabel}>COD Cash Debt</Text>
                   </View>
                   <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
                     {cashDebtFormatted}
                   </Text>
                 </View>
+
+                <View style={styles.heroMetricCard}>
+                  <View style={styles.heroMetricHeader}>
+                    <Ionicons name="wallet-outline" size={13} color="#059669" />
+                    <Text style={styles.heroSubLabel}>Lifetime Total</Text>
+                  </View>
+                  <Text style={[styles.heroSubValue, { color: '#059669' }]}>
+                    {lifetimeEarnedFormatted}
+                  </Text>
+                </View>
               </View>
             </View>
+
+            {/* PENDING PAYOUT ALERT BANNER */}
+            {pendingPayoutKobo > 0 ? (
+              <View style={styles.pendingPayoutBanner}>
+                <View style={styles.pendingPayoutIconBox}>
+                  <Ionicons name="time-outline" size={20} color="#D97706" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.pendingPayoutTitle}>
+                    {pendingPayoutFormatted} Pending Confirmation
+                  </Text>
+                  <Text style={styles.pendingPayoutDesc}>
+                    Online deliveries awaiting payout. Once admin transfers the money to you, tap "Confirm Received" below to add it to your Cleared Earnings.
+                  </Text>
+                </View>
+              </View>
+            ) : null}
 
             {/* 2. CASH DEBT STATUS / SUSPENSION BANNER */}
             {isCashSuspended ? (
@@ -613,6 +686,8 @@ export default function TripsScreen() {
                 const isConfirmed = Boolean(trip.confirmed_by_rider_at);
                 const isConfirming = Boolean(confirmingMap[trip.order_id]);
                 const split = calculateOrderSplit(trip.price_kobo);
+                const riderEarn = trip.rider_earning_kobo || split.riderEarningKobo;
+                const commissionVal = trip.commission_kobo || split.commissionKobo;
 
                 return (
                   <View key={trip.order_id} style={styles.tripCard}>
@@ -636,65 +711,77 @@ export default function TripsScreen() {
                       </View>
                     </View>
 
-                    {/* Financial Pillars (Exact Kobo Remainder Split) */}
-                    <View style={styles.pillarsRow}>
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Your Earning</Text>
-                        <Text style={[styles.pillarVal, { color: '#059669' }]}>
-                          {formatNaira(trip.rider_earning_kobo || split.riderEarningKobo)}
-                        </Text>
+                    {/* Streamlined Earning Card (Prominent Rider Earning + Simple Formula Sub-Badge) */}
+                    <View style={styles.earningHeroBox}>
+                      <View style={styles.earningHeroLeft}>
+                        <Text style={styles.earningHeroSub}>YOUR NET EARNING</Text>
+                        <Text style={styles.earningHeroVal}>+{formatNaira(riderEarn)}</Text>
                       </View>
-                      <View style={styles.pillarDivider} />
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Order Total</Text>
-                        <Text style={styles.pillarVal}>{formatNaira(trip.price_kobo)}</Text>
-                      </View>
-                      <View style={styles.pillarDivider} />
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Commission</Text>
-                        <Text style={[styles.pillarVal, { color: '#D97706' }]}>
-                          {formatNaira(trip.commission_kobo || split.commissionKobo)}
+                      <View style={styles.earningFormulaBox}>
+                        <Text style={styles.earningFormulaText}>
+                          {formatNaira(trip.price_kobo)} total - {formatNaira(commissionVal)} fee
                         </Text>
                       </View>
                     </View>
 
                     {/* Footer / Settlement Action */}
                     <View style={styles.tripCardFooter}>
-                      <View style={[styles.paymentBadge, isCash ? styles.codBadge : styles.onlineBadge]}>
+                      <View
+                        style={[
+                          styles.paymentBadge,
+                          isCash ? styles.codBadge : isConfirmed ? styles.confirmedBadge : styles.pendingBadge,
+                        ]}
+                      >
                         <Ionicons
-                          name={isCash ? 'cash-outline' : 'card-outline'}
+                          name={isCash ? 'cash-outline' : isConfirmed ? 'checkmark-circle-outline' : 'time-outline'}
                           size={13}
-                          color={isCash ? '#B45309' : '#0284C7'}
+                          color={isCash ? '#B45309' : isConfirmed ? '#059669' : '#D97706'}
                         />
-                        <Text style={[styles.paymentBadgeText, isCash ? { color: '#B45309' } : { color: '#0369A1' }]}>
-                          {isCash ? 'COD (Cash on Delivery)' : 'Online / Card Paid'}
+                        <Text
+                          style={[
+                            styles.paymentBadgeText,
+                            isCash
+                              ? { color: '#B45309' }
+                              : isConfirmed
+                              ? { color: '#059669' }
+                              : { color: '#D97706' },
+                          ]}
+                        >
+                          {isCash
+                            ? 'COD (Cash Collected)'
+                            : isConfirmed
+                            ? 'Online (Paid & Confirmed)'
+                            : 'Online (Pending Payout)'}
                         </Text>
                       </View>
 
-                      {isOnline && isPaid && !isConfirmed ? (
-                        <Button
-                          onPress={() => handleConfirmPayment(trip)}
-                          loading={isConfirming}
-                          disabled={isConfirming}
-                          size="sm"
-                          variant="primary"
-                          style={styles.confirmPayoutBtn}
-                        >
-                          Confirm Received
-                        </Button>
+                      {isOnline && !isConfirmed ? (
+                        <View style={styles.onlineActionRow}>
+                          <Pressable
+                            onPress={() => handleOpenDelayModal(trip)}
+                            hitSlop={8}
+                            style={styles.disputeLink}
+                          >
+                            <Ionicons name="chatbubble-ellipses-outline" size={13} color="#EF4444" />
+                            <Text style={styles.disputeLinkText}>Report issue</Text>
+                          </Pressable>
+
+                          <Button
+                            onPress={() => handleConfirmPayment(trip)}
+                            loading={isConfirming}
+                            disabled={isConfirming}
+                            size="sm"
+                            variant="primary"
+                            style={styles.confirmPayoutBtn}
+                          >
+                            Confirm Received
+                          </Button>
+                        </View>
                       ) : isOnline && isConfirmed ? (
                         <View style={styles.confirmedPill}>
                           <Ionicons name="checkmark-circle" size={14} color="#059669" />
-                          <Text style={styles.confirmedPillText}>Payout Confirmed</Text>
+                          <Text style={styles.confirmedPillText}>Payout Cleared</Text>
                         </View>
-                      ) : isOnline && !isPaid ? (
-                        <Pressable
-                          onPress={() => handleOpenDelayModal(trip)}
-                          hitSlop={6}
-                          style={styles.disputeLink}
-                        >
-                          <Text style={styles.disputeLinkText}>Report dispute</Text>
-                        </Pressable>
                       ) : null}
                     </View>
                   </View>
@@ -1323,6 +1410,38 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 
+  /* Pending Payout Banner */
+  pendingPayoutBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1.5,
+    borderRadius: 16,
+    padding: spacing.md,
+  },
+  pendingPayoutIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  pendingPayoutTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  pendingPayoutDesc: {
+    fontSize: 11.5,
+    color: '#92400E',
+    marginTop: 2,
+    lineHeight: 16,
+  },
+
   /* Cash Suspended Warning Card */
   cashSuspendedCard: {
     backgroundColor: '#FEF2F2',
@@ -1488,33 +1607,43 @@ const styles = StyleSheet.create({
     color: colors.muted,
     marginTop: 2,
   },
-  pillarsRow: {
+  earningHeroBox: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: '#F8FAFC',
     borderRadius: 12,
+    paddingHorizontal: 12,
     paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  earningHeroLeft: {
+    gap: 2,
+  },
+  earningHeroSub: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.6,
+  },
+  earningHeroVal: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#059669',
+  },
+  earningFormulaBox: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
     paddingHorizontal: 8,
-    alignItems: 'center',
+    paddingVertical: 4,
   },
-  pillar: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  pillarDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: '#E2E8F0',
-  },
-  pillarLabel: {
-    fontSize: 10.5,
-    color: colors.muted,
+  earningFormulaText: {
+    fontSize: 11,
     fontWeight: '600',
-    marginBottom: 2,
-  },
-  pillarVal: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.charcoal,
+    color: '#64748B',
   },
   tripCardFooter: {
     flexDirection: 'row',
@@ -1538,6 +1667,17 @@ const styles = StyleSheet.create({
   },
   onlineBadge: {
     backgroundColor: '#EFF6FF',
+  },
+  pendingBadge: {
+    backgroundColor: '#FEF3C7',
+  },
+  confirmedBadge: {
+    backgroundColor: '#DCFCE7',
+  },
+  onlineActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   paymentBadgeText: {
     fontSize: 10.5,

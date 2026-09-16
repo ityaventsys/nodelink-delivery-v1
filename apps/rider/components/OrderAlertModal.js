@@ -187,6 +187,14 @@ export function OrderAlertModal() {
     assignedOrder.payment_mode === 'cash' ||
     assignedOrder.payment_mode === 'cod' ||
     assignedOrder.payment_mode === 'pod';
+  const deliveryOption = (assignedOrder.delivery_option || 'INSTANT').toUpperCase();
+  const isScheduled = deliveryOption === 'SCHEDULED';
+  const isInstant = deliveryOption === 'INSTANT';
+  const isSameDay = deliveryOption === 'SAME_DAY';
+  const isStandard = deliveryOption === 'STANDARD';
+
+  const bonusPct = Number(assignedOrder.zone_commission_discount_pct) || 0;
+
   const customerRating =
     assignedOrder.customer_rating != null
       ? Number(assignedOrder.customer_rating).toFixed(1)

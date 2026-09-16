@@ -207,6 +207,7 @@ export default function SignIn() {
               }}
               length={6}
               mask={true}
+              allowToggleMask={true}
             />
 
             {/* Forgot PIN Recovery Link */}
