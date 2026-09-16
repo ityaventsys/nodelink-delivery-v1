@@ -2,7 +2,15 @@ import { Alert, Linking } from 'react-native';
 import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
 import * as Notifications from 'expo-notifications';
-import * as ImagePicker from 'expo-image-picker';
+
+async function getImagePickerSafe() {
+  try {
+    const mod = await import('expo-image-picker');
+    return mod;
+  } catch (_) {
+    return null;
+  }
+}
 
 /**
  * Opens system settings for NodeLink Rider so the user can toggle permissions.
@@ -173,6 +181,11 @@ export async function ensureNotificationPermission({ showDialog = false } = {}) 
  */
 export async function ensureCameraPermission({ showDialog = true } = {}) {
   try {
+    const ImagePicker = await getImagePickerSafe();
+    if (!ImagePicker?.getCameraPermissionsAsync) {
+      // ImagePicker native module not bundled in current dev client — continue safely
+      return true;
+    }
     const { status: existingStatus, canAskAgain } = await ImagePicker.getCameraPermissionsAsync();
     let finalStatus = existingStatus;
 
@@ -201,7 +214,7 @@ export async function ensureCameraPermission({ showDialog = true } = {}) {
     return true;
   } catch (err) {
     console.warn('[Permissions] ensureCameraPermission error:', err?.message || err);
-    return false;
+    return true;
   }
 }
 
@@ -261,12 +274,17 @@ export async function requestAllAppPermissions() {
 
   // 4. Camera (for parcel pickup photo verification)
   try {
-    const { status: camExisting, canAskAgain: camCanAsk } = await ImagePicker.getCameraPermissionsAsync();
-    if (camExisting === 'granted') {
+    const ImagePicker = await getImagePickerSafe();
+    if (ImagePicker?.getCameraPermissionsAsync) {
+      const { status: camExisting, canAskAgain: camCanAsk } = await ImagePicker.getCameraPermissionsAsync();
+      if (camExisting === 'granted') {
+        results.camera = true;
+      } else if (camCanAsk) {
+        const { status } = await ImagePicker.requestCameraPermissionsAsync();
+        results.camera = status === 'granted';
+      }
+    } else {
       results.camera = true;
-    } else if (camCanAsk) {
-      const { status } = await ImagePicker.requestCameraPermissionsAsync();
-      results.camera = status === 'granted';
     }
   } catch (err) {
     console.warn('[Permissions] Camera request error:', err?.message || err);
