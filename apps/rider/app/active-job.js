@@ -1049,7 +1049,7 @@ export default function ActiveJobScreen() {
 
               <Text style={styles.targetSubNote} numberOfLines={2}>
                 {isAssigned
-                  ? `Sender: ${order.customer_name || order.sender_name || 'Merchant'}${order.customer_phone || order.sender_phone ? ` (${order.customer_phone || order.sender_phone})` : ''}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
+                  ? `Node: ${order.pickup_node_name || order.node_name || 'Service Node'} • Sender: ${order.customer_name || order.sender_name || 'Merchant'}${order.customer_phone || order.sender_phone ? ` (${order.customer_phone || order.sender_phone})` : ''} • Stall: ${order.customer_address || order.sender_address || order.pickup_label || 'Inside Node'}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
                   : `Recipient: ${order.receiver_name || order.customer_name || 'Recipient'}${order.receiver_phone || order.customer_phone ? ` (${order.receiver_phone || order.customer_phone})` : ''}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
               </Text>
             </View>
@@ -1077,8 +1077,16 @@ export default function ActiveJobScreen() {
               <View style={styles.expandedRouteItem}>
                 <Ionicons name="business" size={14} color="#10B981" />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Pickup (Node / Sender):</Text>
-                  <Text style={styles.expandedRouteText}>{pickupAddress}</Text>
+                  <Text style={styles.expandedRouteLabel}>Pickup Node (Order Origin):</Text>
+                  <Text style={styles.expandedRouteText}>{order.pickup_node_name || order.node_name || 'Service Node'}</Text>
+                </View>
+              </View>
+              <View style={styles.expandedRouteDivider} />
+              <View style={styles.expandedRouteItem}>
+                <Ionicons name="location-sharp" size={14} color="#0284C7" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.expandedRouteLabel}>Sender Stall / Address inside Node:</Text>
+                  <Text style={styles.expandedRouteText}>{order.customer_address || order.sender_address || order.pickup_label || 'Inside Node'}</Text>
                 </View>
               </View>
               <View style={styles.expandedRouteDivider} />

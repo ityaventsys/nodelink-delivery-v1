@@ -31,8 +31,8 @@ function getMimeType(ext) {
 }
 
 /**
- * Launches the device picker (camera or gallery) to select or photograph the parcel.
- * Uses DocumentPicker which is compiled into the active development binary.
+ * Launches the device camera/media selector to photograph parcel at pickup.
+ * Uses native DocumentPicker compiled into the current development binary.
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function capturePickupPhoto() {

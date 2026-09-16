@@ -728,7 +728,7 @@ export default function TripsScreen() {
                         <Text style={styles.earningHeroBreakdownText}>
                           Order Total: <Text style={styles.earningHeroBreakdownBold}>{formatNaira(trip.price_kobo)}</Text>
                           {'   '}•{'   '}
-                          Fee (15%): <Text style={styles.earningHeroBreakdownBold}>-{formatNaira(commissionVal)}</Text>
+                          Fee (20%): <Text style={styles.earningHeroBreakdownBold}>-{formatNaira(commissionVal)}</Text>
                         </Text>
                       </View>
                     </View>

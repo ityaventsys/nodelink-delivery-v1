@@ -142,7 +142,7 @@ export default function Home() {
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
-  const [isCardCollapsed, setIsCardCollapsed] = useState(false);
+  const [isCardCollapsed, setIsCardCollapsed] = useState(true);
   const [callTarget, setCallTarget] = useState('sender');
 
   const mapRef = useRef(null);
@@ -783,18 +783,21 @@ export default function Home() {
     activeOrder?.customer_rating != null
       ? Number(activeOrder.customer_rating).toFixed(1)
       : '5.0';
-  const targetAddress = isOnActiveJob
-    ? activeOrder.status === 'assigned'
-      ? activeOrder.customer_address || activeOrder.pickup_label || 'Service Node Pickup'
-      : activeOrder.dropoff_label || 'Delivery Destination'
-    : '';
+  const pickupNode = nodes.find((n) => n.id === activeOrder?.pickup_node_id) || null;
+  const pickupNodeName = activeOrder?.pickup_node_name || activeOrder?.node_name || pickupNode?.name || 'Service Node';
+  const senderAddress = activeOrder?.customer_address || activeOrder?.sender_address || activeOrder?.pickup_label || 'Inside Service Node';
+  const pickupLabel = `${pickupNodeName} • ${senderAddress}`;
   const senderName = activeOrder?.customer_name || activeOrder?.sender_name || 'Sender / Merchant';
   const senderPhone = activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.pickup_phone || '';
   const senderInstructions = activeOrder?.pickup_instructions || activeOrder?.pickup_notes || '';
   const recipientName = activeOrder?.receiver_name || activeOrder?.recipient_name || 'Recipient';
   const recipientPhone = activeOrder?.receiver_phone || activeOrder?.recipient_phone || '';
-  const pickupLabel = activeOrder?.customer_address || activeOrder?.pickup_label || 'Service Node Pickup';
   const dropoffLabel = activeOrder?.dropoff_label || 'Delivery Destination';
+  const targetAddress = isOnActiveJob
+    ? activeOrder.status === 'assigned'
+      ? pickupLabel
+      : dropoffLabel
+    : '';
 
   return (
     <View style={styles.container}>
@@ -1155,7 +1158,7 @@ export default function Home() {
                   />
                   <Text style={styles.collapsedMilestoneText} numberOfLines={1}>
                     {activeOrder.status === 'assigned'
-                      ? `Pickup: ${senderName} • ${pickupLabel}`
+                      ? `Pickup: ${senderName} • Node: ${pickupNodeName}`
                       : `Deliver: ${recipientName} • ${dropoffLabel}`}
                   </Text>
                 </View>
@@ -1223,7 +1226,7 @@ export default function Home() {
                   <View style={styles.contactDetailCardHeader}>
                     <View style={styles.contactDetailHeaderLeft}>
                       <Ionicons name="business" size={15} color="#059669" />
-                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER / PICKUP LOCATION</Text>
+                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER & SERVICE NODE</Text>
                     </View>
                     <View style={styles.ratingBadgeSmall}>
                       <Ionicons name="star" size={10} color="#F59E0B" />
@@ -1235,9 +1238,16 @@ export default function Home() {
                   <Text style={styles.contactPersonPhone}>
                     {senderPhone ? `📞 ${senderPhone}` : '📞 Contact via in-app call or chat'}
                   </Text>
-                  <Text style={styles.contactLocationAddress}>📍 {pickupLabel}</Text>
+                  <View style={styles.pickupNodeDetailBox}>
+                    <Text style={styles.pickupNodeNameLabel}>
+                      🏛️ Node: <Text style={{ fontWeight: '800', color: '#065F46' }}>{pickupNodeName}</Text>
+                    </Text>
+                    <Text style={styles.contactLocationAddress}>
+                      📍 Stall/Address: <Text style={{ fontWeight: '700', color: '#1E293B' }}>{senderAddress}</Text>
+                    </Text>
+                  </View>
                   {senderInstructions ? (
-                    <Text style={styles.contactInstructionNote}>📝 {senderInstructions}</Text>
+                    <Text style={styles.contactInstructionNote}>📝 Instructions: {senderInstructions}</Text>
                   ) : null}
 
                   {/* Sender Contact Actions */}
@@ -2225,6 +2235,20 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 8,
     gap: 4,
+  },
+  pickupNodeDetailBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    padding: 8,
+    marginVertical: 4,
+    gap: 3,
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+  },
+  pickupNodeNameLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#065F46',
   },
   contactDetailCardRecipient: {
     backgroundColor: '#FFF7ED',

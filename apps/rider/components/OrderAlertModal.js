@@ -13,7 +13,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, formatNaira } from '../lib/payments';
-import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder } from '../lib/orders';
+import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder, fetchActiveOrderForRider } from '../lib/orders';
 import { setActiveOrder, getState } from '../lib/riderState';
 import { session } from '../lib/session';
 import { supabase } from '../lib/supabaseClient';
@@ -138,11 +138,20 @@ export function OrderAlertModal() {
         if (!riderId || !isMounted) return;
         riderIdRef.current = riderId;
 
+        // 1. Check if rider is already executing an active delivery
+        const active = await fetchActiveOrderForRider(riderId);
+        if (active && ['assigned', 'picked_up', 'in_transit'].includes(active.status)) {
+          setActiveOrder(active);
+          acceptedOrderIds.add(active.id);
+          stopOrderAlertRinger();
+          dismissModal();
+        }
+
         if (!unsubscribe) {
           unsubscribe = subscribeToAssignedOrders(riderId, (order) => {
             if (!isMounted || !order?.id) return;
             const current = getState();
-            if (current.activeOrder?.id === order.id) {
+            if (current.activeOrder) {
               acceptedOrderIds.add(order.id);
               return;
             }
@@ -159,8 +168,19 @@ export function OrderAlertModal() {
         const checkForOffer = async () => {
           if (!isMounted || isPresentingRef.current) return;
           const currentState = getState();
-          // Skip polling if rider is already executing an active delivery
-          if (currentState.activeOrder) return;
+          // Skip polling if rider is already executing an active delivery in memory
+          if (currentState.activeOrder && ['assigned', 'picked_up', 'in_transit'].includes(currentState.activeOrder.status)) {
+            acceptedOrderIds.add(currentState.activeOrder.id);
+            return;
+          }
+
+          // Verify with server before treating any order as a new offer
+          const currentActive = await fetchActiveOrderForRider(riderId);
+          if (currentActive && ['assigned', 'picked_up', 'in_transit'].includes(currentActive.status)) {
+            setActiveOrder(currentActive);
+            acceptedOrderIds.add(currentActive.id);
+            return;
+          }
 
           try {
             const { data, error } = await supabase
