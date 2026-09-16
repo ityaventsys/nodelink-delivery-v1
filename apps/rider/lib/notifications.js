@@ -688,7 +688,6 @@ export function subscribeToAssignedOrders(riderId, onOrderAssigned) {
       },
       (payload) => {
         if (payload.new && (payload.new.status === 'assigned' || payload.new.status === 'created')) {
-          playOrderAlertSound();
           if (onOrderAssigned) {
             onOrderAssigned(normalizeOrder(payload.new));
           }
@@ -704,8 +703,7 @@ export function subscribeToAssignedOrders(riderId, onOrderAssigned) {
         filter: 'assigned_rider_id=eq.' + riderId,
       },
       (payload) => {
-        if (payload.new) {
-          playOrderAlertSound();
+        if (payload.new && (payload.new.status === 'assigned' || payload.new.status === 'created')) {
           if (onOrderAssigned) {
             onOrderAssigned(normalizeOrder(payload.new));
           }

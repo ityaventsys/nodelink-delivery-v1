@@ -25,6 +25,10 @@ import {
 
 const OFFER_TIMEOUT_SECS = 45;
 
+// Module-level deduplication sets to permanently ignore already handled orders in this session
+const acceptedOrderIds = new Set();
+const declinedOrderIds = new Set();
+
 export function OrderAlertModal() {
   const [assignedOrder, setAssignedOrder] = useState(null);
   const [visible, setVisible] = useState(false);
@@ -45,21 +49,31 @@ export function OrderAlertModal() {
       timerRef.current = null;
     }
     isPresentingRef.current = false;
-    setVisible(false)
+    setVisible(false);
     setAssignedOrder(null);
   }, []);
 
   const triggerOrderOffer = useCallback((order) => {
     if (!order?.id) return;
     if (isPresentingRef.current && assignedOrder?.id === order.id) return;
-    if (order.accepted_by_rider_at) return;
 
+    // 1. Never re-alert for orders already accepted or declined
+    if (acceptedOrderIds.has(order.id) || declinedOrderIds.has(order.id)) {
+      return;
+    }
+
+    // 2. Check rider's current active delivery state
     const currentState = getState();
-    if (
-      currentState.activeOrder &&
-      currentState.activeOrder.id !== order.id &&
-      ['picked_up', 'in_transit'].includes(currentState.activeOrder.status)
-    ) {
+    if (currentState.activeOrder) {
+      if (currentState.activeOrder.id === order.id) {
+        acceptedOrderIds.add(order.id);
+      }
+      // Never interrupt a rider on an active delivery with offer popups
+      return;
+    }
+
+    if (order.accepted_by_rider_at) {
+      acceptedOrderIds.add(order.id);
       return;
     }
 
@@ -126,7 +140,17 @@ export function OrderAlertModal() {
 
         if (!unsubscribe) {
           unsubscribe = subscribeToAssignedOrders(riderId, (order) => {
-            if (isMounted && order && !order.accepted_by_rider_at) {
+            if (!isMounted || !order?.id) return;
+            const current = getState();
+            if (current.activeOrder?.id === order.id) {
+              acceptedOrderIds.add(order.id);
+              return;
+            }
+            if (
+              !acceptedOrderIds.has(order.id) &&
+              !declinedOrderIds.has(order.id) &&
+              !order.accepted_by_rider_at
+            ) {
               triggerOrderOffer(order);
             }
           });
@@ -134,19 +158,30 @@ export function OrderAlertModal() {
 
         const checkForOffer = async () => {
           if (!isMounted || isPresentingRef.current) return;
+          const currentState = getState();
+          // Skip polling if rider is already executing an active delivery
+          if (currentState.activeOrder) return;
+
           try {
             const { data, error } = await supabase
               .from('orders')
               .select('*')
               .eq('assigned_rider_id', riderId)
               .eq('status', 'assigned')
-              .is('accepted_by_rider_at', null)
               .order('created_at', { ascending: false })
               .limit(1)
               .maybeSingle();
 
             if (!error && data && isMounted) {
-              triggerOrderOffer(normalizeOrder(data));
+              const norm = normalizeOrder(data);
+              if (
+                norm?.id &&
+                !acceptedOrderIds.has(norm.id) &&
+                !declinedOrderIds.has(norm.id) &&
+                !norm.accepted_by_rider_at
+              ) {
+                triggerOrderOffer(norm);
+              }
             }
           } catch (_) {}
         };
@@ -154,19 +189,17 @@ export function OrderAlertModal() {
         checkForOffer();
 
         if (!pollInterval) {
-          pollInterval = setInterval(checkForOffer, 4500);
+          pollInterval = setInterval(checkForOffer, 5000);
         }
       } catch (_) {}
     };
 
     syncRiderAndListen();
-    const initTimer = setInterval(syncRiderAndListen, 8000);
 
     return () => {
       isMounted = false;
       if (unsubscribe) unsubscribe();
       if (pollInterval) clearInterval(pollInterval);
-      if (initTimer) clearInterval(initTimer);
       stopOrderAlertRinger();
     };
   }, [triggerOrderOffer]);
@@ -202,11 +235,13 @@ export function OrderAlertModal() {
 
   const handleAcceptOrder = async () => {
     if (accepting || !assignedOrder?.id) return;
+    const acceptedId = assignedOrder.id;
+    acceptedOrderIds.add(acceptedId); // Immediately mark accepted to prevent repeats
     setAccepting(true);
     stopOrderAlertRinger();
 
     try {
-      const updated = await acceptOrder(assignedOrder.id);
+      const updated = await acceptOrder(acceptedId);
       const fullOrder = {
         ...assignedOrder,
         ...(updated || {}),
@@ -228,11 +263,13 @@ export function OrderAlertModal() {
 
   const handleDeclineOrder = async () => {
     if (declining || !assignedOrder?.id) return;
+    const declinedId = assignedOrder.id;
+    declinedOrderIds.add(declinedId); // Immediately mark declined to prevent repeats
     setDeclining(true);
     stopOrderAlertRinger();
 
     try {
-      await rejectOrder(assignedOrder.id);
+      await rejectOrder(declinedId);
       setActiveOrder(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     } catch (_) {
