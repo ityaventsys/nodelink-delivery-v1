@@ -20,7 +20,7 @@ import { activeCallManager } from '../lib/activeCallManager';
 import { declineCall } from '../lib/calls';
 import { startGlobalMessageWatcher } from '../lib/globalMessageWatcher';
 import { onNetworkRestored } from '../lib/network';
-import { ensureNotificationPermission } from '../lib/permissions';
+import { requestAllAppPermissions } from '../lib/permissions';
 
 LogBox.ignoreLogs([
   '[expo-av]: Expo AV has been deprecated',
@@ -32,9 +32,11 @@ export default function RootLayout() {
   useEffect(() => {
     let stopWatcher = null;
 
-    // 0. Initialize notification channels and system permissions immediately
+    // 0. Initialize notification channels and request all app permissions upfront at the root
     ensureNotificationChannels().catch(() => {});
-    ensureNotificationPermission({ showDialog: false }).catch(() => {});
+    requestAllAppPermissions().catch((err) => {
+      console.warn('[RootLayout] Error requesting permissions:', err);
+    });
 
     // 1. Setup notification tap responses (auto-navigates on tap)
     const cleanupListeners = setupNotificationListeners({

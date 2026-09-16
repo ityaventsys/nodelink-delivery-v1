@@ -250,6 +250,7 @@ export function DeliveryOtpModal({
                   setError('');
                 }}
                 length={6}
+                mask={false}
               />
             </View>
 

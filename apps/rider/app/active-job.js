@@ -25,6 +25,8 @@ import { StatusPill } from '../components/StatusPill';
 import { EmptyState } from '../components/EmptyState';
 import { ContactCallModal } from '../components/ContactCallModal';
 import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
+import { PickupPhotoModal } from '../components/PickupPhotoModal';
+import { uploadPickupPhoto } from '../lib/pickupPhoto';
 import { createSupportTicket, findActiveTicketForOrder } from '../lib/tickets';
 import { getState, subscribe, updateActiveStatus, setActiveOrder } from '../lib/riderState';
 import {
@@ -121,6 +123,9 @@ export default function ActiveJobScreen() {
   const [cancelCustomNote, setCancelCustomNote] = useState('');
   const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   const [deliveryOtpModalVisible, setDeliveryOtpModalVisible] = useState(false);
+  const [pickupPhotoUri, setPickupPhotoUri] = useState(null);
+  const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
+  const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
   const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
   const [activeOrderTicket, setActiveOrderTicket] = useState(null);
@@ -379,16 +384,45 @@ export default function ActiveJobScreen() {
   // Actions
   const handleMarkPickedUpAction = async () => {
     if (updatingStatus || !order?.id) return;
+
+    // Constraint: Rider must snap first state of item before proceeding to pickup
+    // Instruction: "just use validation message, don't disable any button"
+    if (!pickupPhotoUri) {
+      setPickupPhotoError('Snap a photo of the item before confirming pickup.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert(
+        'Pickup Photo Required',
+        'Please snap a photo of the parcel showing the first state of the item before proceeding to pickup.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Snap Photo',
+            onPress: () => {
+              setPickupPhotoError('');
+              setPickupPhotoModalVisible(true);
+            },
+          },
+        ]
+      );
+      return;
+    }
+
     setUpdatingStatus(true);
+    setPickupPhotoError('');
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      const updated = await markPickedUp(order.id);
-      const nextOrder = updated || { ...order, status: 'picked_up' };
+      // 1. Upload the photo to private 'pickup-photos' bucket
+      const photoPath = await uploadPickupPhoto(order.id, pickupPhotoUri);
+
+      // 2. Mark order picked up with the photo path argument
+      const updated = await markPickedUp(order.id, photoPath);
+      const nextOrder = updated || { ...order, status: 'picked_up', package_pickup_photo_path: photoPath };
       setLocalOrder(nextOrder);
       setActiveOrder(nextOrder);
       updateActiveStatus('picked_up');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
+      console.error('[ActiveJob] Pickup confirmation failed:', err);
       Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
     } finally {
       setUpdatingStatus(false);
@@ -1179,6 +1213,67 @@ export default function ActiveJobScreen() {
               </View>
             ) : (
               <View style={styles.assignedActionCol}>
+                {/* First State of Item Photo Card (Pickup Stage) */}
+                <View style={styles.pickupPhotoCard}>
+                  <View style={styles.pickupPhotoCardHeader}>
+                    <Ionicons name="camera" size={14} color={pickupPhotoUri ? '#059669' : '#D97706'} />
+                    <Text style={[styles.pickupPhotoCardTitle, pickupPhotoUri && { color: '#065F46' }]}>
+                      FIRST STATE OF ITEM {pickupPhotoUri ? '(ATTACHED)' : '(PHOTO REQUIRED)'}
+                    </Text>
+                  </View>
+
+                  {pickupPhotoUri ? (
+                    <View style={styles.pickupPhotoPreviewRow}>
+                      <Image source={{ uri: pickupPhotoUri }} style={styles.pickupPhotoThumb} resizeMode="cover" />
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.photoReadyBadge}>
+                          <Ionicons name="checkmark-circle" size={12} color="#10B981" />
+                          <Text style={styles.photoReadyText}>Item Photo Ready</Text>
+                        </View>
+                        <Text style={styles.photoHintText}>Documented before pickup</Text>
+                      </View>
+                      <Pressable
+                        onPress={() => setPickupPhotoModalVisible(true)}
+                        style={styles.retakePhotoBtn}
+                        hitSlop={8}
+                      >
+                        <Ionicons name="camera-reverse" size={13} color="#334155" />
+                        <Text style={styles.retakePhotoBtnText}>Retake</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable
+                      onPress={() => {
+                        setPickupPhotoError('');
+                        setPickupPhotoModalVisible(true);
+                      }}
+                      style={[
+                        styles.snapPhotoPromptBtn,
+                        pickupPhotoError ? styles.snapPhotoPromptBtnError : null,
+                      ]}
+                    >
+                      <View style={styles.snapPhotoPromptLeft}>
+                        <View style={[styles.snapPhotoIconBox, pickupPhotoError ? { backgroundColor: '#FEE2E2' } : null]}>
+                          <Ionicons
+                            name="camera"
+                            size={18}
+                            color={pickupPhotoError ? '#DC2626' : '#059669'}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.snapPhotoPromptTitle, pickupPhotoError ? { color: '#DC2626' } : null]}>
+                            {pickupPhotoError || 'Snap photo of sealed parcel'}
+                          </Text>
+                          <Text style={styles.snapPhotoPromptSub}>
+                            Photograph item condition before loading
+                          </Text>
+                        </View>
+                      </View>
+                      <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                    </Pressable>
+                  )}
+                </View>
+
                 <Button
                   onPress={handleMarkPickedUpAction}
                   loading={updatingStatus}
@@ -1548,6 +1643,18 @@ export default function ActiveJobScreen() {
         onClose={() => setDeliveryOtpModalVisible(false)}
         order={order}
         onDeliveryVerified={handleCompleteDeliveryAction}
+      />
+
+      {/* Pickup Photo Verification Modal */}
+      <PickupPhotoModal
+        visible={pickupPhotoModalVisible}
+        onClose={() => setPickupPhotoModalVisible(false)}
+        order={order}
+        currentPhotoUri={pickupPhotoUri}
+        onPhotoCaptured={(uri) => {
+          setPickupPhotoUri(uri);
+          setPickupPhotoError('');
+        }}
       />
 
       {/* Package Photo Full View Modal */}
@@ -2150,6 +2257,111 @@ const styles = StyleSheet.create({
   },
   photoModalTitle: { color: '#FFF', fontSize: 15, fontWeight: '700' },
   photoModalImage: { width: '100%', height: 400, backgroundColor: '#020617' },
+
+  /* Pickup Stage Photo Card */
+  pickupPhotoCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    padding: 10,
+    marginBottom: 10,
+  },
+  pickupPhotoCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  pickupPhotoCardTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#D97706',
+    letterSpacing: 0.4,
+  },
+  pickupPhotoPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    padding: 8,
+  },
+  pickupPhotoThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 8,
+    backgroundColor: '#0F172A',
+  },
+  photoReadyBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  photoReadyText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#065F46',
+  },
+  photoHintText: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  retakePhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  retakePhotoBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  snapPhotoPromptBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 8,
+  },
+  snapPhotoPromptBtnError: {
+    borderColor: '#FCA5A5',
+    backgroundColor: '#FEF2F2',
+  },
+  snapPhotoPromptLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  snapPhotoIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  snapPhotoPromptTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  snapPhotoPromptSub: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
+  },
 
   btnPressed: { opacity: 0.7 },
 });

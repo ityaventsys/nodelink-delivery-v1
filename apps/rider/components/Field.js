@@ -80,7 +80,14 @@ export function Field({
   );
 }
 
-export function PinField({ label = 'PIN (6-digit passcode)', value, onChangeText, length = 6, error }) {
+export function PinField({
+  label = 'PIN (6-digit passcode)',
+  value,
+  onChangeText,
+  length = 6,
+  error,
+  mask = true,
+}) {
   const inputRef = useRef(null);
   const [focused, setFocused] = useState(false);
   const digits = (value || '').replace(/\D/g, '').slice(0, length);
@@ -103,7 +110,7 @@ export function PinField({ label = 'PIN (6-digit passcode)', value, onChangeText
                 ]}
               >
                 <Text style={[styles.pinChar, isFilled && styles.pinCharFilled]}>
-                  {digits[i] ? '•' : ''}
+                  {digits[i] ? (mask ? '•' : digits[i]) : ''}
                 </Text>
               </View>
             );

@@ -580,51 +580,47 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
 }
 
 /**
- * Confirms pickup via server action or portal RPC 'rider_mark_picked_up(p_order_id)'.
+ * Confirms pickup via portal RPC 'rider_mark_picked_up(p_order_id, p_pickup_photo_path)'.
+ * Requires a photo path under the order's folder ('<order_id>/<uuid>.<ext>').
  * Sets orders.status = 'picked_up' and checks rider out of node presence.
  *
  * @param {string} orderId
+ * @param {string} pickupPhotoPath
  * @returns {Promise<Object>}
  */
-export async function markPickedUp(orderId) {
+export async function markPickedUp(orderId, pickupPhotoPath) {
   if (!orderId) throw new Error('Order ID is required.');
+  if (!pickupPhotoPath) {
+    throw new Error('A photo of the parcel is required before marking as picked up.');
+  }
 
   await ensureRiderSession().catch(() => {});
 
   let updatedRow = null;
 
-  // 1. Try server action
-  const serverRes = await callOrderServerAction({
-    action: 'mark_picked_up',
-    order_id: orderId,
+  // 1. Primary: Direct RPC with p_pickup_photo_path
+  const { data, error } = await supabase.rpc('rider_mark_picked_up', {
+    p_order_id: orderId,
+    p_pickup_photo_path: pickupPhotoPath,
   });
 
-  if (serverRes?.ok && serverRes.order) {
-    updatedRow = serverRes.order;
+  if (error) {
+    console.error('[Orders] rider_mark_picked_up RPC error:', error);
+    throw new Error(error.message || 'Could not mark order as picked up.');
   }
 
-  // 2. Direct RPC fallback
-  if (!updatedRow) {
-    try {
-      const { data, error } = await supabase.rpc('rider_mark_picked_up', {
-        p_order_id: orderId,
-      });
-      if (!error && data) updatedRow = data;
-    } catch (_) {}
+  if (data) {
+    updatedRow = data;
   }
 
-  // 3. Direct DB update fallback
+  // 2. Fallback if server returned no row but succeeded
   if (!updatedRow) {
-    const { data } = await supabase
+    const { data: fetchRow } = await supabase
       .from('orders')
-      .update({
-        status: 'picked_up',
-        updated_at: new Date().toISOString(),
-      })
+      .select('*')
       .eq('id', orderId)
-      .select()
       .maybeSingle();
-    updatedRow = data || { id: orderId, status: 'picked_up' };
+    updatedRow = fetchRow || { id: orderId, status: 'picked_up', package_pickup_photo_path: pickupPhotoPath };
   }
 
   const norm = normalizeOrder({ ...updatedRow, status: 'picked_up' });
@@ -646,11 +642,12 @@ export async function markPickedUp(orderId) {
  * @param {'picked_up'|'in_transit'|'delivered'} nextStatus
  * @returns {Promise<Object>}
  */
-export async function updateOrderStatus(orderId, nextStatus) {
+export async function updateOrderStatus(orderId, nextStatus, meta) {
   if (!orderId) throw new Error('Order ID is required.');
 
   if (nextStatus === 'picked_up') {
-    return markPickedUp(orderId);
+    const photoPath = typeof meta === 'string' ? meta : meta?.pickupPhotoPath;
+    return markPickedUp(orderId, photoPath);
   }
 
   if (nextStatus === 'in_transit') {

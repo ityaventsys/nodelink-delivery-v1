@@ -26,6 +26,8 @@ import { GlassPanel } from '../../components/GlassPanel';
 import { OrderStepper } from '../../components/OrderStepper';
 import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
+import { PickupPhotoModal } from '../../components/PickupPhotoModal';
+import { uploadPickupPhoto } from '../../lib/pickupPhoto';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
@@ -135,6 +137,9 @@ export default function Home() {
   const [cancelModalVisible, setCancelModalVisible] = useState(false);
   const [callModalVisible, setCallModalVisible] = useState(false);
   const [selectedCancelReason, setSelectedCancelReason] = useState(CANCEL_REASONS[0]);
+  const [pickupPhotoUri, setPickupPhotoUri] = useState(null);
+  const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
+  const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
 
   const mapRef = useRef(null);
@@ -529,13 +534,43 @@ export default function Home() {
   // ----------------------------------------------------------------
   const handleMarkPickedUpAction = async () => {
     if (!activeOrder?.id || updatingJob) return;
+
+    // Constraint: Rider must snap first state of item before proceeding to pickup
+    // Instruction: "just use validation message, don't disable any button"
+    if (!pickupPhotoUri) {
+      setPickupPhotoError('Snap a photo of the item before confirming pickup.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert(
+        'Pickup Photo Required',
+        'Please snap a photo of the parcel showing the first state of the item before proceeding to pickup.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Snap Photo',
+            onPress: () => {
+              setPickupPhotoError('');
+              setPickupPhotoModalVisible(true);
+            },
+          },
+        ]
+      );
+      return;
+    }
+
     setUpdatingJob(true);
+    setPickupPhotoError('');
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      const updated = await markPickedUp(activeOrder.id);
-      setActiveOrder(updated || { ...activeOrder, status: 'picked_up' });
+      // 1. Upload the photo to private 'pickup-photos' bucket
+      const photoPath = await uploadPickupPhoto(activeOrder.id, pickupPhotoUri);
+
+      // 2. Mark order picked up with photo path argument
+      const updated = await markPickedUp(activeOrder.id, photoPath);
+      setActiveOrder(updated || { ...activeOrder, status: 'picked_up', package_pickup_photo_path: photoPath });
+      setPickupPhotoUri(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
+      console.error('[HomeScreen] Pickup error:', err);
       Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
     } finally {
       setUpdatingJob(false);
@@ -1201,6 +1236,40 @@ export default function Home() {
                 </View>
               ) : (
                 <View style={styles.pickupActionButtonsCol}>
+                  {/* Photo Prompt Row */}
+                  <Pressable
+                    onPress={() => {
+                      setPickupPhotoError('');
+                      setPickupPhotoModalVisible(true);
+                    }}
+                    style={[
+                      styles.homePhotoPromptRow,
+                      pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
+                      pickupPhotoError ? styles.homePhotoPromptRowError : null,
+                    ]}
+                  >
+                    <View style={styles.homePhotoPromptLeft}>
+                      <Ionicons
+                        name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
+                        size={14}
+                        color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
+                      />
+                      <Text
+                        style={[
+                          styles.homePhotoPromptText,
+                          pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
+                          pickupPhotoError ? { color: '#DC2626' } : null,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {pickupPhotoUri ? 'Item photo ready ✓' : pickupPhotoError || 'Photo required: snap item first'}
+                      </Text>
+                    </View>
+                    <Text style={styles.homePhotoPromptAction}>
+                      {pickupPhotoUri ? 'Retake' : 'Snap'}
+                    </Text>
+                  </Pressable>
+
                   <Button
                     onPress={handleMarkPickedUpAction}
                     loading={updatingJob}
@@ -1463,6 +1532,18 @@ export default function Home() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      {/* Pickup Photo Verification Modal */}
+      <PickupPhotoModal
+        visible={pickupPhotoModalVisible}
+        onClose={() => setPickupPhotoModalVisible(false)}
+        order={activeOrder}
+        currentPhotoUri={pickupPhotoUri}
+        onPhotoCaptured={(uri) => {
+          setPickupPhotoUri(uri);
+          setPickupPhotoError('');
+        }}
+      />
     </View>
   );
 }
@@ -1850,6 +1931,46 @@ const styles = StyleSheet.create({
   reasonText: { fontSize: 13, fontWeight: '600', color: colors.charcoal, flex: 1 },
   reasonTextSelected: { color: '#991B1B', fontWeight: '700' },
   cancelActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+
+  /* Home Active Job Card Photo Prompt */
+  homePhotoPromptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 6,
+  },
+  homePhotoPromptRowReady: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  homePhotoPromptRowError: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  homePhotoPromptLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  homePhotoPromptText: {
+    fontSize: 12,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  homePhotoPromptAction: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0284C7',
+    marginLeft: 8,
+  },
+
   btnPressed: {
     opacity: 0.78,
     transform: [{ scale: 0.98 }],
