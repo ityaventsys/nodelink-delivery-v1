@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, spacing, radius } from '../lib/theme';
 import { Button } from './Button';
 import { capturePickupPhoto } from '../lib/pickupPhoto';
@@ -25,6 +26,7 @@ export function PickupPhotoModal({
   currentPhotoUri,
   onPhotoCaptured,
 }) {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(false);
   const [previewUri, setPreviewUri] = useState(currentPhotoUri || null);
   const [validationError, setValidationError] = useState('');
@@ -73,7 +75,7 @@ export function PickupPhotoModal({
       onRequestClose={onClose}
     >
       <View style={styles.overlay}>
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom + 24, 38) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.iconWrap}>

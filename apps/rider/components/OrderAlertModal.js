@@ -230,7 +230,11 @@ export function OrderAlertModal() {
   const earning =
     assignedOrder.rider_earning_kobo ||
     (assignedOrder.price_kobo ? Math.round(assignedOrder.price_kobo * 0.8) : 0);
-  const pickup = assignedOrder.customer_address || assignedOrder.pickup_label || 'Service Node';
+  const pickup = assignedOrder.pickup_node_name || assignedOrder.node_name || assignedOrder.pickup_label || 'Service Node';
+  const recipientName =
+    assignedOrder.receiver_name ||
+    assignedOrder.recipient_name ||
+    'Recipient';
   const dropoff = assignedOrder.dropoff_label || 'Destination';
   const pkgType = (assignedOrder.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
@@ -493,16 +497,19 @@ export function OrderAlertModal() {
               </View>
               <View style={styles.routeCopy}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <Text style={styles.routeLabel}>DELIVERY DROPOFF</Text>
-                  {assignedOrder.dropoff_zone ? (
-                    <View style={styles.dropoffZonePill}>
-                      <Ionicons name="location-sharp" size={10} color="#C2410C" />
-                      <Text style={styles.dropoffZonePillText}>{assignedOrder.dropoff_zone}</Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={styles.routeAddress} numberOfLines={1}>
-                  {dropoff}
+                    <Text style={styles.routeLabel}>DELIVERY DROPOFF</Text>
+                    {assignedOrder.dropoff_zone ? (
+                      <View style={styles.dropoffZonePill}>
+                        <Ionicons name="location-sharp" size={10} color="#C2410C" />
+                        <Text style={styles.dropoffZonePillText}>{assignedOrder.dropoff_zone}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.routeRecipientName} numberOfLines={1}>
+                    👤 To: <Text style={{ fontWeight: '800', color: colors.charcoal }}>{recipientName}</Text>
+                  </Text>
+                  <Text style={styles.routeAddress} numberOfLines={1}>
+                  📍 {dropoff}
                 </Text>
               </View>
             </View>
@@ -820,6 +827,12 @@ const styles = StyleSheet.create({
     ...typography.label,
     fontSize: 9,
     color: colors.muted,
+  },
+  routeRecipientName: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginTop: 2,
   },
   routeAddress: {
     ...typography.body,

@@ -642,30 +642,6 @@ export default function Home() {
     setCallModalVisible(true);
   };
 
-  const handleCallRecipient = async () => {
-    setCallTarget('recipient');
-    const { activeCallManager } = await import('../../lib/activeCallManager');
-    if (activeCallManager.isCallActive()) {
-      Alert.alert(
-        'Call Already in Progress',
-        activeCallManager.hasIncomingCall()
-          ? 'You have an incoming call ringing. Please answer or decline the call first.'
-          : 'You are already on an active call. Please end the current call before placing a new one.'
-      );
-      return;
-    }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setCallModalVisible(true);
-  };
-
-  const handleCallContact = async () => {
-    if (isPickupStage) {
-      handleCallSender();
-    } else {
-      handleCallRecipient();
-    }
-  };
-
   const handleStartInAppCall = async () => {
     setCallModalVisible(false);
     if (!activeOrder?.id) return;
@@ -675,9 +651,7 @@ export default function Home() {
       await activeCallManager.startOutboundCall({
         orderId: activeOrder.id,
         orderRef,
-        customerName: callTarget === 'sender'
-          ? (activeOrder.customer_name || activeOrder.sender_name || 'Sender')
-          : (activeOrder.receiver_name || activeOrder.customer_name || 'Recipient'),
+        customerName: activeOrder.customer_name || activeOrder.sender_name || 'Sender',
       });
     } catch (err) {
       Alert.alert(
@@ -687,18 +661,29 @@ export default function Home() {
     }
   };
 
-  const handleStartCellularCall = () => {
+  const handleStartCellularCallSender = () => {
     setCallModalVisible(false);
-    const phone = callTarget === 'sender'
-      ? (activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.receiver_phone)
-      : (activeOrder?.receiver_phone || activeOrder?.customer_phone);
+    const phone = activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.pickup_phone;
     if (!phone) {
-      Alert.alert('Phone Number', 'Phone number not provided for this contact.');
+      Alert.alert('Sender Phone', 'Phone number not available for sender.');
       return;
     }
     const cleanPhone = String(phone).replace(/\s+/g, '');
     Linking.openURL(`tel:${cleanPhone}`).catch(() => {
-      Alert.alert('Dialer Error', `Unable to open dialer with ${cleanPhone}`);
+      Alert.alert('Dialer Error', `Unable to open phone dialer with ${cleanPhone}`);
+    });
+  };
+
+  const handleStartCellularCallRecipient = () => {
+    setCallModalVisible(false);
+    const phone = activeOrder?.receiver_phone || activeOrder?.recipient_phone || activeOrder?.dropoff_contact_phone;
+    if (!phone) {
+      Alert.alert('Recipient Phone', 'Phone number not available for recipient.');
+      return;
+    }
+    const cleanPhone = String(phone).replace(/\s+/g, '');
+    Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+      Alert.alert('Dialer Error', `Unable to open phone dialer with ${cleanPhone}`);
     });
   };
 
@@ -785,13 +770,22 @@ export default function Home() {
       : '5.0';
   const pickupNode = nodes.find((n) => n.id === activeOrder?.pickup_node_id) || null;
   const pickupNodeName = activeOrder?.pickup_node_name || activeOrder?.node_name || pickupNode?.name || 'Service Node';
-  const senderAddress = activeOrder?.customer_address || activeOrder?.sender_address || activeOrder?.pickup_label || 'Inside Service Node';
-  const pickupLabel = `${pickupNodeName} • ${senderAddress}`;
+  const pickupLabel = pickupNodeName;
   const senderName = activeOrder?.customer_name || activeOrder?.sender_name || 'Sender / Merchant';
   const senderPhone = activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.pickup_phone || '';
   const senderInstructions = activeOrder?.pickup_instructions || activeOrder?.pickup_notes || '';
-  const recipientName = activeOrder?.receiver_name || activeOrder?.recipient_name || 'Recipient';
-  const recipientPhone = activeOrder?.receiver_phone || activeOrder?.recipient_phone || '';
+  const recipientName =
+    activeOrder?.receiver_name ||
+    activeOrder?.recipient_name ||
+    activeOrder?.receiver?.name ||
+    activeOrder?.recipient?.name ||
+    activeOrder?.dropoff_contact_name ||
+    'Recipient';
+  const recipientPhone =
+    activeOrder?.receiver_phone ||
+    activeOrder?.recipient_phone ||
+    activeOrder?.dropoff_contact_phone ||
+    '';
   const dropoffLabel = activeOrder?.dropoff_label || 'Delivery Destination';
   const targetAddress = isOnActiveJob
     ? activeOrder.status === 'assigned'
@@ -1150,50 +1144,54 @@ export default function Home() {
             {/* SCENARIO A: COLLAPSED MODE (Full Map View + Essential Milestone & Big Contact Buttons) */}
             {isCardCollapsed ? (
               <View style={styles.collapsedContentWrap}>
-                <View style={styles.collapsedMilestoneRow}>
-                  <Ionicons
-                    name={activeOrder.status === 'assigned' ? 'business' : 'flag'}
-                    size={16}
-                    color={activeOrder.status === 'assigned' ? '#059669' : '#EA580C'}
-                  />
-                  <Text style={styles.collapsedMilestoneText} numberOfLines={1}>
-                    {activeOrder.status === 'assigned'
-                      ? `Pickup: ${senderName} • Node: ${pickupNodeName}`
-                      : `Deliver: ${recipientName} • ${dropoffLabel}`}
-                  </Text>
+                <View style={styles.collapsedInfoStack}>
+                  <View style={styles.collapsedLineItem}>
+                    <Ionicons name="business" size={14} color="#059669" />
+                    <Text style={styles.collapsedLineLabel}>Pickup Node:</Text>
+                    <Text style={styles.collapsedLineValue} numberOfLines={1}>
+                      {pickupNodeName}
+                    </Text>
+                  </View>
+                  <View style={styles.collapsedLineItem}>
+                    <Ionicons name="flag" size={14} color="#EA580C" />
+                    <Text style={styles.collapsedLineLabel}>Deliver To:</Text>
+                    <Text style={styles.collapsedLineValue} numberOfLines={1}>
+                      <Text style={{ fontWeight: '700', color: '#0F172A' }}>{recipientName}</Text>
+                      {' • '}{dropoffLabel}
+                    </Text>
+                  </View>
                 </View>
 
-                {/* Generous Thumb-Friendly Call & Chat Action Row */}
+                {/* Generous Thumb-Friendly Call, Chat & Details Action Row */}
                 <View style={styles.collapsedActionRow}>
                   <Pressable
-                    onPress={handleCallContact}
+                    onPress={() => setCallModalVisible(true)}
                     style={({ pressed }) => [styles.bigCallBtn, pressed && styles.btnPressed]}
                     accessibilityRole="button"
-                    accessibilityLabel={activeOrder.status === 'assigned' ? 'Call sender' : 'Call recipient'}
+                    accessibilityLabel="Call delivery contacts"
                   >
                     <Ionicons name="call" size={18} color="#065F46" />
-                    <Text style={styles.bigCallBtnText}>
-                      {activeOrder.status === 'assigned' ? 'Call Sender' : 'Call Recipient'}
-                    </Text>
+                    <Text style={styles.bigCallBtnText}>Call Contacts</Text>
                   </Pressable>
 
                   <Pressable
                     onPress={handleChatContact}
                     style={({ pressed }) => [styles.bigChatBtn, pressed && styles.btnPressed]}
                     accessibilityRole="button"
-                    accessibilityLabel="Chat with customer"
+                    accessibilityLabel="Chat with sender"
                   >
                     <Ionicons name="chatbubble-ellipses" size={18} color="#0369A1" />
                     <Text style={styles.bigChatBtnText}>Chat</Text>
                   </Pressable>
 
                   <Pressable
-                    onPress={handleOpenActiveJob}
-                    style={({ pressed }) => [styles.openJobNavBtn, pressed && styles.btnPressed]}
+                    onPress={() => setIsCardCollapsed(false)}
+                    style={({ pressed }) => [styles.detailsExpandBtn, pressed && styles.btnPressed]}
                     accessibilityRole="button"
-                    accessibilityLabel="Open full delivery view"
+                    accessibilityLabel="Expand details"
                   >
-                    <Ionicons name="navigate-circle" size={26} color="#0284C7" />
+                    <Ionicons name="chevron-up" size={16} color="#0284C7" />
+                    <Text style={styles.detailsExpandBtnText}>Details</Text>
                   </Pressable>
                 </View>
               </View>
@@ -1221,12 +1219,12 @@ export default function Home() {
                   </Text>
                 </View>
 
-                {/* DETAILED SENDER & PICKUP LOCATION CARD */}
+                {/* SENDER & PICKUP NODE CARD (Clean, no stall clutter!) */}
                 <View style={styles.contactDetailCardSender}>
                   <View style={styles.contactDetailCardHeader}>
                     <View style={styles.contactDetailHeaderLeft}>
                       <Ionicons name="business" size={15} color="#059669" />
-                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER & SERVICE NODE</Text>
+                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER & PICKUP NODE</Text>
                     </View>
                     <View style={styles.ratingBadgeSmall}>
                       <Ionicons name="star" size={10} color="#F59E0B" />
@@ -1239,26 +1237,33 @@ export default function Home() {
                     {senderPhone ? `📞 ${senderPhone}` : '📞 Contact via in-app call or chat'}
                   </Text>
                   <View style={styles.pickupNodeDetailBox}>
+                    <Ionicons name="business-outline" size={15} color="#065F46" />
                     <Text style={styles.pickupNodeNameLabel}>
-                      🏛️ Node: <Text style={{ fontWeight: '800', color: '#065F46' }}>{pickupNodeName}</Text>
-                    </Text>
-                    <Text style={styles.contactLocationAddress}>
-                      📍 Stall/Address: <Text style={{ fontWeight: '700', color: '#1E293B' }}>{senderAddress}</Text>
+                      Pickup Node: <Text style={{ fontWeight: '800', color: '#065F46' }}>{pickupNodeName}</Text>
                     </Text>
                   </View>
                   {senderInstructions ? (
                     <Text style={styles.contactInstructionNote}>📝 Instructions: {senderInstructions}</Text>
                   ) : null}
 
-                  {/* Sender Contact Actions */}
+                  {/* Sender Contact Actions: In-App Voice & Cellular SIM & Chat */}
                   <View style={styles.contactCardButtonsRow}>
                     <Pressable
-                      onPress={handleCallSender}
+                      onPress={handleStartInAppCall}
                       style={({ pressed }) => [styles.cardActionBtnCall, pressed && styles.btnPressed]}
                       hitSlop={6}
                     >
-                      <Ionicons name="call" size={15} color="#059669" />
-                      <Text style={styles.cardActionBtnCallText}>Call Sender</Text>
+                      <Ionicons name="call" size={14} color="#059669" />
+                      <Text style={styles.cardActionBtnCallText}>In-App Voice</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={handleStartCellularCallSender}
+                      style={({ pressed }) => [styles.cardActionBtnCellular, pressed && styles.btnPressed]}
+                      hitSlop={6}
+                    >
+                      <Ionicons name="phone-portrait-outline" size={14} color="#0284C7" />
+                      <Text style={styles.cardActionBtnCellularText}>Cellular Call</Text>
                     </Pressable>
 
                     <Pressable
@@ -1266,22 +1271,22 @@ export default function Home() {
                       style={({ pressed }) => [styles.cardActionBtnChat, pressed && styles.btnPressed]}
                       hitSlop={6}
                     >
-                      <Ionicons name="chatbubble-ellipses" size={15} color="#0284C7" />
+                      <Ionicons name="chatbubble-ellipses" size={14} color="#0284C7" />
                       <Text style={styles.cardActionBtnChatText}>Chat</Text>
                     </Pressable>
                   </View>
                 </View>
 
-                {/* DETAILED RECIPIENT & DROPOFF CARD */}
+                {/* RECIPIENT & DELIVERY DESTINATION CARD (Prominent!) */}
                 <View style={styles.contactDetailCardRecipient}>
                   <View style={styles.contactDetailCardHeader}>
                     <View style={styles.contactDetailHeaderLeft}>
                       <Ionicons name="flag" size={15} color="#EA580C" />
-                      <Text style={styles.contactDetailHeaderTitleRecipient}>RECIPIENT / DELIVERY DESTINATION</Text>
+                      <Text style={styles.contactDetailHeaderTitleRecipient}>RECIPIENT & DELIVERY DESTINATION</Text>
                     </View>
                   </View>
 
-                  <Text style={styles.contactPersonName}>{recipientName}</Text>
+                  <Text style={styles.contactPersonName}>👤 {recipientName}</Text>
                   <Text style={styles.contactPersonPhone}>
                     {recipientPhone ? `📞 ${recipientPhone}` : '📞 Recipient phone on order file'}
                   </Text>
@@ -1292,28 +1297,17 @@ export default function Home() {
                       : '💳 Prepaid Online • Hand over parcel to recipient'}
                   </Text>
 
-                  {/* Recipient Contact Actions (Visible if in delivery stage) */}
-                  {activeOrder.status !== 'assigned' ? (
-                    <View style={styles.contactCardButtonsRow}>
-                      <Pressable
-                        onPress={handleCallRecipient}
-                        style={({ pressed }) => [styles.cardActionBtnCallOrange, pressed && styles.btnPressed]}
-                        hitSlop={6}
-                      >
-                        <Ionicons name="call" size={15} color="#C2410C" />
-                        <Text style={styles.cardActionBtnCallTextOrange}>Call Recipient</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={handleChatContact}
-                        style={({ pressed }) => [styles.cardActionBtnChat, pressed && styles.btnPressed]}
-                        hitSlop={6}
-                      >
-                        <Ionicons name="chatbubble-ellipses" size={15} color="#0284C7" />
-                        <Text style={styles.cardActionBtnChatText}>Chat</Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
+                  {/* Recipient Contact Action: Always Visible! Direct Cellular Call Only! */}
+                  <View style={styles.contactCardButtonsRow}>
+                    <Pressable
+                      onPress={handleStartCellularCallRecipient}
+                      style={({ pressed }) => [styles.cardActionBtnCallOrange, pressed && styles.btnPressed]}
+                      hitSlop={6}
+                    >
+                      <Ionicons name="phone-portrait-outline" size={15} color="#C2410C" />
+                      <Text style={styles.cardActionBtnCallTextOrange}>Call Recipient (Cellular SIM)</Text>
+                    </Pressable>
+                  </View>
                 </View>
 
                 {/* Package Specs Badge Row */}
@@ -1609,19 +1603,14 @@ export default function Home() {
         <ContactCallModal
           visible={callModalVisible}
           onClose={() => setCallModalVisible(false)}
-          customerName={
-            callTarget === 'sender'
-              ? (activeOrder?.customer_name || activeOrder?.sender_name || 'Sender')
-              : (activeOrder?.receiver_name || activeOrder?.customer_name || 'Recipient')
-          }
           orderRef={orderRef}
-          phone={
-            callTarget === 'sender'
-              ? (activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.receiver_phone)
-              : (activeOrder?.receiver_phone || activeOrder?.customer_phone)
-          }
-          onInAppCall={handleStartInAppCall}
-          onCellularCall={handleStartCellularCall}
+          recipientName={recipientName}
+          recipientPhone={recipientPhone}
+          onRecipientCellularCall={handleStartCellularCallRecipient}
+          senderName={senderName}
+          senderPhone={senderPhone}
+          onSenderInAppCall={handleStartInAppCall}
+          onSenderCellularCall={handleStartCellularCallSender}
         />
       ) : null}
 
@@ -2179,6 +2168,32 @@ const styles = StyleSheet.create({
     color: '#1E293B',
     flex: 1,
   },
+  collapsedInfoStack: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 5,
+  },
+  collapsedLineItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  collapsedLineLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#64748B',
+    width: 80,
+  },
+  collapsedLineValue: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1E293B',
+    flex: 1,
+  },
   collapsedActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2186,7 +2201,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   bigCallBtn: {
-    flex: 1,
+    flex: 1.2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2198,12 +2213,12 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   bigCallBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#065F46',
   },
   bigChatBtn: {
-    flex: 1,
+    flex: 0.9,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2215,9 +2230,26 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   bigChatBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#0369A1',
+  },
+  detailsExpandBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+  },
+  detailsExpandBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0284C7',
   },
   openJobNavBtn: {
     padding: 4,
@@ -2330,6 +2362,23 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#065F46',
+  },
+  cardActionBtnCellular: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 8,
+    paddingVertical: 7,
+  },
+  cardActionBtnCellularText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0284C7',
   },
   cardActionBtnCallOrange: {
     flex: 1,

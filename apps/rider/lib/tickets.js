@@ -143,6 +143,58 @@ export async function findActiveTicketForOrder(orderId) {
 }
 
 /**
+ * Resolves/closes open tickets for an order, optionally filtered by category.
+ * When delivery completes or payout is confirmed, this automatically marks relevant
+ * open tickets as 'resolved' with a resolution note so the support dashboard
+ * and rider thread stay clean and synchronized.
+ *
+ * @param {string} orderId
+ * @param {string[]} [categories] - e.g. ['delay', 'other'] or ['payment_delay']
+ * @param {string} [resolutionNote]
+ */
+export async function resolveTicketsForOrder(orderId, categories = null, resolutionNote = 'Resolved automatically by system upon order milestone completion.') {
+  if (!orderId) return;
+  try {
+    let query = supabase
+      .from('support_tickets')
+      .update({
+        status: 'resolved',
+        resolution_notes: resolutionNote,
+        resolved_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('order_id', orderId)
+      .in('status', ['open', 'in_progress']);
+
+    if (Array.isArray(categories) && categories.length > 0) {
+      query = query.in('category', categories);
+    }
+
+    const { data, error } = await query.select('id');
+    if (error) {
+      console.warn('[tickets] resolveTicketsForOrder update error:', error.message);
+      return;
+    }
+
+    // Insert system message into each resolved ticket so thread explains resolution
+    if (Array.isArray(data) && data.length > 0) {
+      for (const t of data) {
+        try {
+          await supabase.from('ticket_messages').insert({
+            ticket_id: t.id,
+            sender_type: 'agent',
+            message: `System: This issue has been resolved automatically (${resolutionNote}). If you still need help, feel free to reply here.`,
+          });
+        } catch (_) {}
+      }
+    }
+  } catch (err) {
+    console.warn('[tickets] resolveTicketsForOrder error:', err?.message);
+  }
+}
+
+
+/**
  * Fetches conversation messages for a support ticket.
  *
  * @param {string} ticketId

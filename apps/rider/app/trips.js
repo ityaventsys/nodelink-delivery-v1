@@ -38,6 +38,7 @@ import {
   NODELINK_BANK_DETAILS,
 } from '../lib/payments';
 import { getDeclinedAndCancelledTrips, formatOrderRef, fetchRiderOrderHistory } from '../lib/orders';
+import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 
 const MAIN_TABS = [
   { key: 'completed', label: 'Completed' },
@@ -285,6 +286,13 @@ export default function TripsScreen() {
     setConfirmingMap((prev) => ({ ...prev, [orderId]: true }));
     try {
       await confirmOrderPayment(orderId);
+      // Auto-resolve any open payment dispute or delay tickets for this order
+      resolveTicketsForOrder(
+        orderId,
+        ['payment_delay'],
+        'Payout confirmed received by rider in Earnings console.'
+      ).catch(() => {});
+
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setTrips((prev) =>
         prev.map((t) =>
@@ -300,8 +308,22 @@ export default function TripsScreen() {
     }
   };
 
-  // Open Delay Report Modal
-  const handleOpenDelayModal = (trip) => {
+  // Open Delay Report Modal or Resume Existing Ticket
+  const handleOpenDelayModal = async (trip) => {
+    if (!trip?.order_id) return;
+    try {
+      // Check if an active ticket already exists for this order to prevent duplicates
+      const existingTicket = await findActiveTicketForOrder(trip.order_id);
+      if (existingTicket?.id) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        router.push({
+          pathname: '/ticket-detail',
+          params: { ticketId: existingTicket.id },
+        });
+        return;
+      }
+    } catch (_) {}
+
     setDelayModalOrder(trip);
     setDelayNote('');
     setDelayError('');
@@ -319,19 +341,29 @@ export default function TripsScreen() {
     setDelaySubmitting(true);
     setDelayError('');
     try {
-      await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
+      const res = await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-      Alert.alert(
-        'Dispute Logged',
-        'NodeLink Finance support has been alerted to review the payout for this delivery.'
-      );
+      const createdTicketId = res?.ticket_id || res?.id;
       handleCloseDelayModal();
+
+      if (createdTicketId) {
+        router.push({
+          pathname: '/ticket-detail',
+          params: { ticketId: createdTicketId },
+        });
+      } else {
+        Alert.alert(
+          'Dispute Logged',
+          'NodeLink Finance support has been alerted to review the payout for this delivery.'
+        );
+      }
     } catch (err) {
       setDelayError(err?.message || 'Could not report payment issue.');
     } finally {
       setDelaySubmitting(false);
     }
   };
+
 
   // Filtered Completed Trips
   const completedTrips = useMemo(() => {

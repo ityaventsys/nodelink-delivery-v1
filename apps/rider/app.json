@@ -58,6 +58,13 @@
       "expo-secure-store",
       "expo-location",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow NodeLink Rider to access photos for parcel verification.",
+          "cameraPermission": "Allow NodeLink Rider to use the camera to photograph parcels at pickup."
+        }
+      ],
+      [
         "@config-plugins/react-native-webrtc",
         {
           "cameraPermission": false,

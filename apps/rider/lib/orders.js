@@ -47,7 +47,7 @@ export async function recordDeclinedOrCancelledTrip(entry) {
     };
     const filtered = list.filter((x) => x.order_id !== entry.order_id);
     filtered.unshift(item);
-    const capped = filtered.slice(0, 50);
+    const capped = filtered.slice(0, 15);
     await SecureStore.setItemAsync(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
     return capped;
   } catch (err) {
@@ -55,6 +55,35 @@ export async function recordDeclinedOrCancelledTrip(entry) {
     return [];
   }
 }
+
+/**
+ * Compacts an order object to fit safely below Android SecureStore's 2048-byte key limit.
+ */
+export function compactOrderForCache(norm) {
+  if (!norm) return null;
+  return {
+    id: norm.id,
+    ref: norm.ref,
+    status: norm.status,
+    price_kobo: norm.price_kobo,
+    pickup_node_name: norm.pickup_node_name,
+    dropoff_address: norm.dropoff_address,
+    dropoff_zone: norm.dropoff_zone,
+    pickup_lat: norm.pickup_lat,
+    pickup_lng: norm.pickup_lng,
+    dropoff_lat: norm.dropoff_lat,
+    dropoff_lng: norm.dropoff_lng,
+    customer_name: norm.customer_name,
+    customer_phone: norm.customer_phone,
+    receiver_name: norm.receiver_name,
+    receiver_phone: norm.receiver_phone,
+    sender_name: norm.sender_name,
+    sender_phone: norm.sender_phone,
+    pickup_photo_url: norm.pickup_photo_url,
+    delivery_option: norm.delivery_option,
+  };
+}
+
 
 /**
  * Retrieves all locally cached declined and cancelled trips for Trip History.
@@ -164,13 +193,39 @@ export function normalizeOrder(row) {
       ? Number(row.rating)
       : 5.0;
 
+  const pickupNodeName =
+    row.pickup_node_name ||
+    row.node_name ||
+    (row.service_nodes && row.service_nodes.name) ||
+    (row.pickup_node && row.pickup_node.name) ||
+    null;
+
+  const receiverName =
+    row.receiver_name ||
+    row.recipient_name ||
+    row.receiver?.full_name ||
+    row.receiver?.name ||
+    row.recipient?.full_name ||
+    row.recipient?.name ||
+    row.dropoff_contact_name ||
+    'Recipient';
+
+  const receiverPhone =
+    row.receiver_phone ||
+    row.recipient_phone ||
+    row.dropoff_contact_phone ||
+    '';
+
   return {
+    ...row,
     id: orderId,
     ref: shortRef,
     reference: shortRef,
     customer_id: row.customer_id,
     customer_name: customerName,
+    sender_name: customerName,
     customer_phone: customerPhone,
+    sender_phone: customerPhone,
     customer_address: customerAddress,
     customer_address_lat: Number(row.customer_address_lat || row.address_lat || row.pickup_lat) || null,
     customer_address_lng: Number(row.customer_address_lng || row.address_lng || row.pickup_lng) || null,
@@ -179,14 +234,17 @@ export function normalizeOrder(row) {
     payment_mode: paymentMethod === 'cash' ? 'cod' : 'prepay', // compatibility mapping
     pickup_instructions: pickupInstructions,
     pickup_node_id: row.pickup_node_id,
+    pickup_node_name: pickupNodeName,
     pickup_label: row.pickup_label || customerAddress,
     pickup_lat: Number(row.pickup_lat || row.customer_address_lat),
     pickup_lng: Number(row.pickup_lng || row.customer_address_lng),
     dropoff_label: row.dropoff_label || 'Delivery Destination',
     dropoff_lat: Number(row.dropoff_lat),
     dropoff_lng: Number(row.dropoff_lng),
-    receiver_name: row.receiver_name || row.recipient_name || 'Customer / Recipient',
-    receiver_phone: row.receiver_phone || '',
+    receiver_name: receiverName,
+    recipient_name: receiverName,
+    receiver_phone: receiverPhone,
+    recipient_phone: receiverPhone,
     price_kobo: priceKobo,
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
@@ -342,7 +400,7 @@ export async function fetchActiveOrderForRider(riderId) {
       const norm = normalizeOrder(serverRes.order);
       try {
         const SecureStore = await import('expo-secure-store');
-        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
       } catch (_) {}
       return norm;
     } else if (serverRes?.ok && serverRes.order === null) {
@@ -368,7 +426,7 @@ export async function fetchActiveOrderForRider(riderId) {
         const norm = normalizeOrder(active);
         try {
           const SecureStore = await import('expo-secure-store');
-          await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+          await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
         } catch (_) {}
         return norm;
       }
@@ -390,7 +448,7 @@ export async function fetchActiveOrderForRider(riderId) {
       const norm = normalizeOrder(data);
       try {
         const SecureStore = await import('expo-secure-store');
-        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
       } catch (_) {}
       return norm;
     }
@@ -524,7 +582,7 @@ export async function startTrip(orderId) {
 
   try {
     const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;
@@ -635,7 +693,7 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
 
   try {
     const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(norm));
+    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;

@@ -31,13 +31,55 @@ function getMimeType(ext) {
 }
 
 /**
- * Launches the device camera/media selector to photograph parcel at pickup.
- * Uses native DocumentPicker compiled into the current development binary.
+ * Launches the device camera directly to photograph the parcel at pickup.
+ * Requests camera permission if not granted.
+ * Dynamically imports expo-image-picker so older development binaries lacking
+ * native ExponentImagePicker fallback gracefully to DocumentPicker without crashing Hermes.
+ *
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function capturePickupPhoto() {
+  try {
+    const ImagePicker = await import('expo-image-picker');
+    if (ImagePicker && typeof ImagePicker.requestCameraPermissionsAsync === 'function') {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
+      }
+
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.8,
+      });
+
+      if (result.canceled || !result.assets?.length) {
+        return null;
+      }
+
+      const file = result.assets[0];
+      const ext = getFileExtension(file.uri);
+      const mimeType = file.mimeType || getMimeType(ext);
+
+      return {
+        uri: file.uri,
+        width: file.width,
+        height: file.height,
+        mimeType,
+      };
+    }
+  } catch (err) {
+    console.warn('[PickupPhoto] ImagePicker camera failed or native module missing:', err?.message || err);
+    if (err?.message?.includes('permission')) {
+      throw err;
+    }
+    // Fallback to document picker if native camera module is not compiled into running binary
+    return selectPickupPhotoFromLibrary();
+  }
+
   return selectPickupPhotoFromLibrary();
 }
+
 
 /**
  * Launches the system picker so rider can select or capture a photo of the parcel.
