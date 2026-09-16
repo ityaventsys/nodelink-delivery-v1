@@ -252,6 +252,12 @@ export function IncomingCallModal() {
             <Text style={styles.securityText}>NodeLink Secure Voice • Encrypted</Text>
           </View>
           <Text style={styles.incomingBadge}>INCOMING DELIVERY CALL</Text>
+          {incomingCall.order_id ? (
+            <View style={styles.orderRefPill}>
+              <Ionicons name="cube-outline" size={12} color="#94A3B8" />
+              <Text style={styles.orderRefText}>#{incomingCall.order_id.slice(0, 8).toUpperCase()}</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* Center Caller Stage */}
@@ -296,7 +302,7 @@ export function IncomingCallModal() {
             />
 
             <View style={styles.avatarCircle}>
-              <Ionicons name="person" size={54} color="#E2E8F0" />
+              <Text style={styles.avatarInitials}>C</Text>
             </View>
           </View>
 
@@ -435,6 +441,23 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
     marginTop: 4,
   },
+  orderRefPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    marginTop: 4,
+  },
+  orderRefText: {
+    fontSize: 12,
+    color: '#94A3B8',
+    fontWeight: '600',
+  },
   centerStage: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -471,6 +494,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 18,
     elevation: 8,
+  },
+  avatarInitials: {
+    fontSize: 48,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: 2,
   },
   callerTitle: {
     fontSize: 30,

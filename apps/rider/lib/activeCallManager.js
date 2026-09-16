@@ -35,16 +35,12 @@ import * as Haptics from 'expo-haptics';
 let InCallManager = null;
 try {
   InCallManager = require('react-native-incall-manager').default;
-} catch (_) {
-  // Graceful fallback if native module is not linked in development client
-}
+} catch (_) {}
 
 const ic = (fn) => {
   try {
     if (InCallManager) fn();
-  } catch {
-    /* InCallManager is native + best-effort */
-  }
+  } catch {}
 };
 
 class ActiveCallManager {
@@ -56,9 +52,9 @@ class ActiveCallManager {
       orderId: null,
       orderRef: null,
       customerName: 'Customer',
-      status: 'idle', // 'idle' | 'ringing' | 'accepted' | 'connected' | 'declined' | 'ended' | 'failed'
+      status: 'idle',
       phase: CALL_PHASE.IDLE,
-      initiator: 'rider', // 'rider' | 'customer'
+      initiator: 'rider',
       durationSeconds: 0,
       isMuted: false,
       isSpeaker: false,
@@ -171,6 +167,12 @@ class ActiveCallManager {
     ic(() => InCallManager.setKeepScreenOn(false));
     ic(() => InCallManager.stop());
 
+    const closingCallId = this.state.callId;
+    if (closingCallId && ['ringing', 'connecting'].includes(this.state.status)) {
+      callCancel(closingCallId, 'connection_teardown').catch(() => {});
+      callHangup(closingCallId, 'connection_teardown').catch(() => {});
+    }
+
     try {
       teardownPeer(this.pc, this.localStream);
     } catch (_) {}
@@ -192,7 +194,7 @@ class ActiveCallManager {
   }
 
   async flushPendingIce() {
-    if (!this.pc || !this.remoteSet) return;
+    if (!this.pc ||!this.remoteSet) return;
     const queued = this.pending.ice;
     this.pending.ice = [];
     for (const cand of queued) {
@@ -250,7 +252,7 @@ class ActiveCallManager {
       return;
     }
     if (kind === SIGNAL_KIND.ICE) {
-      if (!this.pc || !this.remoteSet) {
+      if (!this.pc ||!this.remoteSet) {
         this.pending.ice.push(payload);
         return;
       }
@@ -316,7 +318,7 @@ class ActiveCallManager {
     }
 
     if (connState === 'failed') {
-      if (this.state.initiator === 'rider' && !this.iceRestarted) {
+      if (this.state.initiator === 'rider' &&!this.iceRestarted) {
         this.iceRestarted = true;
         try {
           this.pc.restartIce?.();
@@ -343,7 +345,7 @@ class ActiveCallManager {
   }
 
   handleCallUpdate(callRow) {
-    if (!callRow || callRow.id !== this.state.callId) return;
+    if (!callRow || callRow.id!== this.state.callId) return;
 
     const newStatus = callRow.status;
     this.state.status = newStatus;
@@ -369,17 +371,20 @@ class ActiveCallManager {
     } else if (isTerminalCallStatus(newStatus)) {
       this._handleRemoteEnd(
         newStatus === CALL_STATUS.DECLINED
-          ? 'Call declined'
+         ? 'Call declined'
           : newStatus === CALL_STATUS.CANCELED
-          ? 'Call canceled'
+         ? 'Call canceled'
           : newStatus === CALL_STATUS.MISSED
-          ? 'No answer'
+         ? 'No answer'
           : 'Call ended'
       );
     }
   }
 
-  _handleRemoteEnd(message) {
+    _handleRemoteEnd(message) {
+    const { callId, phase } = this.state;
+    const wasRinging = phase === CALL_PHASE.OUTGOING_RINGING;
+
     this._teardown();
     this.state.status = 'ended';
     this.state.phase = CALL_PHASE.ENDED;
@@ -387,44 +392,42 @@ class ActiveCallManager {
     this._notify();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
 
+    if (callId) {
+      // Call both cancel and hangup to ensure DB state transitions out of ringing
+      callCancel(callId, 'no_answer_timeout').catch(() => {});
+      callHangup(callId, 'no_answer_timeout').catch(() => {});
+    }
+
     this.endTimer = setTimeout(() => {
       this.close();
     }, 1800);
   }
-
-  /**
-   * Cleans up any existing stale call for an order so new calls can ring.
-   */
+  
   async clearStaleCall(orderId) {
     if (!orderId) return;
     try {
+      // Query stale calls for this order and end them using SECURITY DEFINER RPCs
       const { data: staleCalls } = await supabase
         .from('calls')
-        .select('id, status, created_at, initiator')
+        .select('id, status')
         .eq('order_id', orderId)
         .in('status', ['ringing', 'accepted', 'connected'])
-        .limit(1);
+        .limit(5);
 
       if (staleCalls && staleCalls.length > 0) {
-        const stale = staleCalls[0];
-        if (stale.status === 'ringing') {
-          if (stale.initiator === 'rider') {
-            await callCancel(stale.id).catch(() => {});
-          } else {
-            await callDecline(stale.id).catch(() => {});
-          }
-        } else {
-          await callHangup(stale.id, 'failed').catch(() => {});
+        for (const c of staleCalls) {
+          await callHangup(c.id, 'cleared_stale_by_new_call').catch(() => {});
+          await callCancel(c.id, 'cleared_stale_by_new_call').catch(() => {});
         }
       }
     } catch (_) {}
   }
 
-  /**
-   * Initiates an outbound voice call to the customer for an order.
-   */
   async startOutboundCall({ orderId, orderRef, customerName }) {
     if (!orderId) throw new Error('Order ID is required to start a call.');
+
+    await this.clearStaleCall(orderId);
+    await new Promise((r) => setTimeout(r, 300));
 
     if (this.isCallActive()) {
       const isIncoming = this.state.phase === CALL_PHASE.INCOMING_RINGING || this.hasIncomingCall();
@@ -432,7 +435,7 @@ class ActiveCallManager {
       Alert.alert(
         'Call Already in Progress',
         isIncoming
-          ? 'You have an incoming call ringing. Please answer or decline the call first.'
+         ? 'You have an incoming call ringing. Please answer or decline the call first.'
           : 'You are already on an active call. Please end the current call before placing a new one.',
         [{ text: 'OK' }]
       );
@@ -443,7 +446,7 @@ class ActiveCallManager {
       const { Alert } = require('react-native');
       Alert.alert(
         'Development Build Required',
-        'In-app VoIP calling requires native WebRTC modules (available in development builds and standalone APKs). Please use the cellular phone button in Expo Go.',
+        'In-app VoIP calling requires native WebRTC modules.',
         [{ text: 'OK' }]
       );
       return;
@@ -475,7 +478,6 @@ class ActiveCallManager {
     this._notify();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
-    // Audio feedback: native ringback or sound manager dialing tone
     ic(() => InCallManager.start({ media: 'audio', ringback: '_DTMF_' }));
     callSoundManager.playDialing().catch(() => {});
 
@@ -486,30 +488,33 @@ class ActiveCallManager {
       if (error) throw new Error(error);
       callRow = data;
     } catch (ringErr) {
+      const msg = ringErr.message || '';
       if (
-        ringErr.message?.includes('call is already in progress') ||
-        ringErr.message?.includes('uq_calls_one_live_per_order')
+        msg.includes('call is already in progress') ||
+        msg.includes('uq_calls_one_live_per_order') ||
+        msg.includes('already exists')
       ) {
+        await this.clearStaleCall(orderId);
+        await new Promise((r) => setTimeout(r, 400));
+
         const { data: existingCalls } = await supabase
-          .from('calls')
-          .select('*')
-          .eq('order_id', orderId)
-          .in('status', ['ringing', 'accepted', 'connected'])
-          .order('created_at', { ascending: false })
-          .limit(1);
+         .from('calls')
+         .select('*')
+         .eq('order_id', orderId)
+         .in('status', ['ringing', 'accepted', 'connected'])
+         .order('created_at', { ascending: false })
+         .limit(1);
 
         if (existingCalls && existingCalls.length > 0) {
           const existing = existingCalls[0];
-          if (existing.initiator === 'customer' && existing.status === 'ringing') {
+          if (existing.caller_type === 'customer' && existing.status === 'ringing') {
             return await this.acceptIncomingCall(existing, customerName);
           }
-          await this.clearStaleCall(orderId);
-          const { data: retryData, error: retryErr } = await callRing(orderId);
-          if (retryErr) throw new Error(retryErr);
-          callRow = retryData;
-        } else {
-          throw ringErr;
         }
+
+        const { data: retryData, error: retryErr } = await callRing(orderId);
+        if (retryErr) throw new Error(retryErr);
+        callRow = retryData;
       } else {
         throw ringErr;
       }
@@ -529,13 +534,11 @@ class ActiveCallManager {
     this.state.status = 'ringing';
     this._notify();
 
-    // Subscribe to signaling channels
     this.channels = await openCallChannels(callRow.id, 'rider', {
       onCallUpdate: (row) => this.handleCallUpdate(row),
       onSignal: (row) => this.handleSignal(row),
     });
 
-    // Build WebRTC peer and send SDP Offer
     try {
       const pc = await this.buildPeer();
       const offer = await pc.createOffer({});
@@ -550,28 +553,24 @@ class ActiveCallManager {
       return;
     }
 
-    // 45s ring timeout: if customer doesn't answer, auto-cancel
     this.ringTimer = setTimeout(() => {
       if (this.state.phase === CALL_PHASE.OUTGOING_RINGING) {
-        callCancel(callRow.id).catch(() => {});
+        if (callRow?.id) {
+          callCancel(callRow.id, 'no_answer_timeout').catch(() => {});
+          callHangup(callRow.id, 'no_answer_timeout').catch(() => {});
+        }
         this._handleRemoteEnd('No answer');
       }
     }, RING_TIMEOUT_MS);
   }
 
-  /**
-   * Universal entry point to answer an incoming call by ID (e.g. from notification banner action).
-   */
   async acceptCallById(callId, orderId, customerName = 'Customer') {
     return this.acceptIncomingCall(
-      { id: callId, order_id: orderId, initiator: 'customer' },
+      { id: callId, order_id: orderId, caller_type: 'customer' },
       customerName
     );
   }
 
-  /**
-   * Compatibility alias for notification listeners.
-   */
   async startCall(callId, { orderId, mode = 'incoming', customerName = 'Customer' } = {}) {
     if (mode === 'incoming') {
       return this.acceptCallById(callId, orderId, customerName);
@@ -579,21 +578,14 @@ class ActiveCallManager {
     return this.startOutboundCall({ orderId, customerName });
   }
 
-  /**
-   * Accepts an incoming call from customer and establishes WebRTC audio.
-   */
   async acceptIncomingCall(callRow, customerName) {
     if (!callRow?.id) return;
-
-    if (callRow.initiator === 'rider') {
-      throw new Error('Only the callee can accept an incoming call.');
-    }
 
     if (!isWebRTCAvailable) {
       const { Alert } = require('react-native');
       Alert.alert(
         'Development Build Required',
-        'In-app VoIP calling requires native WebRTC modules (available in development builds and standalone APKs).',
+        'In-app VoIP calling requires native WebRTC modules.',
         [{ text: 'OK' }]
       );
       return;
@@ -611,7 +603,6 @@ class ActiveCallManager {
     this._teardown();
     this.tornDown = false;
 
-    // 1. Accept call on server
     const { error: acceptErr } = await callAccept(callRow.id);
     if (acceptErr) {
       throw new Error(acceptErr);
@@ -634,13 +625,11 @@ class ActiveCallManager {
     this._notify();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-    // 2. Open Realtime signaling channels
     this.channels = await openCallChannels(callRow.id, 'rider', {
       onCallUpdate: (row) => this.handleCallUpdate(row),
       onSignal: (row) => this.handleSignal(row),
     });
 
-    // 3. Build peer & reply to pending offer
     try {
       await this.buildPeer();
       if (this.pending.offer) {
@@ -686,9 +675,9 @@ class ActiveCallManager {
 
   toggleMute() {
     if (!this.localStream) return;
-    const next = !this.state.isMuted;
+    const next =!this.state.isMuted;
     this.localStream.getAudioTracks().forEach((track) => {
-      track.enabled = !next;
+      track.enabled =!next;
     });
     this.state.isMuted = next;
     this._notify();
@@ -696,7 +685,7 @@ class ActiveCallManager {
   }
 
   toggleSpeaker() {
-    const next = !this.state.isSpeaker;
+    const next =!this.state.isSpeaker;
     ic(() => InCallManager.setForceSpeakerphoneOn(next));
     this.state.isSpeaker = next;
     this._notify();

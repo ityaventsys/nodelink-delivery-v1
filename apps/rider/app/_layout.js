@@ -53,6 +53,10 @@ export default function RootLayout() {
       onCallDecline: (callId) => {
         declineCall(callId).catch(() => {});
       },
+      onReceiverPhoneUpdated: (orderId) => {
+        // Navigate to active job screen to trigger order refresh with new phone number
+        router.push({ pathname: '/active-job', params: { orderId } });
+      },
     });
 
     // 2. Ensure active Supabase Auth session & register push token + message watcher for active rider

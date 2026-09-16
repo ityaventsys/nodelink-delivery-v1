@@ -17,7 +17,7 @@ export const colors = {
   scrim: 'rgba(26, 26, 26, 0.4)',
   available: brand.green,
   onJob: brand.orange,
-  offline: brand.muted,
+  offline: '#64748B',
   warning: brand.orange,
   focus: brand.blue,
   softGreen: `${brand.green}14`,

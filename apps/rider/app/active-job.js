@@ -415,23 +415,17 @@ export default function ActiveJobScreen() {
   };
 
   const handleCompleteDeliveryAction = async () => {
-    if (updatingStatus || !order?.id) return;
-    setUpdatingStatus(true);
-    try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      const updated = await updateOrderStatus(order.id, 'delivered');
-      const nextOrder = updated || { ...order, status: 'delivered' };
-      setCompletedOrder(nextOrder);
-      setLocalOrder(nextOrder);
-      updateActiveStatus('delivered');
-      setNavigating(false);
-      setJustDelivered(true);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    } catch (err) {
-      Alert.alert('Delivery Status Error', err?.message || 'Could not mark order delivered.');
-    } finally {
-      setUpdatingStatus(false);
-    }
+    // This is called after successful PIN verification in DeliveryOtpModal
+    // The delivery status is already updated by rider_complete_delivery RPC
+    // Just handle the UI state transition
+    const nextOrder = { ...order, status: 'delivered' };
+    setCompletedOrder(nextOrder);
+    setLocalOrder(nextOrder);
+    updateActiveStatus('delivered');
+    setNavigating(false);
+    setJustDelivered(true);
+    setActiveOrder(null);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   };
 
   const handleCreateReceiverTicket = async () => {
@@ -1131,7 +1125,7 @@ export default function ActiveJobScreen() {
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
           <View style={styles.actionArea}>
-            {status === 'in_transit' ? (
+            {(status === 'picked_up' || status === 'in_transit') ? (
               <View style={styles.assignedActionCol}>
                 <Button
                   onPress={() => setDeliveryOtpModalVisible(true)}

@@ -70,7 +70,8 @@
           "color": "#111827",
           "sounds": ["./assets/sounds/order_alert.wav"]
         }
-      ]
+      ],
+      "./plugins/withFullscreenCallIntent"
     ],
     "extra": {
       "router": {},
