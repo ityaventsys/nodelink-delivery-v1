@@ -65,13 +65,18 @@ export async function callDecline(callId) {
   );
 }
 
-/** Caller: ringing → canceled. */
-export async function callCancel(callId) {
+/** Caller: ringing → canceled. Passes p_reason to resolve PostgREST overload */
+export async function callCancel(callId, reason = 'canceled') {
   if (!callId) return { data: null, error: 'Call ID is required.' };
-  return wrap(
-    await runCallRpc('call_cancel', { p_call_id: callId }),
-    'Could not cancel call.'
-  );
+  let res = await runCallRpc('call_cancel', { p_call_id: callId, p_reason: reason });
+  if (res.error && res.error.includes('Could not choose the best candidate')) {
+    res = await runCallRpc('call_cancel', { p_call_id: callId });
+  }
+  if (res.error) {
+    // Fallback to call_hangup RPC which transitions the call to terminal status
+    res = await runCallRpc('call_hangup', { p_call_id: callId, p_reason: reason });
+  }
+  return wrap(res, 'Could not cancel call.');
 }
 
 /** Either side, on pc.connectionState === 'connected'. */

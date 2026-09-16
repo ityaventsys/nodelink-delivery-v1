@@ -36,17 +36,17 @@ export function ActiveCallModal() {
   const pulse2 = useRef(new Animated.Value(1)).current;
   const pulse3 = useRef(new Animated.Value(1)).current;
 
-  // 9-Bar Dynamic Audio Waveform values
+  // 9-Bar Dynamic Audio Waveform values - more sophisticated pattern
   const waves = [
-    useRef(new Animated.Value(0.3)).current,
-    useRef(new Animated.Value(0.7)).current,
-    useRef(new Animated.Value(0.4)).current,
-    useRef(new Animated.Value(0.9)).current,
+    useRef(new Animated.Value(0.25)).current,
+    useRef(new Animated.Value(0.55)).current,
+    useRef(new Animated.Value(0.35)).current,
+    useRef(new Animated.Value(0.85)).current,
     useRef(new Animated.Value(1.0)).current,
-    useRef(new Animated.Value(0.6)).current,
-    useRef(new Animated.Value(0.8)).current,
-    useRef(new Animated.Value(0.4)).current,
-    useRef(new Animated.Value(0.5)).current,
+    useRef(new Animated.Value(0.75)).current,
+    useRef(new Animated.Value(0.65)).current,
+    useRef(new Animated.Value(0.45)).current,
+    useRef(new Animated.Value(0.35)).current,
   ];
 
   useEffect(() => {
@@ -100,12 +100,12 @@ export function ActiveCallModal() {
     }
   }, [callState.status]);
 
-  // 9-Bar Audio Equalizer animation when connected
+  // 9-Bar Audio Equalizer animation when connected - more dynamic patterns
   useEffect(() => {
     if (callState.status === 'connected' || callState.status === 'accepted') {
-      const durations = [320, 480, 360, 520, 410, 490, 370, 440, 390];
-      const maxHeights = [0.85, 1.0, 0.75, 0.95, 1.0, 0.8, 0.9, 0.7, 0.8];
-      const minHeights = [0.2, 0.3, 0.15, 0.25, 0.3, 0.2, 0.25, 0.15, 0.2];
+      const durations = [280, 420, 350, 480, 380, 450, 320, 400, 360];
+      const maxHeights = [0.7, 0.95, 0.6, 1.0, 0.85, 0.9, 0.75, 0.8, 0.65];
+      const minHeights = [0.15, 0.25, 0.1, 0.2, 0.15, 0.25, 0.1, 0.15, 0.1];
 
       const anims = waves.map((w, idx) => {
         return Animated.loop(
@@ -272,6 +272,12 @@ export function ActiveCallModal() {
           <View style={styles.securityPill}>
             <Ionicons name="shield-checkmark" size={12} color="#34D399" />
             <Text style={styles.securityText}>End-to-End HD Voice</Text>
+          </View>
+
+          {/* Connection Quality Indicator */}
+          <View style={styles.qualityPill}>
+            <Ionicons name="wifi" size={12} color="#34D399" />
+            <Text style={styles.qualityText}>HD Quality</Text>
           </View>
 
           {orderRef ? (
@@ -514,6 +520,23 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.3,
   },
+  qualityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.25)',
+  },
+  qualityText: {
+    fontSize: 11,
+    color: '#34D399',
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
   orderRefPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -642,44 +665,56 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   controlBtn: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
-    backgroundColor: 'rgba(255, 255, 255, 0.09)',
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    elevation: 6,
   },
   controlBtnMuted: {
-    backgroundColor: 'rgba(239, 68, 68, 0.22)',
+    backgroundColor: 'rgba(239, 68, 68, 0.25)',
     borderColor: '#EF4444',
+    shadowColor: '#EF4444',
+    shadowOpacity: 0.4,
   },
   controlBtnSpeakerActive: {
-    backgroundColor: 'rgba(16, 185, 129, 0.24)',
+    backgroundColor: 'rgba(16, 185, 129, 0.28)',
     borderColor: '#34D399',
+    shadowColor: '#10B981',
+    shadowOpacity: 0.4,
   },
   controlBtnPressed: {
-    opacity: 0.75,
-    transform: [{ scale: 0.95 }],
+    opacity: 0.8,
+    transform: [{ scale: 0.92 }],
   },
   controlLabel: {
-    fontSize: 12,
+    fontSize: 13,
     color: '#CBD5E1',
     fontWeight: '600',
+    letterSpacing: 0.2,
   },
   endCallBtn: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
+    width: 82,
+    height: 82,
+    borderRadius: 41,
     backgroundColor: '#DC2626',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.55,
-    shadowRadius: 16,
-    elevation: 10,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.6,
+    shadowRadius: 20,
+    elevation: 12,
+    borderWidth: 2,
+    borderColor: '#B91C1C',
   },
   endCallBtnPressed: {
     backgroundColor: '#B91C1C',

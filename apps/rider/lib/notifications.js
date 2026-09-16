@@ -479,6 +479,13 @@ export async function postIncomingCallNotification({ callId, orderId, callerName
           orderId,
         },
         channelId: 'incoming_calls',
+        // Enable full-screen intent for WhatsApp-like behavior on Android
+        android: {
+          fullScreen: true,
+          showWhenLocked: true,
+          turnScreenOn: true,
+          autoCancel: false,
+        },
       },
       trigger: null,
     });
@@ -555,6 +562,7 @@ export async function dismissOngoingCallNotification() {
  * @param {(orderId: string) => void} [handlers.onChatTap]
  * @param {(callId: string, orderId?: string) => void} [handlers.onCallAccept]
  * @param {(callId: string) => void} [handlers.onCallDecline]
+ * @param {(orderId: string) => void} [handlers.onReceiverPhoneUpdated]
  * @returns {() => void} cleanup function
  */
 export function setupNotificationListeners({
@@ -563,6 +571,7 @@ export function setupNotificationListeners({
   onChatTap,
   onCallAccept,
   onCallDecline,
+  onReceiverPhoneUpdated,
 } = {}) {
   // Ensure categories are registered
   setupNotificationCategories().catch(() => {});
@@ -628,6 +637,13 @@ export function setupNotificationListeners({
     } else if (data.screen === 'ticket-detail' || data.type === 'ticket_message' || data.ticketId) {
       if (onTicketTap && data.ticketId) {
         onTicketTap(data.ticketId);
+      }
+    } else if (data.type === 'order_receiver_phone_updated') {
+      // Receiver phone updated - trigger order refresh
+      if (onReceiverPhoneUpdated && data.orderId) {
+        onReceiverPhoneUpdated(data.orderId);
+      } else if (data.orderId && onOrderTap) {
+        onOrderTap(data.orderId);
       }
     } else if (data.orderId && onOrderTap) {
       onOrderTap(data.orderId);

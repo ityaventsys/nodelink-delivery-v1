@@ -27,6 +27,8 @@ import { OrderStepper } from '../../components/OrderStepper';
 import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { AccountSkeleton } from '../../components/Skeleton';
+import { EmptyState } from '../../components/EmptyState';
 import {
   getState,
   subscribe,
@@ -515,8 +517,7 @@ export default function Home() {
     return (
       <SafeAreaView style={styles.safe} edges={['top']}>
         <View style={styles.sessionLoading}>
-          <ActivityIndicator size="small" color={colors.green} />
-          <Text style={styles.sessionLoadingText}>Loading your rider profile...</Text>
+          <AccountSkeleton />
         </View>
       </SafeAreaView>
     );
@@ -809,6 +810,8 @@ export default function Home() {
                 anchor={{ x: 0.5, y: 0.9 }}
                 image={require('../../assets/pins/pickup.png')}
                 zIndex={15}
+                accessibilityLabel="Pickup location marker"
+                accessibilityHint="Tap to view pickup details"
               />
             ) : dropoffPoint ? (
               <Marker
@@ -818,6 +821,8 @@ export default function Home() {
                 anchor={{ x: 0.5, y: 0.9 }}
                 image={require('../../assets/pins/dropoff.png')}
                 zIndex={15}
+                accessibilityLabel="Dropoff destination marker"
+                accessibilityHint="Tap to view dropoff details"
               />
             ) : null}
           </>
@@ -863,6 +868,8 @@ export default function Home() {
                   flat={true}
                   rotation={vehicleHeading}
                   zIndex={20}
+                  accessibilityLabel="Your current location"
+                  accessibilityHint="Shows your position on the map"
                 />
               </>
             ) : null}
@@ -878,6 +885,8 @@ export default function Home() {
                     description={node.address || 'NodeLink Service Node'}
                     image={require('../../assets/pins/node.png')}
                     zIndex={isCheckedIn ? 9 : 5}
+                    accessibilityLabel={`Service node: ${node.name}`}
+                    accessibilityHint={isCheckedIn ? "Currently checked in at this node" : isTargetNearest ? "Nearest service node - tap to check in" : "Service node location"}
                   />
                   <Circle
                     center={{ latitude: node.lat, longitude: node.lng }}
@@ -910,6 +919,9 @@ export default function Home() {
         <Pressable
           onPress={() => router.push('/(main)/account')}
           style={({ pressed }) => [styles.headerPress, pressed && styles.btnPressed]}
+          accessibilityRole="button"
+          accessibilityLabel="Open rider profile"
+          accessibilityHint="View your account details and settings"
         >
           <GlassPanel style={styles.headerGlass} contentStyle={styles.headerInner} strong intensity={35}>
             <Avatar name={riderSession.name} size="xs" tone={isOnActiveJob ? 'orange' : 'green'} />
@@ -1141,6 +1153,8 @@ export default function Home() {
                     block
                     style={styles.actionJobBtn}
                     icon={<Ionicons name="checkmark-done-circle" size={18} color="#FFF" />}
+                    accessibilityLabel="Complete delivery"
+                    accessibilityHint="Enter delivery PIN to confirm package handover"
                   >
                     Complete Delivery
                   </Button>
@@ -1149,7 +1163,8 @@ export default function Home() {
                     onPress={handleOpenActiveJob}
                     style={({ pressed }) => [styles.issueAcceptedPress, pressed && styles.btnPressed]}
                     accessibilityRole="button"
-                    accessibilityLabel="Receiver unreachable or no show"
+                    accessibilityLabel="Report delivery issue"
+                    accessibilityHint="Report if receiver is unreachable or no show"
                   >
                     <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
                     <Text style={styles.issueAcceptedLinkText}>Can't meet receiver? Report issue</Text>
@@ -1166,6 +1181,8 @@ export default function Home() {
                     block
                     style={styles.actionJobBtn}
                     icon={<Ionicons name="navigate" size={17} color="#FFF" />}
+                    accessibilityLabel="Start trip to delivery destination"
+                    accessibilityHint="Begin navigation to dropoff location"
                   >
                     Start Trip
                   </Button>
@@ -1176,6 +1193,7 @@ export default function Home() {
                     style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
                     accessibilityRole="button"
                     accessibilityLabel="Cancel order"
+                    accessibilityHint="Cancel this delivery order and return to node queue"
                   >
                     <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
                     <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
@@ -1192,6 +1210,8 @@ export default function Home() {
                     block
                     style={styles.actionJobBtn}
                     icon={<Ionicons name="cube" size={17} color="#FFF" />}
+                    accessibilityLabel="Mark package as picked up"
+                    accessibilityHint="Confirm you have collected the package from sender"
                   >
                     Confirm Pickup
                   </Button>
@@ -1202,6 +1222,7 @@ export default function Home() {
                     style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
                     accessibilityRole="button"
                     accessibilityLabel="Cancel order"
+                    accessibilityHint="Cancel this delivery order and return to node queue"
                   >
                     <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
                     <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
@@ -1270,9 +1291,12 @@ export default function Home() {
 
             {/* Proximity / Boundary text / Offline explanation */}
             {!locationGranted ? (
-              <Text style={[styles.boundaryText, { color: '#EF4444' }]}>
-                GPS permission is needed to locate your node and dispatch orders.
-              </Text>
+              <View style={styles.guidanceBox}>
+                <Ionicons name="location-outline" size={14} color="#EF4444" />
+                <Text style={[styles.boundaryText, { color: '#EF4444', flex: 1 }]}>
+                  GPS permission is needed to locate your node and dispatch orders.
+                </Text>
+              </View>
             ) : !checkedIn && nearest ? (
               <Text style={[styles.boundaryText, { color: nearest.inside ? colors.green : colors.orange }]}>
                 {nearest.inside
@@ -1280,12 +1304,23 @@ export default function Home() {
                   : `→ ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to enter boundary`}
               </Text>
             ) : nodesError ? (
-              <Text style={[styles.boundaryText, { color: '#EF4444' }]}>
-                Network timeout. Reconnecting to sync service nodes…
-              </Text>
+              <View style={styles.errorBox}>
+                <Ionicons name="alert-circle" size={14} color={colors.danger} />
+                <Text style={styles.errorText}>Network timeout. Reconnecting to sync service nodes…</Text>
+              </View>
+            ) : !nearest && nodes.length === 0 && !nodesLoading ? (
+              <View style={styles.emptyStateBox}>
+                <Ionicons name="business-outline" size={16} color={colors.muted} />
+                <Text style={styles.emptyStateText}>No service nodes available nearby</Text>
+              </View>
             ) : null}
 
-            {presenceError ? <Text style={styles.errorText}>{presenceError}</Text> : null}
+            {presenceError ? (
+              <View style={styles.errorBox}>
+                <Ionicons name="alert-circle" size={14} color={colors.danger} />
+                <Text style={styles.errorText}>{presenceError}</Text>
+              </View>
+            ) : null}
 
             {/* Action CTAs */}
             <View style={styles.bottomCardActions}>
@@ -1617,7 +1652,11 @@ const styles = StyleSheet.create({
   distanceBadgeText: { fontSize: 10, fontWeight: '700', color: '#475569' },
   bottomCardNodeName: { fontSize: 17, fontWeight: '800', color: colors.charcoal, marginBottom: 2 },
   boundaryText: { fontSize: 12, fontWeight: '600', marginBottom: 12 },
-  errorText: { fontSize: 12, color: '#EF4444', fontWeight: '600', marginBottom: 8 },
+  guidanceBox: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 },
+  errorBox: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 8 },
+  errorText: { fontSize: 12, color: '#EF4444', fontWeight: '600' },
+  emptyStateBox: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 10, backgroundColor: '#F8FAFC', borderRadius: 8, marginBottom: 8 },
+  emptyStateText: { fontSize: 12, color: '#64748B', fontWeight: '500' },
   bottomCardActions: { marginTop: 4 },
 
   // Active Job Card specifics
