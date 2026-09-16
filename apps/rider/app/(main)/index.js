@@ -809,9 +809,7 @@ export default function Home() {
           top: 80,
           right: 16,
           bottom: isOnActiveJob
-            ? isCardCollapsed
-              ? 110 + TAB_BAR_CLEARANCE
-              : 320 + TAB_BAR_CLEARANCE
+            ? 160 + TAB_BAR_CLEARANCE
             : 230 + TAB_BAR_CLEARANCE,
           left: 16,
         }}
@@ -1141,89 +1139,7 @@ export default function Home() {
               </View>
             </View>
 
-            {/* Primary Milestone Action Button */}
-            <View style={styles.compactActionArea}>
-              {activeOrder.status === 'in_transit' ? (
-                <Button
-                  onPress={handleOpenActiveJob}
-                  variant="primary"
-                  size="md"
-                  block
-                  style={styles.actionJobBtn}
-                  icon={<Ionicons name="checkmark-done-circle" size={18} color="#FFF" />}
-                  accessibilityLabel="Complete delivery"
-                >
-                  Complete Delivery (Enter PIN)
-                </Button>
-              ) : activeOrder.status === 'picked_up' ? (
-                <Button
-                  onPress={handleStartTripAction}
-                  loading={updatingJob}
-                  disabled={updatingJob}
-                  variant="primary"
-                  size="md"
-                  block
-                  style={styles.actionJobBtn}
-                  icon={<Ionicons name="navigate" size={18} color="#FFF" />}
-                  accessibilityLabel="Start trip to delivery destination"
-                >
-                  Start Trip
-                </Button>
-              ) : (
-                <View style={{ width: '100%' }}>
-                  {/* Photo Prompt Row */}
-                  <Pressable
-                    onPress={() => {
-                      setPickupPhotoError('');
-                      setPickupPhotoModalVisible(true);
-                    }}
-                    style={[
-                      styles.homePhotoPromptRow,
-                      pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
-                      pickupPhotoError ? styles.homePhotoPromptRowError : null,
-                    ]}
-                  >
-                    <View style={styles.homePhotoPromptLeft}>
-                      <Ionicons
-                        name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
-                        size={15}
-                        color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
-                      />
-                      <Text
-                        style={[
-                          styles.homePhotoPromptText,
-                          pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
-                          pickupPhotoError ? { color: '#DC2626' } : null,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {pickupPhotoUri ? 'Parcel photo attached ✓' : pickupPhotoError || 'Photo required: snap item first'}
-                      </Text>
-                    </View>
-                    <Text style={styles.homePhotoPromptAction}>
-                      {pickupPhotoUri ? 'Retake' : 'Snap Photo'}
-                    </Text>
-                  </Pressable>
-
-                  {/* Confirm Pickup Button: Inactive until photo is ready */}
-                  <Button
-                    onPress={handleMarkPickedUpAction}
-                    loading={updatingJob}
-                    disabled={updatingJob || !pickupPhotoUri}
-                    variant={!pickupPhotoUri ? 'secondary' : 'primary'}
-                    size="md"
-                    block
-                    style={[styles.actionJobBtn, !pickupPhotoUri && styles.disabledJobBtn]}
-                    icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={18} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
-                    accessibilityLabel="Confirm pickup"
-                  >
-                    {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
-                  </Button>
-                </View>
-              )}
-            </View>
-
-            {/* Quick Actions Row: Call Button, Chat Button, Details Button */}
+            {/* Quick Actions Row: Call Button, Chat Button, View Details Button */}
             <View style={styles.compactControlsRow}>
               <Pressable
                 onPress={() => setCallModalVisible(true)}
@@ -1249,10 +1165,10 @@ export default function Home() {
                 onPress={handleOpenActiveJob}
                 style={({ pressed }) => [styles.compactDetailsBtn, pressed && styles.btnPressed]}
                 accessibilityRole="button"
-                accessibilityLabel="View full active job console"
+                accessibilityLabel="View active job details in Jobs console"
               >
-                <Ionicons name="information-circle-outline" size={16} color="#475569" />
-                <Text style={styles.compactDetailsBtnText}>Details →</Text>
+                <Ionicons name="navigate-circle" size={18} color="#FFFFFF" />
+                <Text style={styles.compactDetailsBtnText}>View Details →</Text>
               </Pressable>
             </View>
           </View>
@@ -2005,21 +1921,19 @@ const styles = StyleSheet.create({
     color: '#0369A1',
   },
   compactDetailsBtn: {
-    flex: 1,
+    flex: 1.25,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
+    backgroundColor: '#059669',
     borderRadius: 10,
     paddingVertical: 9,
   },
   compactDetailsBtnText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#334155',
+    color: '#FFFFFF',
   },
   openJobNavBtn: {
     padding: 4,
