@@ -15,6 +15,7 @@ npm-debug.*
 .env.local
 .env*.local
 google-services.json
+!apps/rider/google-services.json
 GoogleService-Info.plist
 *.log
 .idea/
