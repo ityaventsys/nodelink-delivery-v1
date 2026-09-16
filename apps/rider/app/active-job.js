@@ -1047,10 +1047,10 @@ export default function ActiveJobScreen() {
                 {targetAddress}
               </Text>
 
-              <Text style={styles.targetSubNote} numberOfLines={1}>
+              <Text style={styles.targetSubNote} numberOfLines={2}>
                 {isAssigned
-                  ? `${order.customer_name || 'Sender'}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
-                  : `${order.receiver_name || order.customer_name || 'Recipient'}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
+                  ? `Sender: ${order.customer_name || order.sender_name || 'Merchant'}${order.customer_phone || order.sender_phone ? ` (${order.customer_phone || order.sender_phone})` : ''}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
+                  : `Recipient: ${order.receiver_name || order.customer_name || 'Recipient'}${order.receiver_phone || order.customer_phone ? ` (${order.receiver_phone || order.customer_phone})` : ''}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
               </Text>
             </View>
           </View>
@@ -1277,14 +1277,14 @@ export default function ActiveJobScreen() {
                 <Button
                   onPress={handleMarkPickedUpAction}
                   loading={updatingStatus}
-                  disabled={updatingStatus || rejecting}
-                  variant="primary"
+                  disabled={updatingStatus || rejecting || !pickupPhotoUri}
+                  variant={!pickupPhotoUri ? 'secondary' : 'primary'}
                   size="md"
                   block
-                  style={styles.primaryActionBtn}
-                  icon={<Ionicons name="cube" size={17} color="#FFF" />}
+                  style={[styles.primaryActionBtn, !pickupPhotoUri && { opacity: 0.6 }]}
+                  icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={17} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
                 >
-                  Confirm Pickup
+                  {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
                 </Button>
 
                 <Pressable

@@ -435,43 +435,49 @@ export default function TripsScreen() {
         </View>
       </View>
 
-      {/* PRIMARY SEGMENT TABS: COMPLETED | DECLINED | REMITTANCES */}
-      <View style={styles.primaryTabContainer}>
-        {MAIN_TABS.map((tab) => {
-          const active = mainTab === tab.key;
-          const count =
-            tab.key === 'completed'
-              ? completedTrips.length
-              : tab.key === 'declined'
-              ? declinedTrips.length
-              : tab.key === 'ignored'
-              ? ignoredTrips.length
-              : remittances.length;
+      {/* PRIMARY SEGMENT TABS: COMPLETED | DECLINED | IGNORED | REMITTANCES */}
+      <View style={styles.tabScrollContainer}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.primaryTabContent}
+        >
+          {MAIN_TABS.map((tab) => {
+            const active = mainTab === tab.key;
+            const count =
+              tab.key === 'completed'
+                ? completedTrips.length
+                : tab.key === 'declined'
+                ? declinedTrips.length
+                : tab.key === 'ignored'
+                ? ignoredTrips.length
+                : remittances.length;
 
-          return (
-            <Pressable
-              key={tab.key}
-              onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
-                setMainTab(tab.key);
-              }}
-              style={[styles.primaryTabBtn, active && styles.primaryTabBtnActive]}
-              accessibilityRole="button"
-              accessibilityLabel={`${tab.label} tab`}
-            >
-              <Text style={[styles.primaryTabText, active && styles.primaryTabTextActive]}>
-                {tab.label}
-              </Text>
-              {count > 0 ? (
-                <View style={[styles.primaryTabBadge, active && styles.primaryTabBadgeActive]}>
-                  <Text style={[styles.primaryTabBadgeText, active && styles.primaryTabBadgeTextActive]}>
-                    {count}
-                  </Text>
-                </View>
-              ) : null}
-            </Pressable>
-          );
-        })}
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setMainTab(tab.key);
+                }}
+                style={[styles.primaryTabBtn, active && styles.primaryTabBtnActive]}
+                accessibilityRole="button"
+                accessibilityLabel={`${tab.label} tab`}
+              >
+                <Text style={[styles.primaryTabText, active && styles.primaryTabTextActive]}>
+                  {tab.label}
+                </Text>
+                {count > 0 ? (
+                  <View style={[styles.primaryTabBadge, active && styles.primaryTabBadgeActive]}>
+                    <Text style={[styles.primaryTabBadgeText, active && styles.primaryTabBadgeTextActive]}>
+                      {count}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* MAIN SCROLL CONTAINER */}
@@ -517,10 +523,10 @@ export default function TripsScreen() {
 
               <View style={styles.heroCardDivider} />
 
-              <View style={styles.heroBottomRow}>
-                <View style={styles.heroMetricCard}>
+              <View style={styles.heroGrid}>
+                <View style={styles.heroGridCard}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="time-outline" size={13} color={pendingPayoutKobo > 0 ? '#D97706' : '#64748B'} />
+                    <Ionicons name="time-outline" size={14} color={pendingPayoutKobo > 0 ? '#D97706' : '#64748B'} />
                     <Text style={styles.heroSubLabel}>Pending Payout</Text>
                   </View>
                   <Text style={[styles.heroSubValue, pendingPayoutKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
@@ -528,22 +534,22 @@ export default function TripsScreen() {
                   </Text>
                 </View>
 
-                <View style={styles.heroMetricCard}>
+                <View style={styles.heroGridCard}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="cash-outline" size={13} color={cashDebtKobo > 0 ? '#D97706' : '#64748B'} />
+                    <Ionicons name="cash-outline" size={14} color={cashDebtKobo > 0 ? '#DC2626' : '#64748B'} />
                     <Text style={styles.heroSubLabel}>COD Cash Debt</Text>
                   </View>
-                  <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
+                  <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#DC2626' } : { color: '#059669' }]}>
                     {cashDebtFormatted}
                   </Text>
                 </View>
 
-                <View style={styles.heroMetricCard}>
+                <View style={[styles.heroGridCard, styles.heroGridCardFull]}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="wallet-outline" size={13} color="#059669" />
-                    <Text style={styles.heroSubLabel}>Lifetime Total</Text>
+                    <Ionicons name="wallet-outline" size={14} color="#059669" />
+                    <Text style={styles.heroSubLabel}>Lifetime Total Earned</Text>
                   </View>
-                  <Text style={[styles.heroSubValue, { color: '#059669' }]}>
+                  <Text style={[styles.heroSubValue, { color: '#059669', fontSize: 18 }]}>
                     {lifetimeEarnedFormatted}
                   </Text>
                 </View>
@@ -695,7 +701,7 @@ export default function TripsScreen() {
                     <View style={styles.tripCardHeader}>
                       <View style={{ flex: 1, marginRight: 8 }}>
                         <View style={styles.destHeaderRow}>
-                          <Ionicons name="flag" size={14} color={colors.orange} />
+                          <Ionicons name="flag" size={15} color={colors.orange} />
                           <Text style={styles.tripCardTitle} numberOfLines={1}>
                             {trip.dropoff_label || 'Delivery Destination'}
                           </Text>
@@ -711,15 +717,18 @@ export default function TripsScreen() {
                       </View>
                     </View>
 
-                    {/* Streamlined Earning Card (Prominent Rider Earning + Simple Formula Sub-Badge) */}
+                    {/* Streamlined Earning Card: Prominent Net Earning + Stacked Clean Formula */}
                     <View style={styles.earningHeroBox}>
-                      <View style={styles.earningHeroLeft}>
+                      <View style={styles.earningHeroTop}>
                         <Text style={styles.earningHeroSub}>YOUR NET EARNING</Text>
                         <Text style={styles.earningHeroVal}>+{formatNaira(riderEarn)}</Text>
                       </View>
-                      <View style={styles.earningFormulaBox}>
-                        <Text style={styles.earningFormulaText}>
-                          {formatNaira(trip.price_kobo)} total - {formatNaira(commissionVal)} fee
+                      <View style={styles.earningHeroDivider} />
+                      <View style={styles.earningHeroBottom}>
+                        <Text style={styles.earningHeroBreakdownText}>
+                          Order Total: <Text style={styles.earningHeroBreakdownBold}>{formatNaira(trip.price_kobo)}</Text>
+                          {'   '}•{'   '}
+                          Fee (15%): <Text style={styles.earningHeroBreakdownBold}>-{formatNaira(commissionVal)}</Text>
                         </Text>
                       </View>
                     </View>
@@ -733,8 +742,8 @@ export default function TripsScreen() {
                         ]}
                       >
                         <Ionicons
-                          name={isCash ? 'cash-outline' : isConfirmed ? 'checkmark-circle-outline' : 'time-outline'}
-                          size={13}
+                          name={isCash ? 'cash-outline' : isConfirmed ? 'checkmark-circle' : 'time-outline'}
+                          size={14}
                           color={isCash ? '#B45309' : isConfirmed ? '#059669' : '#D97706'}
                         />
                         <Text
@@ -750,32 +759,38 @@ export default function TripsScreen() {
                           {isCash
                             ? 'COD (Cash Collected)'
                             : isConfirmed
-                            ? 'Online (Paid & Confirmed)'
-                            : 'Online (Pending Payout)'}
+                            ? 'Online Paid • Payout Cleared'
+                            : 'Online Paid • Pending Confirmation'}
                         </Text>
                       </View>
 
                       {isOnline && !isConfirmed ? (
-                        <View style={styles.onlineActionRow}>
-                          <Pressable
-                            onPress={() => handleOpenDelayModal(trip)}
-                            hitSlop={8}
-                            style={styles.disputeLink}
-                          >
-                            <Ionicons name="chatbubble-ellipses-outline" size={13} color="#EF4444" />
-                            <Text style={styles.disputeLinkText}>Report issue</Text>
-                          </Pressable>
+                        <View style={styles.pendingActionBox}>
+                          <View style={styles.onlineActionRow}>
+                            <Pressable
+                              onPress={() => handleOpenDelayModal(trip)}
+                              hitSlop={8}
+                              style={styles.disputeBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel="Report payment issue"
+                            >
+                              <Ionicons name="chatbubble-ellipses-outline" size={14} color="#EF4444" />
+                              <Text style={styles.disputeBtnText}>Report Issue</Text>
+                            </Pressable>
 
-                          <Button
-                            onPress={() => handleConfirmPayment(trip)}
-                            loading={isConfirming}
-                            disabled={isConfirming}
-                            size="sm"
-                            variant="primary"
-                            style={styles.confirmPayoutBtn}
-                          >
-                            Confirm Received
-                          </Button>
+                            <Pressable
+                              onPress={() => handleConfirmPayment(trip)}
+                              disabled={isConfirming}
+                              style={[styles.confirmPayoutBtn, isConfirming && styles.btnDisabled]}
+                              accessibilityRole="button"
+                              accessibilityLabel="Confirm payout received"
+                            >
+                              <Ionicons name="checkmark-done" size={15} color="#FFFFFF" />
+                              <Text style={styles.confirmPayoutBtnText}>
+                                {isConfirming ? 'Confirming...' : 'Confirm Received'}
+                              </Text>
+                            </Pressable>
+                          </View>
                         </View>
                       ) : isOnline && isConfirmed ? (
                         <View style={styles.confirmedPill}>
@@ -1249,62 +1264,63 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
 
-  /* Primary Segmented Tabs */
-  primaryTabContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    padding: 4,
-    marginHorizontal: spacing.md,
-    marginTop: spacing.sm,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+  /* Primary Segmented Tabs - Horizontal Scrollable Pill Bar */
+  tabScrollContainer: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingVertical: 10,
+  },
+  primaryTabContent: {
+    paddingHorizontal: spacing.md,
+    gap: 8,
+    alignItems: 'center',
   },
   primaryTabBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 2,
-    borderRadius: 10,
-    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 6,
   },
   primaryTabBtnActive: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#0F172A',
+    borderColor: '#0F172A',
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
     shadowRadius: 3,
     elevation: 2,
   },
   primaryTabText: {
-    fontSize: 11.5,
+    fontSize: 13,
     fontWeight: '700',
     color: '#64748B',
   },
   primaryTabTextActive: {
-    color: colors.charcoal,
+    color: '#FFFFFF',
     fontWeight: '800',
   },
   primaryTabBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: radius.pill,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
     backgroundColor: '#E2E8F0',
   },
   primaryTabBadgeActive: {
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
   },
   primaryTabBadgeText: {
-    fontSize: 9.5,
+    fontSize: 11,
     fontWeight: '800',
     color: '#475569',
   },
   primaryTabBadgeTextActive: {
-    color: '#059669',
+    color: '#FFFFFF',
   },
 
   container: {
@@ -1316,17 +1332,17 @@ const styles = StyleSheet.create({
     paddingBottom: 48,
   },
 
-  /* 1. Hero Earnings Card (Refined Mint/Emerald Fintech Card) */
+  /* 1. Hero Earnings Card (Refined Fintech Card) */
   earningsHeroCard: {
     backgroundColor: '#F0FDF4',
     borderRadius: 20,
-    padding: spacing.lg,
+    padding: spacing.md,
     borderWidth: 1.5,
     borderColor: '#BBF7D0',
     shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.07,
+    shadowRadius: 8,
     elevation: 2,
   },
   heroEarningsHeader: {
@@ -1345,19 +1361,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     borderWidth: 1,
     borderColor: '#A7F3D0',
   },
   heroRunsBadgeText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#059669',
   },
   heroEarningsAmount: {
-    fontSize: 34,
+    fontSize: 32,
     fontWeight: '900',
     color: '#064E3B',
     marginTop: 8,
@@ -1366,48 +1382,46 @@ const styles = StyleSheet.create({
   heroEarningsHint: {
     fontSize: 12,
     color: '#047857',
-    marginTop: 3,
+    marginTop: 2,
     fontWeight: '500',
   },
   heroCardDivider: {
     height: 1,
     backgroundColor: '#DCFCE7',
-    marginVertical: 14,
+    marginVertical: 12,
   },
-  heroBottomRow: {
+  heroGrid: {
     flexDirection: 'row',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  heroMetricCard: {
-    flex: 1,
+  heroGridCard: {
+    width: '48.5%',
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 3,
-    elevation: 1,
+  },
+  heroGridCardFull: {
+    width: '100%',
   },
   heroMetricHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginBottom: 2,
+    gap: 5,
+    marginBottom: 3,
   },
   heroSubLabel: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: '#64748B',
     fontWeight: '600',
   },
   heroSubValue: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     color: colors.charcoal,
-    marginTop: 2,
   },
 
   /* Pending Payout Banner */
@@ -1560,21 +1574,24 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   subFilterBtn: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 6,
     borderRadius: radius.pill,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   subFilterBtnActive: {
-    backgroundColor: colors.charcoal,
+    backgroundColor: '#0F172A',
+    borderColor: '#0F172A',
   },
   subFilterText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#64748B',
   },
   subFilterTextActive: {
-    color: colors.white,
+    color: '#FFFFFF',
   },
 
   /* Trip Cards */
@@ -1595,60 +1612,60 @@ const styles = StyleSheet.create({
   destHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   tripCardTitle: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '800',
     color: colors.charcoal,
   },
   tripCardDate: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: colors.muted,
     marginTop: 2,
   },
   earningHeroBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 8,
+  },
+  earningHeroTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: '#F1F5F9',
-  },
-  earningHeroLeft: {
-    gap: 2,
   },
   earningHeroSub: {
-    fontSize: 10,
+    fontSize: 10.5,
     fontWeight: '800',
     color: '#64748B',
     letterSpacing: 0.6,
   },
   earningHeroVal: {
-    fontSize: 17,
+    fontSize: 20,
     fontWeight: '900',
     color: '#059669',
   },
-  earningFormulaBox: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+  earningHeroDivider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
   },
-  earningFormulaText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  tripCardFooter: {
+  earningHeroBottom: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+  },
+  earningHeroBreakdownText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: '#64748B',
+  },
+  earningHeroBreakdownBold: {
+    fontWeight: '700',
+    color: '#334155',
+  },
+  tripCardFooter: {
     marginTop: 10,
     paddingTop: 8,
     borderTopWidth: 1,
@@ -1657,10 +1674,11 @@ const styles = StyleSheet.create({
   paymentBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: radius.pill,
+    alignSelf: 'flex-start',
   },
   codBadge: {
     backgroundColor: '#FEF3C7',
@@ -1674,36 +1692,65 @@ const styles = StyleSheet.create({
   confirmedBadge: {
     backgroundColor: '#DCFCE7',
   },
+  paymentBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pendingActionBox: {
+    marginTop: 10,
+    width: '100%',
+  },
   onlineActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    width: '100%',
   },
-  paymentBadgeText: {
-    fontSize: 10.5,
+  disputeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+  },
+  disputeBtnText: {
+    fontSize: 12,
     fontWeight: '700',
+    color: '#EF4444',
   },
   confirmPayoutBtn: {
-    height: 32,
-    paddingHorizontal: 12,
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  confirmPayoutBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  btnDisabled: {
+    opacity: 0.6,
   },
   confirmedPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
+    marginTop: 6,
   },
   confirmedPillText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#059669',
-  },
-  disputeLink: {
-    paddingVertical: 4,
-  },
-  disputeLinkText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.danger,
   },
 
   /* Declined Section */

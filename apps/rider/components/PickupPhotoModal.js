@@ -12,11 +12,11 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius } from '../lib/theme';
 import { Button } from './Button';
-import { capturePickupPhoto, selectPickupPhotoFromLibrary } from '../lib/pickupPhoto';
+import { capturePickupPhoto } from '../lib/pickupPhoto';
 
 /**
  * Modal to guide rider in capturing the mandatory "first state of the item" photo
- * before marking the order as picked up.
+ * before marking the order as picked up (live camera capture required).
  */
 export function PickupPhotoModal({
   visible,
@@ -49,24 +49,6 @@ export function PickupPhotoModal({
     } catch (err) {
       console.warn('[PickupPhotoModal] Camera error:', err);
       setValidationError(err?.message || 'Could not launch camera.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePickLibrary = async () => {
-    setValidationError('');
-    setLoading(true);
-    try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      const res = await selectPickupPhotoFromLibrary();
-      if (res?.uri) {
-        setPreviewUri(res.uri);
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      }
-    } catch (err) {
-      console.warn('[PickupPhotoModal] Gallery error:', err);
-      setValidationError(err?.message || 'Could not pick from gallery.');
     } finally {
       setLoading(false);
     }
@@ -158,29 +140,17 @@ export function PickupPhotoModal({
           {/* Actions */}
           <View style={styles.actionRow}>
             {!previewUri ? (
-              <>
-                <Button
-                  onPress={handleSnap}
-                  loading={loading}
-                  disabled={loading}
-                  variant="primary"
-                  size="md"
-                  style={{ flex: 1.4 }}
-                  icon={<Ionicons name="camera" size={18} color="#FFF" />}
-                >
-                  Take Photo
-                </Button>
-                <Button
-                  onPress={handlePickLibrary}
-                  disabled={loading}
-                  variant="secondary"
-                  size="md"
-                  style={{ flex: 1 }}
-                  icon={<Ionicons name="images-outline" size={16} color="#334155" />}
-                >
-                  Gallery
-                </Button>
-              </>
+              <Button
+                onPress={handleSnap}
+                loading={loading}
+                disabled={loading}
+                variant="primary"
+                size="lg"
+                block
+                icon={<Ionicons name="camera" size={20} color="#FFF" />}
+              >
+                Open Camera & Snap Photo
+              </Button>
             ) : (
               <Button
                 onPress={handleSaveAndConfirm}

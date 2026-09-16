@@ -10,6 +10,7 @@ import {
   Alert,
   Linking,
   Modal,
+  ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
@@ -141,6 +142,8 @@ export default function Home() {
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
+  const [isCardCollapsed, setIsCardCollapsed] = useState(false);
+  const [callTarget, setCallTarget] = useState('sender');
 
   const mapRef = useRef(null);
   const hasCenteredOnMount = useRef(false);
@@ -623,7 +626,8 @@ export default function Home() {
 
   const isPickupStage = activeOrder?.status === 'assigned' || activeOrder?.status === 'picked_up';
 
-  const handleCallContact = async () => {
+  const handleCallSender = async () => {
+    setCallTarget('sender');
     const { activeCallManager } = await import('../../lib/activeCallManager');
     if (activeCallManager.isCallActive()) {
       Alert.alert(
@@ -638,6 +642,30 @@ export default function Home() {
     setCallModalVisible(true);
   };
 
+  const handleCallRecipient = async () => {
+    setCallTarget('recipient');
+    const { activeCallManager } = await import('../../lib/activeCallManager');
+    if (activeCallManager.isCallActive()) {
+      Alert.alert(
+        'Call Already in Progress',
+        activeCallManager.hasIncomingCall()
+          ? 'You have an incoming call ringing. Please answer or decline the call first.'
+          : 'You are already on an active call. Please end the current call before placing a new one.'
+      );
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setCallModalVisible(true);
+  };
+
+  const handleCallContact = async () => {
+    if (isPickupStage) {
+      handleCallSender();
+    } else {
+      handleCallRecipient();
+    }
+  };
+
   const handleStartInAppCall = async () => {
     setCallModalVisible(false);
     if (!activeOrder?.id) return;
@@ -647,8 +675,8 @@ export default function Home() {
       await activeCallManager.startOutboundCall({
         orderId: activeOrder.id,
         orderRef,
-        customerName: isPickupStage
-          ? (activeOrder.customer_name || 'Sender')
+        customerName: callTarget === 'sender'
+          ? (activeOrder.customer_name || activeOrder.sender_name || 'Sender')
           : (activeOrder.receiver_name || activeOrder.customer_name || 'Recipient'),
       });
     } catch (err) {
@@ -661,8 +689,8 @@ export default function Home() {
 
   const handleStartCellularCall = () => {
     setCallModalVisible(false);
-    const phone = isPickupStage
-      ? (activeOrder?.customer_phone || activeOrder?.receiver_phone)
+    const phone = callTarget === 'sender'
+      ? (activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.receiver_phone)
       : (activeOrder?.receiver_phone || activeOrder?.customer_phone);
     if (!phone) {
       Alert.alert('Phone Number', 'Phone number not provided for this contact.');
@@ -760,6 +788,13 @@ export default function Home() {
       ? activeOrder.customer_address || activeOrder.pickup_label || 'Service Node Pickup'
       : activeOrder.dropoff_label || 'Delivery Destination'
     : '';
+  const senderName = activeOrder?.customer_name || activeOrder?.sender_name || 'Sender / Merchant';
+  const senderPhone = activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.pickup_phone || '';
+  const senderInstructions = activeOrder?.pickup_instructions || activeOrder?.pickup_notes || '';
+  const recipientName = activeOrder?.receiver_name || activeOrder?.recipient_name || 'Recipient';
+  const recipientPhone = activeOrder?.receiver_phone || activeOrder?.recipient_phone || '';
+  const pickupLabel = activeOrder?.customer_address || activeOrder?.pickup_label || 'Service Node Pickup';
+  const dropoffLabel = activeOrder?.dropoff_label || 'Delivery Destination';
 
   return (
     <View style={styles.container}>
@@ -777,7 +812,11 @@ export default function Home() {
         mapPadding={{
           top: 80,
           right: 16,
-          bottom: 230 + TAB_BAR_CLEARANCE,
+          bottom: isOnActiveJob
+            ? isCardCollapsed
+              ? 110 + TAB_BAR_CLEARANCE
+              : 320 + TAB_BAR_CLEARANCE
+            : 230 + TAB_BAR_CLEARANCE,
           left: 16,
         }}
         showsUserLocation={false}
@@ -1051,254 +1090,364 @@ export default function Home() {
           /* SCENARIO 1: ACTIVE ORDER CONTROL CARD                        */
           /* ------------------------------------------------------------ */
           <View style={[styles.bottomStatusCard, styles.activeJobCard]}>
-            {/* Header: Stage Badge + Pure Naira Earning + Order Ref */}
-            <View style={styles.activeJobHeaderRow}>
-              <View style={styles.activeJobBadgeCol}>
-                <View
-                  style={[
-                    styles.jobStagePill,
-                    activeOrder.status === 'in_transit'
-                      ? styles.jobStageGreen
-                      : activeOrder.status === 'picked_up'
-                      ? styles.jobStageBlue
-                      : styles.jobStageOrange,
-                  ]}
-                >
-                  <View style={styles.pulseDotInner} />
-                  <Text style={styles.jobStagePillText}>
-                    {activeOrder.status === 'in_transit'
-                      ? 'IN TRANSIT'
-                      : activeOrder.status === 'picked_up'
-                      ? 'PACKAGE PICKED UP'
-                      : 'HEADING TO PICKUP'}
+            {/* 1. Drag Capsule & Collapsible Header Toggle */}
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setIsCardCollapsed((prev) => !prev);
+              }}
+              style={styles.cardCollapseHeaderPress}
+              hitSlop={8}
+            >
+              <View style={styles.cardDragHandle} />
+
+              <View style={styles.activeJobHeaderRow}>
+                <View style={styles.activeJobBadgeCol}>
+                  <View
+                    style={[
+                      styles.jobStagePill,
+                      activeOrder.status === 'in_transit'
+                        ? styles.jobStageGreen
+                        : activeOrder.status === 'picked_up'
+                        ? styles.jobStageBlue
+                        : styles.jobStageOrange,
+                    ]}
+                  >
+                    <View style={styles.pulseDotInner} />
+                    <Text style={styles.jobStagePillText}>
+                      {activeOrder.status === 'in_transit'
+                        ? 'IN TRANSIT'
+                        : activeOrder.status === 'picked_up'
+                        ? 'PACKAGE PICKED UP'
+                        : 'HEADING TO PICKUP'}
+                    </Text>
+                  </View>
+                  <Text style={styles.activeJobRefText}>{orderRef}</Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={styles.activeJobEarnBadge}>
+                    <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
+                    <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
+                  </View>
+                  <View style={styles.collapseTogglePill}>
+                    <Ionicons
+                      name={isCardCollapsed ? 'chevron-up' : 'chevron-down'}
+                      size={15}
+                      color="#475569"
+                    />
+                    <Text style={styles.collapseToggleText}>
+                      {isCardCollapsed ? 'Details' : 'Collapse'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </Pressable>
+
+            {/* SCENARIO A: COLLAPSED MODE (Full Map View + Essential Milestone & Big Contact Buttons) */}
+            {isCardCollapsed ? (
+              <View style={styles.collapsedContentWrap}>
+                <View style={styles.collapsedMilestoneRow}>
+                  <Ionicons
+                    name={activeOrder.status === 'assigned' ? 'business' : 'flag'}
+                    size={16}
+                    color={activeOrder.status === 'assigned' ? '#059669' : '#EA580C'}
+                  />
+                  <Text style={styles.collapsedMilestoneText} numberOfLines={1}>
+                    {activeOrder.status === 'assigned'
+                      ? `Pickup: ${senderName} • ${pickupLabel}`
+                      : `Deliver: ${recipientName} • ${dropoffLabel}`}
                   </Text>
                 </View>
-                <Text style={styles.activeJobRefText}>{orderRef}</Text>
+
+                {/* Generous Thumb-Friendly Call & Chat Action Row */}
+                <View style={styles.collapsedActionRow}>
+                  <Pressable
+                    onPress={handleCallContact}
+                    style={({ pressed }) => [styles.bigCallBtn, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={activeOrder.status === 'assigned' ? 'Call sender' : 'Call recipient'}
+                  >
+                    <Ionicons name="call" size={18} color="#065F46" />
+                    <Text style={styles.bigCallBtnText}>
+                      {activeOrder.status === 'assigned' ? 'Call Sender' : 'Call Recipient'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleChatContact}
+                    style={({ pressed }) => [styles.bigChatBtn, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Chat with customer"
+                  >
+                    <Ionicons name="chatbubble-ellipses" size={18} color="#0369A1" />
+                    <Text style={styles.bigChatBtnText}>Chat</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleOpenActiveJob}
+                    style={({ pressed }) => [styles.openJobNavBtn, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open full delivery view"
+                  >
+                    <Ionicons name="navigate-circle" size={26} color="#0284C7" />
+                  </Pressable>
+                </View>
               </View>
-
-              <View style={styles.activeJobEarnBadge}>
-                <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
-                <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
-              </View>
-            </View>
-
-            {/* Streamlined 3-Stage Milestone Stepper */}
-            <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 4 }} />
-
-            {/* Payment Method Badge: COD vs Online Paid */}
-            <View style={[styles.activeJobPaymentRow, isCash ? styles.activeJobPayCod : styles.activeJobPayOnline]}>
-              <Ionicons
-                name={isCash ? 'cash-outline' : 'card-outline'}
-                size={13}
-                color={isCash ? '#B45309' : '#0369A1'}
-              />
-              <Text style={[styles.activeJobPayText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
-                {isCash
-                  ? `COD (Cash on Delivery) • Collect ${formatNaira(activeOrder.price_kobo)}`
-                  : 'Prepaid Online • No cash collection'}
-              </Text>
-            </View>
-
-            {/* Target Location Row */}
-            <View style={styles.activeJobTargetRow}>
-              <View
-                style={[
-                  styles.targetIconWrap,
-                  activeOrder.status === 'assigned' ? styles.targetIconGreen : styles.targetIconOrange,
-                ]}
+            ) : (
+              /* SCENARIO B: EXPANDED MODE (Full Detailed Delivery Card Matching active-job.js) */
+              <ScrollView
+                style={styles.expandedScrollArea}
+                showsVerticalScrollIndicator={false}
+                nestedScrollEnabled
               >
-                <Ionicons
-                  name={activeOrder.status === 'assigned' ? 'business' : 'flag'}
-                  size={16}
-                  color="#FFF"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.targetLabelText}>
-                  {activeOrder.status === 'assigned' ? 'PICKUP FROM SENDER' : 'DELIVERY DESTINATION'}
-                </Text>
-                <Text style={styles.targetAddressText} numberOfLines={1}>
-                  {targetAddress}
-                </Text>
-                {activeOrder.status === 'assigned' ? (
-                  <View style={styles.customerSubLine}>
+                {/* 3-Stage Milestone Stepper */}
+                <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 6 }} />
+
+                {/* Payment Method Badge: COD vs Online Paid */}
+                <View style={[styles.activeJobPaymentRow, isCash ? styles.activeJobPayCod : styles.activeJobPayOnline]}>
+                  <Ionicons
+                    name={isCash ? 'cash-outline' : 'card-outline'}
+                    size={14}
+                    color={isCash ? '#B45309' : '#0369A1'}
+                  />
+                  <Text style={[styles.activeJobPayText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
+                    {isCash
+                      ? `COD (Cash on Delivery) • Collect ${formatNaira(activeOrder.price_kobo)} cash`
+                      : 'Prepaid Online • No cash collection'}
+                  </Text>
+                </View>
+
+                {/* DETAILED SENDER & PICKUP LOCATION CARD */}
+                <View style={styles.contactDetailCardSender}>
+                  <View style={styles.contactDetailCardHeader}>
+                    <View style={styles.contactDetailHeaderLeft}>
+                      <Ionicons name="business" size={15} color="#059669" />
+                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER / PICKUP LOCATION</Text>
+                    </View>
                     <View style={styles.ratingBadgeSmall}>
                       <Ionicons name="star" size={10} color="#F59E0B" />
                       <Text style={styles.ratingBadgeSmallText}>{customerRating}</Text>
                     </View>
-                    <Text style={styles.targetSubNote} numberOfLines={1}>
-                      {activeOrder.customer_name || 'Merchant'} • {activeOrder.pickup_instructions || 'Inside node'}
+                  </View>
+
+                  <Text style={styles.contactPersonName}>{senderName}</Text>
+                  <Text style={styles.contactPersonPhone}>
+                    {senderPhone ? `📞 ${senderPhone}` : '📞 Contact via in-app call or chat'}
+                  </Text>
+                  <Text style={styles.contactLocationAddress}>📍 {pickupLabel}</Text>
+                  {senderInstructions ? (
+                    <Text style={styles.contactInstructionNote}>📝 {senderInstructions}</Text>
+                  ) : null}
+
+                  {/* Sender Contact Actions */}
+                  <View style={styles.contactCardButtonsRow}>
+                    <Pressable
+                      onPress={handleCallSender}
+                      style={({ pressed }) => [styles.cardActionBtnCall, pressed && styles.btnPressed]}
+                      hitSlop={6}
+                    >
+                      <Ionicons name="call" size={15} color="#059669" />
+                      <Text style={styles.cardActionBtnCallText}>Call Sender</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={handleChatContact}
+                      style={({ pressed }) => [styles.cardActionBtnChat, pressed && styles.btnPressed]}
+                      hitSlop={6}
+                    >
+                      <Ionicons name="chatbubble-ellipses" size={15} color="#0284C7" />
+                      <Text style={styles.cardActionBtnChatText}>Chat</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {/* DETAILED RECIPIENT & DROPOFF CARD */}
+                <View style={styles.contactDetailCardRecipient}>
+                  <View style={styles.contactDetailCardHeader}>
+                    <View style={styles.contactDetailHeaderLeft}>
+                      <Ionicons name="flag" size={15} color="#EA580C" />
+                      <Text style={styles.contactDetailHeaderTitleRecipient}>RECIPIENT / DELIVERY DESTINATION</Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.contactPersonName}>{recipientName}</Text>
+                  <Text style={styles.contactPersonPhone}>
+                    {recipientPhone ? `📞 ${recipientPhone}` : '📞 Recipient phone on order file'}
+                  </Text>
+                  <Text style={styles.contactLocationAddress}>🏁 {dropoffLabel}</Text>
+                  <Text style={styles.contactDropoffPayNote}>
+                    {isCash
+                      ? `💵 Collect ${formatNaira(activeOrder.price_kobo)} cash from recipient at dropoff`
+                      : '💳 Prepaid Online • Hand over parcel to recipient'}
+                  </Text>
+
+                  {/* Recipient Contact Actions (Visible if in delivery stage) */}
+                  {activeOrder.status !== 'assigned' ? (
+                    <View style={styles.contactCardButtonsRow}>
+                      <Pressable
+                        onPress={handleCallRecipient}
+                        style={({ pressed }) => [styles.cardActionBtnCallOrange, pressed && styles.btnPressed]}
+                        hitSlop={6}
+                      >
+                        <Ionicons name="call" size={15} color="#C2410C" />
+                        <Text style={styles.cardActionBtnCallTextOrange}>Call Recipient</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={handleChatContact}
+                        style={({ pressed }) => [styles.cardActionBtnChat, pressed && styles.btnPressed]}
+                        hitSlop={6}
+                      >
+                        <Ionicons name="chatbubble-ellipses" size={15} color="#0284C7" />
+                        <Text style={styles.cardActionBtnChatText}>Chat</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+
+                {/* Package Specs Badge Row */}
+                <View style={styles.activeJobMetaRow}>
+                  <View style={[styles.packageMiniBadge, isFragile && styles.pkgFragile]}>
+                    <Ionicons
+                      name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
+                      size={13}
+                      color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
+                    />
+                    <Text style={[styles.packageMiniText, isFragile && { color: '#B45309' }]}>
+                      {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
+                      {activeOrder.package_weight_kg ? ` • ${activeOrder.package_weight_kg}kg` : ''}
                     </Text>
                   </View>
-                ) : (
-                  <Text style={styles.targetSubNote} numberOfLines={1}>
-                    {isCash ? `Collect ${formatNaira(activeOrder.price_kobo)} cash at dropoff` : 'Hand over package to recipient'}
-                  </Text>
-                )}
-              </View>
-            </View>
-
-            {/* Package & Customer Quick Actions Row */}
-            <View style={styles.activeJobMetaRow}>
-              <View style={[styles.packageMiniBadge, isFragile && styles.pkgFragile]}>
-                <Ionicons
-                  name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
-                  size={12}
-                  color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
-                />
-                <Text style={[styles.packageMiniText, isFragile && { color: '#B45309' }]}>
-                  {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
-                  {activeOrder.package_weight_kg ? ` • ${activeOrder.package_weight_kg}kg` : ''}
-                </Text>
-              </View>
-
-              <View style={styles.quickContactGroup}>
-                <Pressable
-                  onPress={handleCallContact}
-                  style={({ pressed }) => [styles.quickContactBtn, styles.quickCallBtn, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel={activeOrder.status === 'assigned' ? 'Call sender' : 'Call recipient'}
-                >
-                  <Ionicons name="call" size={13} color="#059669" />
-                  <Text style={styles.quickCallText}>
-                    {activeOrder.status === 'assigned' ? 'Call Sender' : 'Call'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={handleChatContact}
-                  style={({ pressed }) => [styles.quickContactBtn, styles.quickChatBtn, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Chat with customer"
-                >
-                  <Ionicons name="chatbubble-ellipses" size={13} color="#0284C7" />
-                  <Text style={styles.quickChatText}>Chat</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {/* Primary Order Action Area */}
-            <View style={styles.activeJobActionArea}>
-              {activeOrder.status === 'in_transit' ? (
-                <View style={styles.pickupActionButtonsCol}>
-                  <Button
-                    onPress={handleOpenActiveJob}
-                    variant="primary"
-                    size="md"
-                    block
-                    style={styles.actionJobBtn}
-                    icon={<Ionicons name="checkmark-done-circle" size={18} color="#FFF" />}
-                    accessibilityLabel="Complete delivery"
-                    accessibilityHint="Enter delivery PIN to confirm package handover"
-                  >
-                    Complete Delivery
-                  </Button>
 
                   <Pressable
                     onPress={handleOpenActiveJob}
-                    style={({ pressed }) => [styles.issueAcceptedPress, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Report delivery issue"
-                    accessibilityHint="Report if receiver is unreachable or no show"
+                    style={styles.viewFullJobLink}
+                    hitSlop={6}
                   >
-                    <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
-                    <Text style={styles.issueAcceptedLinkText}>Can't meet receiver? Report issue</Text>
+                    <Text style={styles.viewFullJobLinkText}>Full Job Screen →</Text>
                   </Pressable>
                 </View>
-              ) : activeOrder.status === 'picked_up' ? (
-                <View style={styles.pickupActionButtonsCol}>
-                  <Button
-                    onPress={handleStartTripAction}
-                    loading={updatingJob}
-                    disabled={updatingJob}
-                    variant="primary"
-                    size="md"
-                    block
-                    style={styles.actionJobBtn}
-                    icon={<Ionicons name="navigate" size={17} color="#FFF" />}
-                    accessibilityLabel="Start trip to delivery destination"
-                    accessibilityHint="Begin navigation to dropoff location"
-                  >
-                    Start Trip
-                  </Button>
 
-                  <Pressable
-                    onPress={handlePromptCancelOrder}
-                    disabled={updatingJob}
-                    style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Cancel order"
-                    accessibilityHint="Cancel this delivery order and return to node queue"
-                  >
-                    <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                    <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
-                  </Pressable>
-                </View>
-              ) : (
-                <View style={styles.pickupActionButtonsCol}>
-                  {/* Photo Prompt Row */}
-                  <Pressable
-                    onPress={() => {
-                      setPickupPhotoError('');
-                      setPickupPhotoModalVisible(true);
-                    }}
-                    style={[
-                      styles.homePhotoPromptRow,
-                      pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
-                      pickupPhotoError ? styles.homePhotoPromptRowError : null,
-                    ]}
-                  >
-                    <View style={styles.homePhotoPromptLeft}>
-                      <Ionicons
-                        name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
-                        size={14}
-                        color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
-                      />
-                      <Text
-                        style={[
-                          styles.homePhotoPromptText,
-                          pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
-                          pickupPhotoError ? { color: '#DC2626' } : null,
-                        ]}
-                        numberOfLines={1}
+                {/* Primary Order Action Area */}
+                <View style={styles.activeJobActionArea}>
+                  {activeOrder.status === 'in_transit' ? (
+                    <View style={styles.pickupActionButtonsCol}>
+                      <Button
+                        onPress={handleOpenActiveJob}
+                        variant="primary"
+                        size="lg"
+                        block
+                        style={styles.actionJobBtn}
+                        icon={<Ionicons name="checkmark-done-circle" size={20} color="#FFF" />}
+                        accessibilityLabel="Complete delivery"
                       >
-                        {pickupPhotoUri ? 'Item photo ready ✓' : pickupPhotoError || 'Photo required: snap item first'}
-                      </Text>
+                        Complete Delivery
+                      </Button>
+
+                      <Pressable
+                        onPress={handleOpenActiveJob}
+                        style={({ pressed }) => [styles.issueAcceptedPress, pressed && styles.btnPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Report delivery issue"
+                      >
+                        <Ionicons name="alert-circle-outline" size={15} color="#D97706" />
+                        <Text style={styles.issueAcceptedLinkText}>Can't meet receiver? Report issue</Text>
+                      </Pressable>
                     </View>
-                    <Text style={styles.homePhotoPromptAction}>
-                      {pickupPhotoUri ? 'Retake' : 'Snap'}
-                    </Text>
-                  </Pressable>
+                  ) : activeOrder.status === 'picked_up' ? (
+                    <View style={styles.pickupActionButtonsCol}>
+                      <Button
+                        onPress={handleStartTripAction}
+                        loading={updatingJob}
+                        disabled={updatingJob}
+                        variant="primary"
+                        size="lg"
+                        block
+                        style={styles.actionJobBtn}
+                        icon={<Ionicons name="navigate" size={19} color="#FFF" />}
+                        accessibilityLabel="Start trip to delivery destination"
+                      >
+                        Start Trip
+                      </Button>
 
-                  <Button
-                    onPress={handleMarkPickedUpAction}
-                    loading={updatingJob}
-                    disabled={updatingJob}
-                    variant="primary"
-                    size="md"
-                    block
-                    style={styles.actionJobBtn}
-                    icon={<Ionicons name="cube" size={17} color="#FFF" />}
-                    accessibilityLabel="Mark package as picked up"
-                    accessibilityHint="Confirm you have collected the package from sender"
-                  >
-                    Confirm Pickup
-                  </Button>
+                      <Pressable
+                        onPress={handlePromptCancelOrder}
+                        disabled={updatingJob}
+                        style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Cancel order"
+                      >
+                        <Ionicons name="close-circle-outline" size={15} color="#EF4444" />
+                        <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <View style={styles.pickupActionButtonsCol}>
+                      {/* Photo Prompt Row */}
+                      <Pressable
+                        onPress={() => {
+                          setPickupPhotoError('');
+                          setPickupPhotoModalVisible(true);
+                        }}
+                        style={[
+                          styles.homePhotoPromptRow,
+                          pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
+                          pickupPhotoError ? styles.homePhotoPromptRowError : null,
+                        ]}
+                      >
+                        <View style={styles.homePhotoPromptLeft}>
+                          <Ionicons
+                            name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
+                            size={16}
+                            color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
+                          />
+                          <Text
+                            style={[
+                              styles.homePhotoPromptText,
+                              pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
+                              pickupPhotoError ? { color: '#DC2626' } : null,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {pickupPhotoUri ? 'Parcel photo attached ✓' : pickupPhotoError || 'Photo required: snap item first'}
+                          </Text>
+                        </View>
+                        <Text style={styles.homePhotoPromptAction}>
+                          {pickupPhotoUri ? 'Retake' : 'Snap Photo'}
+                        </Text>
+                      </Pressable>
 
-                  <Pressable
-                    onPress={handlePromptCancelOrder}
-                    disabled={updatingJob}
-                    style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Cancel order"
-                    accessibilityHint="Cancel this delivery order and return to node queue"
-                  >
-                    <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                    <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
-                  </Pressable>
+                      {/* Confirm Pickup Button: INACTIVE/DISABLED IF PHOTO IS NOT YET THERE */}
+                      <Button
+                        onPress={handleMarkPickedUpAction}
+                        loading={updatingJob}
+                        disabled={updatingJob || !pickupPhotoUri}
+                        variant={!pickupPhotoUri ? 'secondary' : 'primary'}
+                        size="lg"
+                        block
+                        style={[styles.actionJobBtn, !pickupPhotoUri && styles.disabledJobBtn]}
+                        icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={19} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
+                        accessibilityLabel="Mark package as picked up"
+                      >
+                        {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
+                      </Button>
+
+                      <Pressable
+                        onPress={handlePromptCancelOrder}
+                        disabled={updatingJob}
+                        style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Cancel order"
+                      >
+                        <Ionicons name="close-circle-outline" size={15} color="#EF4444" />
+                        <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
+                      </Pressable>
+                    </View>
+                  )}
                 </View>
-              )}
-            </View>
+              </ScrollView>
+            )}
           </View>
         ) : (
           /* ------------------------------------------------------------ */
@@ -1451,14 +1600,14 @@ export default function Home() {
           visible={callModalVisible}
           onClose={() => setCallModalVisible(false)}
           customerName={
-            isPickupStage
-              ? (activeOrder?.customer_name || 'Sender')
+            callTarget === 'sender'
+              ? (activeOrder?.customer_name || activeOrder?.sender_name || 'Sender')
               : (activeOrder?.receiver_name || activeOrder?.customer_name || 'Recipient')
           }
           orderRef={orderRef}
           phone={
-            isPickupStage
-              ? (activeOrder?.customer_phone || activeOrder?.receiver_phone)
+            callTarget === 'sender'
+              ? (activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.receiver_phone)
               : (activeOrder?.receiver_phone || activeOrder?.customer_phone)
           }
           onInAppCall={handleStartInAppCall}
@@ -1974,5 +2123,234 @@ const styles = StyleSheet.create({
   btnPressed: {
     opacity: 0.78,
     transform: [{ scale: 0.98 }],
+  },
+  cardDragHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 8,
+  },
+  collapseTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  collapseToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  collapsedContentWrap: {
+    gap: 8,
+    marginTop: 6,
+  },
+  collapsedMilestoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  collapsedMilestoneText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1E293B',
+    flex: 1,
+  },
+  collapsedActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  bigCallBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  bigCallBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  bigChatBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  bigChatBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
+  openJobNavBtn: {
+    padding: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  expandedScrollArea: {
+    maxHeight: 420,
+  },
+  contactDetailCardSender: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 8,
+    gap: 4,
+  },
+  contactDetailCardRecipient: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 8,
+    gap: 4,
+  },
+  contactDetailCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  contactDetailHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  contactDetailHeaderTitleSender: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#065F46',
+    letterSpacing: 0.5,
+  },
+  contactDetailHeaderTitleRecipient: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#C2410C',
+    letterSpacing: 0.5,
+  },
+  contactPersonName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  contactPersonPhone: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  contactLocationAddress: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  contactInstructionNote: {
+    fontSize: 11.5,
+    fontStyle: 'italic',
+    color: '#64748B',
+    marginTop: 2,
+  },
+  contactDropoffPayNote: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#9A3412',
+    marginTop: 2,
+  },
+  contactCardButtonsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  cardActionBtnCall: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: 8,
+    paddingVertical: 7,
+  },
+  cardActionBtnCallText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#065F46',
+  },
+  cardActionBtnCallOrange: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#FFEDD5',
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    borderRadius: 8,
+    paddingVertical: 7,
+  },
+  cardActionBtnCallTextOrange: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#C2410C',
+  },
+  cardActionBtnChat: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#E0F2FE',
+    borderWidth: 1,
+    borderColor: '#7DD3FC',
+    borderRadius: 8,
+    paddingVertical: 7,
+  },
+  cardActionBtnChatText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+  viewFullJobLink: {
+    paddingVertical: 4,
+  },
+  viewFullJobLinkText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+  disabledJobBtn: {
+    backgroundColor: '#E2E8F0',
+    borderColor: '#CBD5E1',
   },
 });
