@@ -137,6 +137,11 @@ export default function AccountScreen() {
     }
 
     loadProfile();
+    presenceStore.get().then((storedNode) => {
+      if (storedNode) {
+        setState((prev) => (prev.currentNode ? prev : { ...prev, currentNode: storedNode }));
+      }
+    }).catch(() => {});
     return subscribe(setState);
   }, []);
 
@@ -300,9 +305,19 @@ export default function AccountScreen() {
               accessibilityLabel="View service node map"
             >
               <View style={styles.statIconRow}>
-                <Ionicons name="business" size={12} color="#0284C7" />
-                <Text style={[styles.statVal, { color: '#0284C7' }]} numberOfLines={1}>
-                  {state.currentNode?.name || 'checked in'}
+                <Ionicons
+                  name={state.currentNode ? 'business' : 'business-outline'}
+                  size={12}
+                  color={state.currentNode ? '#0284C7' : '#94A3B8'}
+                />
+                <Text
+                  style={[
+                    styles.statVal,
+                    { color: state.currentNode ? '#0284C7' : '#64748B' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {state.currentNode?.name || 'Not checked in'}
                 </Text>
               </View>
               <Text style={styles.statLbl}>SERVICE NODE</Text>

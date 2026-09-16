@@ -51,6 +51,7 @@ import { getDirectionsRoute } from '../lib/directions';
 import { supabase } from '../lib/supabaseClient';
 import { ensureLocationPermission } from '../lib/permissions';
 
+import { fetchActiveNodes } from '../lib/nodes';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -65,9 +66,9 @@ const FALLBACK_REGION = { latitude: 9.0765, longitude: 7.3986, latitudeDelta: 0.
 export const CANCEL_REASONS = ALL_DECLINE_REASONS.map((r) => r.code);
 
 function formatNaira(kobo) {
-  if (kobo == null) return '₦0.00';
-  const val = Number(kobo) / 100;
-  return `₦${val.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (kobo == null || !Number.isFinite(Number(kobo))) return '₦0';
+  const val = Math.round(Number(kobo) / 100);
+  return `₦${val.toLocaleString('en-NG')}`;
 }
 
 function numberOf(...values) {
@@ -136,6 +137,16 @@ export default function ActiveJobScreen() {
   const prevLocationRef = useRef(null);
   const headingRef = useRef(0);
   const insets = useSafeAreaInsets();
+
+  const [nodes, setNodes] = useState([]);
+
+  useEffect(() => {
+    fetchActiveNodes()
+      .then((res) => {
+        if (Array.isArray(res)) setNodes(res);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     session.get().then((sess) => {
@@ -360,9 +371,21 @@ export default function ActiveJobScreen() {
 
   // Consistent order reference across all screens
   const orderRef = formatOrderRef(order);
-  const rawEarning = order?.rider_earning_kobo || (order?.price_kobo ? Math.round(order.price_kobo * 0.8) : 0);
+  const split = calculateOrderSplit(order?.price_kobo || 0);
+  const rawEarning =
+    order?.rider_earning_kobo != null
+      ? order.rider_earning_kobo
+      : split.riderEarningKobo;
 
-  const pickupNodeName = order?.pickup_node_name || order?.node_name || 'Service Node';
+  const matchedNode =
+    nodes.find((n) => n.id === order?.pickup_node_id) ||
+    (state.currentNode?.id === order?.pickup_node_id ? state.currentNode : null);
+  const pickupNodeName =
+    order?.pickup_node_name ||
+    order?.node_name ||
+    matchedNode?.name ||
+    state.currentNode?.name ||
+    'Service Node';
   const pickupAddress = pickupNodeName;
   const dropoffAddress =
     order?.dropoff_address ||

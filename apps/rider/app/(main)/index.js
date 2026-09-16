@@ -59,7 +59,7 @@ import {
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
 import { supabase } from '../../lib/supabaseClient';
-import { getRiderDebtStatus, formatKobo } from '../../lib/payments';
+import { getRiderDebtStatus, formatKobo, calculateOrderSplit } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
 import { ensureLocationPermission, openAppSettings } from '../../lib/permissions';
 
@@ -753,8 +753,11 @@ export default function Home() {
   };
 
   const orderRef = isOnActiveJob ? formatOrderRef(activeOrder) : '';
+  const orderSplit = calculateOrderSplit(activeOrder?.price_kobo || 0);
   const orderEarning = isOnActiveJob
-    ? activeOrder.rider_earning_kobo || Math.round((activeOrder.price_kobo || 0) * 0.8)
+    ? activeOrder.rider_earning_kobo != null
+      ? activeOrder.rider_earning_kobo
+      : orderSplit.riderEarningKobo
     : 0;
   const isFragile = activeOrder?.package_type?.toLowerCase() === 'fragile';
   const isWet = activeOrder?.package_type?.toLowerCase() === 'wet';

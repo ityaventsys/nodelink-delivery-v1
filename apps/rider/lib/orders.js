@@ -66,8 +66,12 @@ export function compactOrderForCache(norm) {
     ref: norm.ref,
     status: norm.status,
     price_kobo: norm.price_kobo,
+    rider_earning_kobo: norm.rider_earning_kobo,
+    estimated_rider_earning_kobo: norm.estimated_rider_earning_kobo,
+    pickup_node_id: norm.pickup_node_id,
     pickup_node_name: norm.pickup_node_name,
     dropoff_address: norm.dropoff_address,
+    dropoff_label: norm.dropoff_label,
     dropoff_zone: norm.dropoff_zone,
     pickup_lat: norm.pickup_lat,
     pickup_lng: norm.pickup_lng,
@@ -437,7 +441,7 @@ export async function fetchActiveOrderForRider(riderId) {
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('*')
+      .select('*, service_nodes:pickup_node_id(id, name)')
       .eq('assigned_rider_id', riderId)
       .in('status', ['assigned', 'picked_up', 'in_transit'])
       .order('created_at', { ascending: false })
@@ -483,6 +487,10 @@ export async function fetchActiveOrderForRider(riderId) {
 export async function acceptOrder(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
 
+  // Find any existing pre-fetched details from openOrders state
+  const { getState } = await import('./riderState');
+  const existingOrder = (getState().openOrders || []).find((o) => o.id === orderId) || getState().activeOrder;
+
   // Call portal RPC (validated against rider session and node check-in)
   const { data, error } = await supabase.rpc('rider_accept_order', {
     p_order_id: orderId,
@@ -492,7 +500,15 @@ export async function acceptOrder(orderId) {
     throw new Error(error.message || 'Could not accept order.');
   }
 
-  return data ? normalizeOrder(data) : { id: orderId, status: 'assigned', accepted_by_rider_at: new Date().toISOString() };
+  const merged = {
+    ...(existingOrder || {}),
+    ...(data && typeof data === 'object' ? data : {}),
+    id: orderId,
+    status: 'assigned',
+    accepted_by_rider_at: new Date().toISOString(),
+  };
+
+  return normalizeOrder(merged);
 }
 
 /**

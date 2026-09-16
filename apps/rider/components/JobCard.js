@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo } from '../lib/payments';
+import { formatKobo, calculateOrderSplit } from '../lib/payments';
 import { formatOrderRef } from '../lib/orders';
 
 function timeAgo(iso) {
@@ -33,19 +33,24 @@ export function JobCard({
   const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   if (!order) return null;
 
+  const split = calculateOrderSplit(order.price_kobo || 0);
   const rawEarning =
     order.rider_earning_kobo != null
       ? order.rider_earning_kobo
-      : order.price_kobo
-        ? Math.round(order.price_kobo * 0.8)
-        : null;
+      : split.riderEarningKobo;
 
   const formattedEarning = rawEarning != null ? formatNaira(rawEarning) : null;
   const pkgType = (order.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
-  const pickupText = order.customer_address || order.pickup_label || order.pickup_address || 'Service Node Pickup';
-  const dropoffText = order.dropoff_label || order.dropoff_address || 'Delivery Destination';
+  const pickupNodeName =
+    order.pickup_node_name ||
+    order.node_name ||
+    order.pickup_label ||
+    order.customer_address ||
+    'Service Node';
+  const pickupText = pickupNodeName;
+  const dropoffText = order.dropoff_address || order.dropoff_label || 'Delivery Destination';
   const shortRef = order.ref || order.order_code || formatOrderRef(order.id);
 
   const isCash =
@@ -268,7 +273,7 @@ export function JobCard({
             <Ionicons name="business" size={14} color="#10B981" />
           </View>
           <View style={styles.routeCopy}>
-            <Text style={[styles.kicker, { color: '#059669' }]}>Pickup (Node / Sender)</Text>
+            <Text style={[styles.kicker, { color: '#059669' }]}>Pickup Node (Order Origin)</Text>
             <Text style={styles.address} numberOfLines={2}>
               {pickupText}
             </Text>
