@@ -3,15 +3,6 @@ import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
 import * as Notifications from 'expo-notifications';
 
-async function getImagePickerSafe() {
-  try {
-    const mod = await import('expo-image-picker');
-    return mod;
-  } catch (_) {
-    return null;
-  }
-}
-
 /**
  * Opens system settings for NodeLink Rider so the user can toggle permissions.
  */
@@ -179,58 +170,22 @@ export async function ensureNotificationPermission({ showDialog = false } = {}) 
  * @param {boolean} [options.showDialog=true]
  * @returns {Promise<boolean>}
  */
-export async function ensureCameraPermission({ showDialog = true } = {}) {
-  try {
-    const ImagePicker = await getImagePickerSafe();
-    if (!ImagePicker?.getCameraPermissionsAsync) {
-      // ImagePicker native module not bundled in current dev client — continue safely
-      return true;
-    }
-    const { status: existingStatus, canAskAgain } = await ImagePicker.getCameraPermissionsAsync();
-    let finalStatus = existingStatus;
-
-    if (existingStatus !== 'granted' && canAskAgain) {
-      const { status } = await ImagePicker.requestCameraPermissionsAsync();
-      finalStatus = status;
-    }
-
-    if (finalStatus !== 'granted') {
-      if (showDialog) {
-        Alert.alert(
-          'Camera Access Required',
-          'NodeLink Rider requires camera access to photograph the initial state of parcels at pickup.\n\nPlease enable Camera permission in Settings.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            {
-              text: 'Open Settings',
-              onPress: openAppSettings,
-            },
-          ]
-        );
-      }
-      return false;
-    }
-
-    return true;
-  } catch (err) {
-    console.warn('[Permissions] ensureCameraPermission error:', err?.message || err);
-    return true;
-  }
+export async function ensureCameraPermission() {
+  return true;
 }
 
 /**
- * Requests all core rider permissions (Location, Notifications, Microphone, Camera)
+ * Requests all core rider permissions (Location, Notifications, Microphone)
  * sequentially at root launch so the user can accept all permissions at once
  * upfront without encountering fragmented permission prompts later.
  *
- * @returns {Promise<{ location: boolean, notifications: boolean, microphone: boolean, camera: boolean }>}
+ * @returns {Promise<{ location: boolean, notifications: boolean, microphone: boolean }>}
  */
 export async function requestAllAppPermissions() {
   const results = {
     location: false,
     notifications: false,
     microphone: false,
-    camera: false,
   };
 
   // 1. Foreground Location (for GPS dispatch, service node detection, navigation)
@@ -270,24 +225,6 @@ export async function requestAllAppPermissions() {
     }
   } catch (err) {
     console.warn('[Permissions] Microphone request error:', err?.message || err);
-  }
-
-  // 4. Camera (for parcel pickup photo verification)
-  try {
-    const ImagePicker = await getImagePickerSafe();
-    if (ImagePicker?.getCameraPermissionsAsync) {
-      const { status: camExisting, canAskAgain: camCanAsk } = await ImagePicker.getCameraPermissionsAsync();
-      if (camExisting === 'granted') {
-        results.camera = true;
-      } else if (camCanAsk) {
-        const { status } = await ImagePicker.requestCameraPermissionsAsync();
-        results.camera = status === 'granted';
-      }
-    } else {
-      results.camera = true;
-    }
-  } catch (err) {
-    console.warn('[Permissions] Camera request error:', err?.message || err);
   }
 
   return results;

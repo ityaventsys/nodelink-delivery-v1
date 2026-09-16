@@ -1,18 +1,8 @@
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
 import { supabase } from './supabaseClient';
-import { ensureCameraPermission } from './permissions';
 
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB bucket limit
-
-async function getImagePickerSafe() {
-  try {
-    const mod = await import('expo-image-picker');
-    return mod;
-  } catch (_) {
-    return null;
-  }
-}
 
 function getFileExtension(uri) {
   if (!uri) return 'jpg';
@@ -41,89 +31,19 @@ function getMimeType(ext) {
 }
 
 /**
- * Launches the device camera (or system picker fallback) to take a photo of the parcel.
+ * Launches the device picker (camera or gallery) to select or photograph the parcel.
+ * Uses DocumentPicker which is compiled into the active development binary.
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function capturePickupPhoto() {
-  const ImagePicker = await getImagePickerSafe();
-
-  if (ImagePicker?.launchCameraAsync) {
-    try {
-      const hasPerm = await ensureCameraPermission({ showDialog: true });
-      if (!hasPerm) return null;
-
-      const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ['images'],
-        quality: 0.85,
-        allowsEditing: false,
-        exif: false,
-      });
-
-      if (result.canceled || !result.assets?.length) {
-        return null;
-      }
-
-      const asset = result.assets[0];
-      const ext = getFileExtension(asset.uri);
-      const mimeType = asset.mimeType || getMimeType(ext);
-
-      return {
-        uri: asset.uri,
-        width: asset.width,
-        height: asset.height,
-        mimeType,
-      };
-    } catch (err) {
-      console.warn('[PickupPhoto] ImagePicker camera failed, falling back to document picker:', err);
-    }
-  }
-
-  // Safe fallback for current dev binaries without ExponentImagePicker compiled
   return selectPickupPhotoFromLibrary();
 }
 
 /**
- * Launches the gallery or document picker so rider can select a photo of the parcel.
+ * Launches the system picker so rider can select or capture a photo of the parcel.
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function selectPickupPhotoFromLibrary() {
-  const ImagePicker = await getImagePickerSafe();
-
-  if (ImagePicker?.launchImageLibraryAsync) {
-    try {
-      const { status, canAskAgain } = await ImagePicker.getMediaLibraryPermissionsAsync();
-      if (status !== 'granted' && canAskAgain) {
-        const res = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (res.status !== 'granted') return null;
-      } else if (status !== 'granted') {
-        return null;
-      }
-
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        quality: 0.85,
-        allowsEditing: false,
-        exif: false,
-      });
-
-      if (!result.canceled && result.assets?.length) {
-        const asset = result.assets[0];
-        const ext = getFileExtension(asset.uri);
-        const mimeType = asset.mimeType || getMimeType(ext);
-
-        return {
-          uri: asset.uri,
-          width: asset.width,
-          height: asset.height,
-          mimeType,
-        };
-      }
-    } catch (err) {
-      console.warn('[PickupPhoto] ImagePicker library failed, falling back to DocumentPicker:', err);
-    }
-  }
-
-  // DocumentPicker fallback (always compiled in current dev binary)
   try {
     const res = await DocumentPicker.getDocumentAsync({
       type: ['image/*'],
