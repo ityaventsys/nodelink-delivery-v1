@@ -364,7 +364,12 @@ export default function ActiveJobScreen() {
 
   const pickupNodeName = order?.pickup_node_name || order?.node_name || 'Service Node';
   const pickupAddress = pickupNodeName;
-  const dropoffAddress = order?.dropoff_label || order?.dropoff_address || 'Delivery Destination';
+  const dropoffAddress =
+    order?.dropoff_address ||
+    order?.dropoff_label ||
+    order?.delivery_address ||
+    order?.destination_address ||
+    'Delivery Destination';
   const recipientName =
     order?.receiver_name ||
     order?.recipient_name ||

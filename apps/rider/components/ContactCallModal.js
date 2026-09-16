@@ -36,7 +36,7 @@ export function ContactCallModal({
 
   const effectiveRecipientName = recipientName || 'Recipient';
   const effectiveRecipientPhone = recipientPhone || '';
-  const effectiveSenderName = senderName || customerName || 'Sender';
+  const effectiveSenderName = senderName || customerName || 'Sender / Merchant';
   const effectiveSenderPhone = senderPhone || phone || '';
 
   const handleStartInApp = (customHandler) => {
@@ -68,7 +68,7 @@ export function ContactCallModal({
       return;
     }
     if (!targetPhone) {
-      Alert.alert('Phone Number', 'Phone number not available for this contact.');
+      Alert.alert('Phone Number Unavailable', 'No phone number is registered for this contact.');
       return;
     }
     onClose?.();
@@ -87,20 +87,21 @@ export function ContactCallModal({
     >
       <Pressable style={styles.backdrop} onPress={onClose}>
         <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+          {/* Top Grabber */}
           <View style={styles.handle} />
 
           {/* Modal Header */}
           <View style={styles.header}>
             <View style={styles.iconCircle}>
-              <Ionicons name="call" size={20} color="#10B981" />
+              <Ionicons name="call" size={20} color="#059669" />
             </View>
             <View style={styles.headerCopy}>
               <Text style={styles.title}>Contact Call Options</Text>
               <Text style={styles.subtitle} numberOfLines={1}>
-                {orderRef ? `Order Ref: #${orderRef}` : 'Call delivery contacts'}
+                {orderRef ? `Active Order: ${orderRef}` : 'Choose contact method'}
               </Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeRoundBtn} hitSlop={10}>
+            <Pressable onPress={onClose} style={styles.closeRoundBtn} hitSlop={12}>
               <Ionicons name="close" size={18} color="#64748B" />
             </Pressable>
           </View>
@@ -109,163 +110,204 @@ export function ContactCallModal({
             {isMultiContactMode ? (
               <>
                 {/* ---------------------------------------------------- */}
-                {/* SECTION 1: RECIPIENT (Cellular Call Only)             */}
+                {/* SECTION 1: RECIPIENT (Direct Cellular Only)           */}
                 {/* ---------------------------------------------------- */}
-                <View style={styles.contactSection}>
+                <View style={styles.contactSectionOrange}>
                   <View style={styles.sectionHeaderRow}>
-                    <Ionicons name="flag" size={14} color="#EA580C" />
-                    <Text style={styles.sectionHeaderTitleRecipient}>
-                      DELIVERY RECIPIENT
-                    </Text>
+                    <View style={styles.sectionBadgeOrange}>
+                      <Ionicons name="flag" size={12} color="#C2410C" />
+                      <Text style={styles.sectionBadgeTextOrange}>DELIVERY RECIPIENT</Text>
+                    </View>
+                    <Text style={styles.sectionSubtitle}>Drop-off destination</Text>
                   </View>
-                  <Text style={styles.contactPersonName}>
-                    👤 {effectiveRecipientName}
-                  </Text>
 
-                  {/* Recipient Direct Cellular SIM Call */}
+                  {/* Person Details Row */}
+                  <View style={styles.personRow}>
+                    <View style={styles.avatarCircleOrange}>
+                      <Ionicons name="person" size={17} color="#EA580C" />
+                    </View>
+                    <View style={styles.personMeta}>
+                      <Text style={styles.personName} numberOfLines={1}>
+                        {effectiveRecipientName}
+                      </Text>
+                      <Text style={styles.personPhone}>
+                        {effectiveRecipientPhone ? `📞 ${effectiveRecipientPhone}` : 'No phone number available'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Action Button: Direct Cellular Call */}
                   <Pressable
-                    style={({ pressed }) => [styles.optionCardOrange, pressed && styles.cardPressed]}
+                    style={({ pressed }) => [styles.actionCardOrange, pressed && styles.cardPressed]}
                     onPress={() => handleCellularDial(effectiveRecipientPhone, onRecipientCellularCall)}
                     accessibilityRole="button"
                     accessibilityLabel={`Call recipient at ${effectiveRecipientPhone}`}
                   >
-                    <View style={[styles.optionIconBox, { backgroundColor: '#FFF7ED', borderColor: '#FED7AA' }]}>
-                      <Ionicons name="phone-portrait-outline" size={20} color="#EA580C" />
+                    <View style={styles.actionIconOrange}>
+                      <Ionicons name="call" size={18} color="#FFFFFF" />
                     </View>
-                    <View style={styles.optionContent}>
-                      <View style={styles.optionTitleRow}>
-                        <Text style={styles.optionTitle}>Direct Cellular Call</Text>
-                        <View style={styles.cellularOnlyBadge}>
-                          <Text style={styles.cellularOnlyBadgeText}>CELLULAR ONLY</Text>
-                        </View>
-                      </View>
-                      <Text style={styles.optionDesc} numberOfLines={1}>
-                        {effectiveRecipientPhone ? `📞 ${effectiveRecipientPhone}` : 'No phone number available'} (opens phone dialer)
-                      </Text>
-                      <Text style={styles.optionSubNote}>
-                        Recipient does not use app; direct cellular call only
+                    <View style={styles.actionInfo}>
+                      <Text style={styles.actionTitle}>Direct Cellular Call</Text>
+                      <Text style={styles.actionDesc}>
+                        Mobile SIM call (recipient has no app)
                       </Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={16} color="#FB923C" />
+                    <View style={styles.callPillOrange}>
+                      <Text style={styles.callPillTextOrange}>Call</Text>
+                      <Ionicons name="arrow-forward" size={13} color="#FFFFFF" />
+                    </View>
                   </Pressable>
                 </View>
 
                 {/* ---------------------------------------------------- */}
-                {/* SECTION 2: SENDER (In-App Call & Cellular Call)       */}
+                {/* SECTION 2: SENDER (In-App Voice + Cellular Call)      */}
                 {/* ---------------------------------------------------- */}
-                <View style={styles.contactSection}>
+                <View style={styles.contactSectionGreen}>
                   <View style={styles.sectionHeaderRow}>
-                    <Ionicons name="business" size={14} color="#059669" />
-                    <Text style={styles.sectionHeaderTitleSender}>
-                      SENDER / SERVICE NODE MERCHANT
-                    </Text>
+                    <View style={styles.sectionBadgeGreen}>
+                      <Ionicons name="business" size={12} color="#047857" />
+                      <Text style={styles.sectionBadgeTextGreen}>SENDER / MERCHANT</Text>
+                    </View>
+                    <Text style={styles.sectionSubtitle}>Pickup origin</Text>
                   </View>
-                  <Text style={styles.contactPersonName}>
-                    🏛️ {effectiveSenderName}
-                  </Text>
 
-                  {/* Sender Option A: Free In-App Voice Call */}
+                  {/* Person Details Row */}
+                  <View style={styles.personRow}>
+                    <View style={styles.avatarCircleGreen}>
+                      <Ionicons name="business" size={17} color="#059669" />
+                    </View>
+                    <View style={styles.personMeta}>
+                      <Text style={styles.personName} numberOfLines={1}>
+                        {effectiveSenderName}
+                      </Text>
+                      <Text style={styles.personPhone}>
+                        {effectiveSenderPhone ? `📞 ${effectiveSenderPhone}` : 'No phone number available'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Sender Action A: Free In-App Voice Call */}
                   <Pressable
-                    style={({ pressed }) => [styles.optionCard, pressed && styles.cardPressed]}
+                    style={({ pressed }) => [styles.actionCardGreen, pressed && styles.cardPressed]}
                     onPress={() => handleStartInApp(onSenderInAppCall)}
                     accessibilityRole="button"
-                    accessibilityLabel="Make free in-app voice call to sender"
+                    accessibilityLabel="Free in-app voice call to sender"
                   >
-                    <View style={[styles.optionIconBox, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
-                      <Ionicons name="call" size={20} color="#10B981" />
+                    <View style={styles.actionIconGreen}>
+                      <Ionicons name="call" size={18} color="#FFFFFF" />
                     </View>
-                    <View style={styles.optionContent}>
-                      <View style={styles.optionTitleRow}>
-                        <Text style={styles.optionTitle}>In-App Voice Call</Text>
+                    <View style={styles.actionInfo}>
+                      <View style={styles.titleWithTag}>
+                        <Text style={styles.actionTitle}>In-App Voice Call</Text>
                         <View style={styles.freeBadge}>
-                          <Text style={styles.freeBadgeText}>FREE • IN-APP</Text>
+                          <Text style={styles.freeBadgeText}>FREE HD</Text>
                         </View>
                       </View>
-                      <Text style={styles.optionDesc}>
-                        Free HD voice call over internet (no airtime charged)
+                      <Text style={styles.actionDesc}>
+                        Free internet call • No airtime charged
                       </Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                    <View style={styles.callPillGreen}>
+                      <Text style={styles.callPillTextGreen}>Call</Text>
+                      <Ionicons name="arrow-forward" size={13} color="#FFFFFF" />
+                    </View>
                   </Pressable>
 
-                  {/* Sender Option B: Direct Cellular Call */}
+                  {/* Sender Action B: Direct Cellular Call */}
                   <Pressable
-                    style={({ pressed }) => [styles.optionCard, pressed && styles.cardPressed]}
+                    style={({ pressed }) => [styles.actionCardBlue, pressed && styles.cardPressed]}
                     onPress={() => handleCellularDial(effectiveSenderPhone, onSenderCellularCall)}
                     accessibilityRole="button"
-                    accessibilityLabel={`Call sender at ${effectiveSenderPhone}`}
+                    accessibilityLabel={`Cellular call to sender at ${effectiveSenderPhone}`}
                   >
-                    <View style={[styles.optionIconBox, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}>
-                      <Ionicons name="phone-portrait-outline" size={20} color="#0284C7" />
+                    <View style={styles.actionIconBlue}>
+                      <Ionicons name="phone-portrait-outline" size={18} color="#FFFFFF" />
                     </View>
-                    <View style={styles.optionContent}>
-                      <View style={styles.optionTitleRow}>
-                        <Text style={styles.optionTitle}>Direct Cellular Call</Text>
+                    <View style={styles.actionInfo}>
+                      <View style={styles.titleWithTag}>
+                        <Text style={styles.actionTitle}>Direct Cellular Call</Text>
                         <View style={styles.simBadge}>
-                          <Text style={styles.simBadgeText}>CELLULAR SIM</Text>
+                          <Text style={styles.simBadgeText}>SIM</Text>
                         </View>
                       </View>
-                      <Text style={styles.optionDesc} numberOfLines={1}>
-                        {effectiveSenderPhone ? `📞 ${effectiveSenderPhone}` : 'No phone number'} (opens phone dialer)
+                      <Text style={styles.actionDesc}>
+                        Standard mobile call via your phone dialer
                       </Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                    <View style={styles.callPillBlue}>
+                      <Text style={styles.callPillTextBlue}>Call</Text>
+                      <Ionicons name="arrow-forward" size={13} color="#0284C7" />
+                    </View>
                   </Pressable>
                 </View>
               </>
             ) : (
               /* Fallback Single Contact Mode */
-              <>
+              <View style={styles.contactSectionGreen}>
+                <View style={styles.personRow}>
+                  <View style={styles.avatarCircleGreen}>
+                    <Ionicons name="person" size={17} color="#059669" />
+                  </View>
+                  <View style={styles.personMeta}>
+                    <Text style={styles.personName} numberOfLines={1}>{customerName}</Text>
+                    <Text style={styles.personPhone}>{phone ? `📞 ${phone}` : 'No phone number'}</Text>
+                  </View>
+                </View>
+
+                {/* Free In-App Call */}
                 <Pressable
-                  style={({ pressed }) => [styles.optionCard, pressed && styles.cardPressed]}
+                  style={({ pressed }) => [styles.actionCardGreen, pressed && styles.cardPressed]}
                   onPress={() => handleStartInApp(onInAppCall)}
                 >
-                  <View style={[styles.optionIconBox, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
-                    <Ionicons name="call" size={20} color="#10B981" />
+                  <View style={styles.actionIconGreen}>
+                    <Ionicons name="call" size={18} color="#FFFFFF" />
                   </View>
-                  <View style={styles.optionContent}>
-                    <View style={styles.optionTitleRow}>
-                      <Text style={styles.optionTitle}>In-App Voice Call</Text>
+                  <View style={styles.actionInfo}>
+                    <View style={styles.titleWithTag}>
+                      <Text style={styles.actionTitle}>In-App Voice Call</Text>
                       <View style={styles.freeBadge}>
-                        <Text style={styles.freeBadgeText}>FREE • IN-APP</Text>
+                        <Text style={styles.freeBadgeText}>FREE HD</Text>
                       </View>
                     </View>
-                    <Text style={styles.optionDesc}>
-                      HD audio call over internet (no airtime charged)
-                    </Text>
+                    <Text style={styles.actionDesc}>Free HD call over internet</Text>
                   </View>
-                  <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                  <View style={styles.callPillGreen}>
+                    <Text style={styles.callPillTextGreen}>Call</Text>
+                    <Ionicons name="arrow-forward" size={13} color="#FFFFFF" />
+                  </View>
                 </Pressable>
 
+                {/* Cellular Call */}
                 {phone ? (
                   <Pressable
-                    style={({ pressed }) => [styles.optionCard, pressed && styles.cardPressed]}
+                    style={({ pressed }) => [styles.actionCardBlue, pressed && styles.cardPressed]}
                     onPress={() => handleCellularDial(phone, onCellularCall)}
                   >
-                    <View style={[styles.optionIconBox, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}>
-                      <Ionicons name="phone-portrait-outline" size={20} color="#0284C7" />
+                    <View style={styles.actionIconBlue}>
+                      <Ionicons name="phone-portrait-outline" size={18} color="#FFFFFF" />
                     </View>
-                    <View style={styles.optionContent}>
-                      <View style={styles.optionTitleRow}>
-                        <Text style={styles.optionTitle}>Direct Cellular Call</Text>
+                    <View style={styles.actionInfo}>
+                      <View style={styles.titleWithTag}>
+                        <Text style={styles.actionTitle}>Direct Cellular Call</Text>
                         <View style={styles.simBadge}>
-                          <Text style={styles.simBadgeText}>CELLULAR SIM</Text>
+                          <Text style={styles.simBadgeText}>SIM</Text>
                         </View>
                       </View>
-                      <Text style={styles.optionDesc} numberOfLines={1}>
-                        {phone} (opens phone dialer)
-                      </Text>
+                      <Text style={styles.actionDesc}>Standard cellular call</Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                    <View style={styles.callPillBlue}>
+                      <Text style={styles.callPillTextBlue}>Call</Text>
+                      <Ionicons name="arrow-forward" size={13} color="#0284C7" />
+                    </View>
                   </Pressable>
                 ) : null}
-              </>
+              </View>
             )}
           </ScrollView>
 
-          {/* Cancel Button */}
+          {/* Dismiss Button */}
           <Pressable onPress={onClose} style={({ pressed }) => [styles.cancelBtn, pressed && styles.cardPressed]}>
-            <Text style={styles.cancelBtnText}>Cancel</Text>
+            <Text style={styles.cancelBtnText}>Dismiss</Text>
           </Pressable>
         </Pressable>
       </Pressable>
@@ -276,35 +318,44 @@ export function ContactCallModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     justifyContent: 'flex-end',
   },
   sheet: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: spacing.lg,
-    paddingBottom: 36,
-    maxHeight: '85%',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 32,
+    maxHeight: '88%',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+    elevation: 20,
   },
   handle: {
     width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#E2E8F0',
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: '#CBD5E1',
     alignSelf: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    marginBottom: 14,
+    marginBottom: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   iconCircle: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
@@ -317,10 +368,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 17,
     fontWeight: '800',
-    color: colors.charcoal,
+    color: '#0F172A',
+    letterSpacing: -0.2,
   },
   subtitle: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: '#64748B',
     marginTop: 2,
     fontWeight: '500',
@@ -334,95 +386,258 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   scrollArea: {
-    maxHeight: 460,
+    maxHeight: 480,
   },
-  contactSection: {
+
+  /* Recipient Section */
+  contactSectionOrange: {
     marginBottom: 14,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFBF5',
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: '#FED7AA',
   },
+  sectionBadgeOrange: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFEDD5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+  },
+  sectionBadgeTextOrange: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#C2410C',
+    letterSpacing: 0.5,
+  },
+
+  /* Sender Section */
+  contactSectionGreen: {
+    marginBottom: 14,
+    backgroundColor: '#F8FCFA',
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: '#BBF7D0',
+  },
+  sectionBadgeGreen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+  },
+  sectionBadgeTextGreen: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#047857',
+    letterSpacing: 0.5,
+  },
+
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 4,
-  },
-  sectionHeaderTitleRecipient: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#EA580C',
-    letterSpacing: 0.5,
-  },
-  sectionHeaderTitleSender: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#059669',
-    letterSpacing: 0.5,
-  },
-  contactPersonName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0F172A',
+    justifyContent: 'space-between',
     marginBottom: 10,
   },
-  optionCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 11,
-    marginBottom: 8,
-    borderWidth: 1.5,
-    borderColor: '#E2E8F0',
-    gap: 10,
+  sectionSubtitle: {
+    fontSize: 11,
+    color: '#94A3B8',
+    fontWeight: '600',
   },
-  optionCardOrange: {
+
+  /* Person info */
+  personRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  avatarCircleOrange: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#FFEDD5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarCircleGreen: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  personMeta: {
+    flex: 1,
+  },
+  personName: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  personPhone: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+    marginTop: 1,
+  },
+
+  /* Action Cards */
+  actionCardOrange: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    padding: 11,
-    marginBottom: 4,
+    padding: 12,
     borderWidth: 1.5,
     borderColor: '#FED7AA',
     gap: 10,
+    shadowColor: '#EA580C',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
   },
-  cardPressed: {
-    opacity: 0.75,
-    transform: [{ scale: 0.99 }],
-  },
-  optionIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+  actionIconOrange: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: '#EA580C',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
   },
-  optionContent: {
+  callPillOrange: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EA580C',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  callPillTextOrange: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+
+  actionCardGreen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1.5,
+    borderColor: '#A7F3D0',
+    gap: 10,
+    shadowColor: '#059669',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  actionIconGreen: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: '#059669',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  callPillGreen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#059669',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  callPillTextGreen: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+
+  actionCardBlue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1.5,
+    borderColor: '#BAE6FD',
+    gap: 10,
+  },
+  actionIconBlue: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: '#0284C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  callPillBlue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F0F9FF',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+  },
+  callPillTextBlue: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0284C7',
+  },
+
+  actionInfo: {
     flex: 1,
   },
-  optionTitleRow: {
+  titleWithTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    flexWrap: 'wrap',
   },
-  optionTitle: {
+  actionTitle: {
     fontSize: 13.5,
     fontWeight: '700',
-    color: colors.charcoal,
+    color: '#0F172A',
   },
+  actionDesc: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+
   freeBadge: {
     backgroundColor: '#DCFCE7',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
     borderWidth: 1,
-    borderColor: '#BBF7D0',
+    borderColor: '#86EFAC',
   },
   freeBadgeText: {
     fontSize: 9,
@@ -431,50 +646,30 @@ const styles = StyleSheet.create({
   },
   simBadge: {
     backgroundColor: '#EFF6FF',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
     borderWidth: 1,
     borderColor: '#BFDBFE',
   },
   simBadgeText: {
     fontSize: 9,
-    fontWeight: '700',
+    fontWeight: '800',
     color: '#0284C7',
   },
-  cellularOnlyBadge: {
-    backgroundColor: '#FFF7ED',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#FFEDD5',
+
+  cardPressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.985 }],
   },
-  cellularOnlyBadgeText: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: '#C2410C',
-  },
-  optionDesc: {
-    fontSize: 11.5,
-    color: '#475569',
-    marginTop: 2,
-  },
-  optionSubNote: {
-    fontSize: 10.5,
-    color: '#94A3B8',
-    marginTop: 2,
-    fontStyle: 'italic',
-  },
+
   cancelBtn: {
     paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#F1F5F9',
     borderRadius: 14,
-    marginTop: 8,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    marginTop: 10,
   },
   cancelBtnText: {
     fontSize: 14,

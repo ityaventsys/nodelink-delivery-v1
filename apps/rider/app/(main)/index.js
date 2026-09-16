@@ -785,11 +785,17 @@ export default function Home() {
     activeOrder?.recipient_phone ||
     activeOrder?.dropoff_contact_phone ||
     '';
-  const dropoffLabel = activeOrder?.dropoff_label || 'Delivery Destination';
+  const dropoffAddress =
+    activeOrder?.dropoff_address ||
+    activeOrder?.dropoff_label ||
+    activeOrder?.delivery_address ||
+    activeOrder?.destination_address ||
+    'Delivery Destination';
+  const dropoffLabel = dropoffAddress;
   const targetAddress = isOnActiveJob
     ? activeOrder.status === 'assigned'
       ? pickupLabel
-      : dropoffLabel
+      : dropoffAddress
     : '';
 
   return (
@@ -1129,12 +1135,18 @@ export default function Home() {
                   {pickupNodeName}
                 </Text>
               </View>
-              <View style={styles.compactRouteLine}>
-                <Ionicons name="flag" size={14} color="#EA580C" />
-                <Text style={styles.compactRouteLabel}>Deliver To:</Text>
-                <Text style={styles.compactRouteValue} numberOfLines={1}>
-                  {recipientName ? <Text style={{ fontWeight: '700', color: '#0F172A' }}>{recipientName} • </Text> : null}
-                  {dropoffLabel}
+              <View style={styles.compactDeliverToBlock}>
+                <View style={styles.compactDeliverToHeaderRow}>
+                  <Ionicons name="flag" size={14} color="#EA580C" />
+                  <Text style={styles.compactRouteLabel}>Deliver To:</Text>
+                  {recipientName ? (
+                    <Text style={styles.compactRecipientName} numberOfLines={1}>
+                      {recipientName}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={styles.compactDeliverToFullAddress}>
+                  {dropoffAddress}
                 </Text>
               </View>
             </View>
@@ -1147,7 +1159,7 @@ export default function Home() {
                 accessibilityRole="button"
                 accessibilityLabel="Call contacts"
               >
-                <Ionicons name="call" size={16} color="#065F46" />
+                <Ionicons name="call" size={15} color="#065F46" />
                 <Text style={styles.compactCallBtnText}>Call</Text>
               </Pressable>
 
@@ -1157,7 +1169,7 @@ export default function Home() {
                 accessibilityRole="button"
                 accessibilityLabel="Chat with sender"
               >
-                <Ionicons name="chatbubble-ellipses" size={16} color="#0369A1" />
+                <Ionicons name="chatbubble-ellipses" size={15} color="#0369A1" />
                 <Text style={styles.compactChatBtnText}>Chat</Text>
               </Pressable>
 
@@ -1167,8 +1179,15 @@ export default function Home() {
                 accessibilityRole="button"
                 accessibilityLabel="View active job details in Jobs console"
               >
-                <Ionicons name="navigate-circle" size={18} color="#FFFFFF" />
-                <Text style={styles.compactDetailsBtnText}>View Details →</Text>
+                <Ionicons name="arrow-forward-circle" size={16} color="#FFFFFF" />
+                <Text
+                  style={styles.compactDetailsBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  View Details →
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -1883,45 +1902,47 @@ const styles = StyleSheet.create({
   compactControlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
+    gap: 7,
+    marginTop: 6,
   },
   compactCallBtn: {
-    flex: 1,
+    flex: 0.85,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 4,
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
     borderRadius: 10,
     paddingVertical: 9,
+    paddingHorizontal: 4,
   },
   compactCallBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#065F46',
   },
   compactChatBtn: {
-    flex: 1,
+    flex: 0.85,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 4,
     backgroundColor: '#F0F9FF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
     borderRadius: 10,
     paddingVertical: 9,
+    paddingHorizontal: 4,
   },
   compactChatBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#0369A1',
   },
   compactDetailsBtn: {
-    flex: 1.25,
+    flex: 1.45,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1929,11 +1950,36 @@ const styles = StyleSheet.create({
     backgroundColor: '#059669',
     borderRadius: 10,
     paddingVertical: 9,
+    paddingHorizontal: 6,
   },
   compactDetailsBtnText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  compactDeliverToBlock: {
+    marginTop: 3,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  compactDeliverToHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compactRecipientName: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  compactDeliverToFullAddress: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: '#334155',
+    lineHeight: 17,
+    marginTop: 2,
+    paddingLeft: 20,
   },
   openJobNavBtn: {
     padding: 4,
