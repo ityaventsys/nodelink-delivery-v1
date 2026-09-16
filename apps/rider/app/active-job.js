@@ -1046,90 +1046,38 @@ export default function ActiveJobScreen() {
             </Text>
           </View>
 
-          {/* Target Location Row */}
-          <View style={styles.targetRow}>
-            <View
-              style={[
-                styles.targetIconBox,
-                isAssigned ? styles.targetIconGreen : styles.targetIconOrange,
-              ]}
-            >
-              <Ionicons
-                name={isAssigned ? 'business' : 'flag'}
-                size={16}
-                color="#FFF"
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.targetLabelRow}>
-                <Text style={[styles.targetLabel, { color: isAssigned ? '#059669' : '#EA580C' }]}>
-                  {targetLabel}
-                </Text>
-                {isAssigned ? (
-                  <View style={styles.ratingBadge}>
-                    <Ionicons name="star" size={10} color="#F59E0B" />
-                    <Text style={styles.ratingBadgeText}>{customerRating}</Text>
-                  </View>
-                ) : null}
+          {/* Route Details: Pickup Node (Order Origin), Sender/Merchant, Recipient */}
+          <View style={styles.expandedRouteBox}>
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="business" size={15} color="#10B981" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Pickup Node (Order Origin):</Text>
+                <Text style={styles.expandedRouteText}>{pickupNodeName}</Text>
               </View>
-
-              <Text style={styles.targetAddress} numberOfLines={2}>
-                {targetAddress}
-              </Text>
-
-              <Text style={styles.targetSubNote} numberOfLines={2}>
-                {isAssigned
-                  ? `Pickup Node: ${pickupNodeName} • Sender: ${senderName}${senderPhone ? ` (${senderPhone})` : ''}`
-                  : `Recipient: ${recipientName}${receiverPhone ? ` (${receiverPhone})` : ''}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
-              </Text>
+            </View>
+            <View style={styles.expandedRouteDivider} />
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="person" size={15} color="#059669" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Sender / Merchant:</Text>
+                <Text style={styles.expandedRouteText}>
+                  {senderName}{senderPhone ? ` (📞 ${senderPhone})` : ''}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.expandedRouteDivider} />
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="flag" size={15} color="#EA580C" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Recipient & Delivery Destination:</Text>
+                <Text style={[styles.expandedRouteText, { fontWeight: '800', color: '#0F172A' }]}>
+                  👤 {recipientName}{receiverPhone ? ` (📞 ${receiverPhone})` : ''}
+                </Text>
+                <Text style={styles.expandedRouteText}>📍 {dropoffAddress}</Text>
+              </View>
             </View>
           </View>
 
-          {/* Expandable Route Details Toggle */}
-          <Pressable
-            onPress={() => setShowFullAddresses((prev) => !prev)}
-            style={styles.expandTogglePress}
-            hitSlop={8}
-          >
-            <Text style={styles.expandToggleText}>
-              {showFullAddresses ? 'Hide full route details' : 'View both pickup & dropoff addresses'}
-            </Text>
-            <Ionicons
-              name={showFullAddresses ? 'chevron-up' : 'chevron-down'}
-              size={14}
-              color={colors.green}
-            />
-          </Pressable>
-
-          {/* Expanded Route Details when opened */}
-          {showFullAddresses ? (
-            <View style={styles.expandedRouteBox}>
-              <View style={styles.expandedRouteItem}>
-                <Ionicons name="business" size={14} color="#10B981" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Pickup Node (Order Origin):</Text>
-                  <Text style={styles.expandedRouteText}>{pickupNodeName}</Text>
-                </View>
-              </View>
-              <View style={styles.expandedRouteDivider} />
-              <View style={styles.expandedRouteItem}>
-                <Ionicons name="person" size={14} color="#059669" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Sender / Merchant:</Text>
-                  <Text style={styles.expandedRouteText}>{senderName}{senderPhone ? ` (📞 ${senderPhone})` : ''}</Text>
-                </View>
-              </View>
-              <View style={styles.expandedRouteDivider} />
-              <View style={styles.expandedRouteItem}>
-                <Ionicons name="flag" size={14} color="#EA580C" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Recipient & Delivery Destination:</Text>
-                  <Text style={[styles.expandedRouteText, { fontWeight: '800', color: '#0F172A' }]}>👤 {recipientName}{receiverPhone ? ` (📞 ${receiverPhone})` : ''}</Text>
-                  <Text style={styles.expandedRouteText}>📍 {dropoffAddress}</Text>
-                </View>
-              </View>
-            </View>
-          ) : null}
 
           {/* Package Specs & Photo Thumbnail */}
           <View style={styles.metaRow}>

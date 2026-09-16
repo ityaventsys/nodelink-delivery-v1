@@ -142,7 +142,6 @@ export default function Home() {
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
-  const [isCardCollapsed, setIsCardCollapsed] = useState(true);
   const [callTarget, setCallTarget] = useState('sender');
 
   const mapRef = useRef(null);
@@ -1087,371 +1086,175 @@ export default function Home() {
           /* SCENARIO 1: ACTIVE ORDER CONTROL CARD                        */
           /* ------------------------------------------------------------ */
           <View style={[styles.bottomStatusCard, styles.activeJobCard]}>
-            {/* 1. Drag Capsule & Collapsible Header Toggle */}
-            <Pressable
-              onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
-                setIsCardCollapsed((prev) => !prev);
-              }}
-              style={styles.cardCollapseHeaderPress}
-              hitSlop={8}
-            >
-              <View style={styles.cardDragHandle} />
+            <View style={styles.cardDragHandle} />
 
-              <View style={styles.activeJobHeaderRow}>
-                <View style={styles.activeJobBadgeCol}>
-                  <View
+            {/* Header: Stage Pill, Ref, and Earning */}
+            <View style={styles.activeJobHeaderRow}>
+              <View style={styles.activeJobBadgeCol}>
+                <View
+                  style={[
+                    styles.jobStagePill,
+                    activeOrder.status === 'in_transit'
+                      ? styles.jobStageGreen
+                      : activeOrder.status === 'picked_up'
+                      ? styles.jobStageBlue
+                      : styles.jobStageOrange,
+                  ]}
+                >
+                  <View style={styles.pulseDotInner} />
+                  <Text style={styles.jobStagePillText}>
+                    {activeOrder.status === 'in_transit'
+                      ? 'IN TRANSIT'
+                      : activeOrder.status === 'picked_up'
+                      ? 'PACKAGE PICKED UP'
+                      : 'HEADING TO PICKUP'}
+                  </Text>
+                </View>
+                <Text style={styles.activeJobRefText}>{orderRef}</Text>
+              </View>
+
+              <View style={styles.activeJobEarnBadge}>
+                <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
+                <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
+              </View>
+            </View>
+
+            {/* Stepper Milestone Visualizer */}
+            <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 4 }} />
+
+            {/* Route Summary: Pickup Node & Deliver To Address */}
+            <View style={styles.compactRouteStack}>
+              <View style={styles.compactRouteLine}>
+                <Ionicons name="business" size={14} color="#059669" />
+                <Text style={styles.compactRouteLabel}>Pickup Node:</Text>
+                <Text style={styles.compactRouteValue} numberOfLines={1}>
+                  {pickupNodeName}
+                </Text>
+              </View>
+              <View style={styles.compactRouteLine}>
+                <Ionicons name="flag" size={14} color="#EA580C" />
+                <Text style={styles.compactRouteLabel}>Deliver To:</Text>
+                <Text style={styles.compactRouteValue} numberOfLines={1}>
+                  {recipientName ? <Text style={{ fontWeight: '700', color: '#0F172A' }}>{recipientName} • </Text> : null}
+                  {dropoffLabel}
+                </Text>
+              </View>
+            </View>
+
+            {/* Primary Milestone Action Button */}
+            <View style={styles.compactActionArea}>
+              {activeOrder.status === 'in_transit' ? (
+                <Button
+                  onPress={handleOpenActiveJob}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.actionJobBtn}
+                  icon={<Ionicons name="checkmark-done-circle" size={18} color="#FFF" />}
+                  accessibilityLabel="Complete delivery"
+                >
+                  Complete Delivery (Enter PIN)
+                </Button>
+              ) : activeOrder.status === 'picked_up' ? (
+                <Button
+                  onPress={handleStartTripAction}
+                  loading={updatingJob}
+                  disabled={updatingJob}
+                  variant="primary"
+                  size="md"
+                  block
+                  style={styles.actionJobBtn}
+                  icon={<Ionicons name="navigate" size={18} color="#FFF" />}
+                  accessibilityLabel="Start trip to delivery destination"
+                >
+                  Start Trip
+                </Button>
+              ) : (
+                <View style={{ width: '100%' }}>
+                  {/* Photo Prompt Row */}
+                  <Pressable
+                    onPress={() => {
+                      setPickupPhotoError('');
+                      setPickupPhotoModalVisible(true);
+                    }}
                     style={[
-                      styles.jobStagePill,
-                      activeOrder.status === 'in_transit'
-                        ? styles.jobStageGreen
-                        : activeOrder.status === 'picked_up'
-                        ? styles.jobStageBlue
-                        : styles.jobStageOrange,
+                      styles.homePhotoPromptRow,
+                      pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
+                      pickupPhotoError ? styles.homePhotoPromptRowError : null,
                     ]}
                   >
-                    <View style={styles.pulseDotInner} />
-                    <Text style={styles.jobStagePillText}>
-                      {activeOrder.status === 'in_transit'
-                        ? 'IN TRANSIT'
-                        : activeOrder.status === 'picked_up'
-                        ? 'PACKAGE PICKED UP'
-                        : 'HEADING TO PICKUP'}
-                    </Text>
-                  </View>
-                  <Text style={styles.activeJobRefText}>{orderRef}</Text>
-                </View>
-
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View style={styles.activeJobEarnBadge}>
-                    <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
-                    <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
-                  </View>
-                  <View style={styles.collapseTogglePill}>
-                    <Ionicons
-                      name={isCardCollapsed ? 'chevron-up' : 'chevron-down'}
-                      size={15}
-                      color="#475569"
-                    />
-                    <Text style={styles.collapseToggleText}>
-                      {isCardCollapsed ? 'Details' : 'Collapse'}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </Pressable>
-
-            {/* SCENARIO A: COLLAPSED MODE (Full Map View + Essential Milestone & Big Contact Buttons) */}
-            {isCardCollapsed ? (
-              <View style={styles.collapsedContentWrap}>
-                <View style={styles.collapsedInfoStack}>
-                  <View style={styles.collapsedLineItem}>
-                    <Ionicons name="business" size={14} color="#059669" />
-                    <Text style={styles.collapsedLineLabel}>Pickup Node:</Text>
-                    <Text style={styles.collapsedLineValue} numberOfLines={1}>
-                      {pickupNodeName}
-                    </Text>
-                  </View>
-                  <View style={styles.collapsedLineItem}>
-                    <Ionicons name="flag" size={14} color="#EA580C" />
-                    <Text style={styles.collapsedLineLabel}>Deliver To:</Text>
-                    <Text style={styles.collapsedLineValue} numberOfLines={1}>
-                      <Text style={{ fontWeight: '700', color: '#0F172A' }}>{recipientName}</Text>
-                      {' • '}{dropoffLabel}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Generous Thumb-Friendly Call, Chat & Details Action Row */}
-                <View style={styles.collapsedActionRow}>
-                  <Pressable
-                    onPress={() => setCallModalVisible(true)}
-                    style={({ pressed }) => [styles.bigCallBtn, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Call delivery contacts"
-                  >
-                    <Ionicons name="call" size={18} color="#065F46" />
-                    <Text style={styles.bigCallBtnText}>Call Contacts</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={handleChatContact}
-                    style={({ pressed }) => [styles.bigChatBtn, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Chat with sender"
-                  >
-                    <Ionicons name="chatbubble-ellipses" size={18} color="#0369A1" />
-                    <Text style={styles.bigChatBtnText}>Chat</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setIsCardCollapsed(false)}
-                    style={({ pressed }) => [styles.detailsExpandBtn, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Expand details"
-                  >
-                    <Ionicons name="chevron-up" size={16} color="#0284C7" />
-                    <Text style={styles.detailsExpandBtnText}>Details</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
-              /* SCENARIO B: EXPANDED MODE (Full Detailed Delivery Card Matching active-job.js) */
-              <ScrollView
-                style={styles.expandedScrollArea}
-                showsVerticalScrollIndicator={false}
-                nestedScrollEnabled
-              >
-                {/* 3-Stage Milestone Stepper */}
-                <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 6 }} />
-
-                {/* Payment Method Badge: COD vs Online Paid */}
-                <View style={[styles.activeJobPaymentRow, isCash ? styles.activeJobPayCod : styles.activeJobPayOnline]}>
-                  <Ionicons
-                    name={isCash ? 'cash-outline' : 'card-outline'}
-                    size={14}
-                    color={isCash ? '#B45309' : '#0369A1'}
-                  />
-                  <Text style={[styles.activeJobPayText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
-                    {isCash
-                      ? `COD (Cash on Delivery) • Collect ${formatNaira(activeOrder.price_kobo)} cash`
-                      : 'Prepaid Online • No cash collection'}
-                  </Text>
-                </View>
-
-                {/* SENDER & PICKUP NODE CARD (Clean, no stall clutter!) */}
-                <View style={styles.contactDetailCardSender}>
-                  <View style={styles.contactDetailCardHeader}>
-                    <View style={styles.contactDetailHeaderLeft}>
-                      <Ionicons name="business" size={15} color="#059669" />
-                      <Text style={styles.contactDetailHeaderTitleSender}>SENDER & PICKUP NODE</Text>
-                    </View>
-                    <View style={styles.ratingBadgeSmall}>
-                      <Ionicons name="star" size={10} color="#F59E0B" />
-                      <Text style={styles.ratingBadgeSmallText}>{customerRating}</Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.contactPersonName}>{senderName}</Text>
-                  <Text style={styles.contactPersonPhone}>
-                    {senderPhone ? `📞 ${senderPhone}` : '📞 Contact via in-app call or chat'}
-                  </Text>
-                  <View style={styles.pickupNodeDetailBox}>
-                    <Ionicons name="business-outline" size={15} color="#065F46" />
-                    <Text style={styles.pickupNodeNameLabel}>
-                      Pickup Node: <Text style={{ fontWeight: '800', color: '#065F46' }}>{pickupNodeName}</Text>
-                    </Text>
-                  </View>
-                  {senderInstructions ? (
-                    <Text style={styles.contactInstructionNote}>📝 Instructions: {senderInstructions}</Text>
-                  ) : null}
-
-                  {/* Sender Contact Actions: In-App Voice & Cellular SIM & Chat */}
-                  <View style={styles.contactCardButtonsRow}>
-                    <Pressable
-                      onPress={handleStartInAppCall}
-                      style={({ pressed }) => [styles.cardActionBtnCall, pressed && styles.btnPressed]}
-                      hitSlop={6}
-                    >
-                      <Ionicons name="call" size={14} color="#059669" />
-                      <Text style={styles.cardActionBtnCallText}>In-App Voice</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={handleStartCellularCallSender}
-                      style={({ pressed }) => [styles.cardActionBtnCellular, pressed && styles.btnPressed]}
-                      hitSlop={6}
-                    >
-                      <Ionicons name="phone-portrait-outline" size={14} color="#0284C7" />
-                      <Text style={styles.cardActionBtnCellularText}>Cellular Call</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={handleChatContact}
-                      style={({ pressed }) => [styles.cardActionBtnChat, pressed && styles.btnPressed]}
-                      hitSlop={6}
-                    >
-                      <Ionicons name="chatbubble-ellipses" size={14} color="#0284C7" />
-                      <Text style={styles.cardActionBtnChatText}>Chat</Text>
-                    </Pressable>
-                  </View>
-                </View>
-
-                {/* RECIPIENT & DELIVERY DESTINATION CARD (Prominent!) */}
-                <View style={styles.contactDetailCardRecipient}>
-                  <View style={styles.contactDetailCardHeader}>
-                    <View style={styles.contactDetailHeaderLeft}>
-                      <Ionicons name="flag" size={15} color="#EA580C" />
-                      <Text style={styles.contactDetailHeaderTitleRecipient}>RECIPIENT & DELIVERY DESTINATION</Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.contactPersonName}>👤 {recipientName}</Text>
-                  <Text style={styles.contactPersonPhone}>
-                    {recipientPhone ? `📞 ${recipientPhone}` : '📞 Recipient phone on order file'}
-                  </Text>
-                  <Text style={styles.contactLocationAddress}>🏁 {dropoffLabel}</Text>
-                  <Text style={styles.contactDropoffPayNote}>
-                    {isCash
-                      ? `💵 Collect ${formatNaira(activeOrder.price_kobo)} cash from recipient at dropoff`
-                      : '💳 Prepaid Online • Hand over parcel to recipient'}
-                  </Text>
-
-                  {/* Recipient Contact Action: Always Visible! Direct Cellular Call Only! */}
-                  <View style={styles.contactCardButtonsRow}>
-                    <Pressable
-                      onPress={handleStartCellularCallRecipient}
-                      style={({ pressed }) => [styles.cardActionBtnCallOrange, pressed && styles.btnPressed]}
-                      hitSlop={6}
-                    >
-                      <Ionicons name="phone-portrait-outline" size={15} color="#C2410C" />
-                      <Text style={styles.cardActionBtnCallTextOrange}>Call Recipient (Cellular SIM)</Text>
-                    </Pressable>
-                  </View>
-                </View>
-
-                {/* Package Specs Badge Row */}
-                <View style={styles.activeJobMetaRow}>
-                  <View style={[styles.packageMiniBadge, isFragile && styles.pkgFragile]}>
-                    <Ionicons
-                      name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
-                      size={13}
-                      color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
-                    />
-                    <Text style={[styles.packageMiniText, isFragile && { color: '#B45309' }]}>
-                      {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
-                      {activeOrder.package_weight_kg ? ` • ${activeOrder.package_weight_kg}kg` : ''}
-                    </Text>
-                  </View>
-
-                  <Pressable
-                    onPress={handleOpenActiveJob}
-                    style={styles.viewFullJobLink}
-                    hitSlop={6}
-                  >
-                    <Text style={styles.viewFullJobLinkText}>Full Job Screen →</Text>
-                  </Pressable>
-                </View>
-
-                {/* Primary Order Action Area */}
-                <View style={styles.activeJobActionArea}>
-                  {activeOrder.status === 'in_transit' ? (
-                    <View style={styles.pickupActionButtonsCol}>
-                      <Button
-                        onPress={handleOpenActiveJob}
-                        variant="primary"
-                        size="lg"
-                        block
-                        style={styles.actionJobBtn}
-                        icon={<Ionicons name="checkmark-done-circle" size={20} color="#FFF" />}
-                        accessibilityLabel="Complete delivery"
-                      >
-                        Complete Delivery
-                      </Button>
-
-                      <Pressable
-                        onPress={handleOpenActiveJob}
-                        style={({ pressed }) => [styles.issueAcceptedPress, pressed && styles.btnPressed]}
-                        accessibilityRole="button"
-                        accessibilityLabel="Report delivery issue"
-                      >
-                        <Ionicons name="alert-circle-outline" size={15} color="#D97706" />
-                        <Text style={styles.issueAcceptedLinkText}>Can't meet receiver? Report issue</Text>
-                      </Pressable>
-                    </View>
-                  ) : activeOrder.status === 'picked_up' ? (
-                    <View style={styles.pickupActionButtonsCol}>
-                      <Button
-                        onPress={handleStartTripAction}
-                        loading={updatingJob}
-                        disabled={updatingJob}
-                        variant="primary"
-                        size="lg"
-                        block
-                        style={styles.actionJobBtn}
-                        icon={<Ionicons name="navigate" size={19} color="#FFF" />}
-                        accessibilityLabel="Start trip to delivery destination"
-                      >
-                        Start Trip
-                      </Button>
-
-                      <Pressable
-                        onPress={handlePromptCancelOrder}
-                        disabled={updatingJob}
-                        style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
-                        accessibilityRole="button"
-                        accessibilityLabel="Cancel order"
-                      >
-                        <Ionicons name="close-circle-outline" size={15} color="#EF4444" />
-                        <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <View style={styles.pickupActionButtonsCol}>
-                      {/* Photo Prompt Row */}
-                      <Pressable
-                        onPress={() => {
-                          setPickupPhotoError('');
-                          setPickupPhotoModalVisible(true);
-                        }}
+                    <View style={styles.homePhotoPromptLeft}>
+                      <Ionicons
+                        name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
+                        size={15}
+                        color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
+                      />
+                      <Text
                         style={[
-                          styles.homePhotoPromptRow,
-                          pickupPhotoUri ? styles.homePhotoPromptRowReady : null,
-                          pickupPhotoError ? styles.homePhotoPromptRowError : null,
+                          styles.homePhotoPromptText,
+                          pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
+                          pickupPhotoError ? { color: '#DC2626' } : null,
                         ]}
+                        numberOfLines={1}
                       >
-                        <View style={styles.homePhotoPromptLeft}>
-                          <Ionicons
-                            name={pickupPhotoUri ? 'checkmark-circle' : 'camera'}
-                            size={16}
-                            color={pickupPhotoUri ? '#10B981' : pickupPhotoError ? '#DC2626' : '#059669'}
-                          />
-                          <Text
-                            style={[
-                              styles.homePhotoPromptText,
-                              pickupPhotoUri ? { color: '#065F46', fontWeight: '700' } : null,
-                              pickupPhotoError ? { color: '#DC2626' } : null,
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {pickupPhotoUri ? 'Parcel photo attached ✓' : pickupPhotoError || 'Photo required: snap item first'}
-                          </Text>
-                        </View>
-                        <Text style={styles.homePhotoPromptAction}>
-                          {pickupPhotoUri ? 'Retake' : 'Snap Photo'}
-                        </Text>
-                      </Pressable>
-
-                      {/* Confirm Pickup Button: INACTIVE/DISABLED IF PHOTO IS NOT YET THERE */}
-                      <Button
-                        onPress={handleMarkPickedUpAction}
-                        loading={updatingJob}
-                        disabled={updatingJob || !pickupPhotoUri}
-                        variant={!pickupPhotoUri ? 'secondary' : 'primary'}
-                        size="lg"
-                        block
-                        style={[styles.actionJobBtn, !pickupPhotoUri && styles.disabledJobBtn]}
-                        icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={19} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
-                        accessibilityLabel="Mark package as picked up"
-                      >
-                        {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
-                      </Button>
-
-                      <Pressable
-                        onPress={handlePromptCancelOrder}
-                        disabled={updatingJob}
-                        style={({ pressed }) => [styles.cancelAcceptedPress, pressed && styles.btnPressed]}
-                        accessibilityRole="button"
-                        accessibilityLabel="Cancel order"
-                      >
-                        <Ionicons name="close-circle-outline" size={15} color="#EF4444" />
-                        <Text style={styles.cancelAcceptedLinkText}>Cancel Order</Text>
-                      </Pressable>
+                        {pickupPhotoUri ? 'Parcel photo attached ✓' : pickupPhotoError || 'Photo required: snap item first'}
+                      </Text>
                     </View>
-                  )}
+                    <Text style={styles.homePhotoPromptAction}>
+                      {pickupPhotoUri ? 'Retake' : 'Snap Photo'}
+                    </Text>
+                  </Pressable>
+
+                  {/* Confirm Pickup Button: Inactive until photo is ready */}
+                  <Button
+                    onPress={handleMarkPickedUpAction}
+                    loading={updatingJob}
+                    disabled={updatingJob || !pickupPhotoUri}
+                    variant={!pickupPhotoUri ? 'secondary' : 'primary'}
+                    size="md"
+                    block
+                    style={[styles.actionJobBtn, !pickupPhotoUri && styles.disabledJobBtn]}
+                    icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={18} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
+                    accessibilityLabel="Confirm pickup"
+                  >
+                    {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
+                  </Button>
                 </View>
-              </ScrollView>
-            )}
+              )}
+            </View>
+
+            {/* Quick Actions Row: Call Button, Chat Button, Details Button */}
+            <View style={styles.compactControlsRow}>
+              <Pressable
+                onPress={() => setCallModalVisible(true)}
+                style={({ pressed }) => [styles.compactCallBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Call contacts"
+              >
+                <Ionicons name="call" size={16} color="#065F46" />
+                <Text style={styles.compactCallBtnText}>Call</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleChatContact}
+                style={({ pressed }) => [styles.compactChatBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Chat with sender"
+              >
+                <Ionicons name="chatbubble-ellipses" size={16} color="#0369A1" />
+                <Text style={styles.compactChatBtnText}>Chat</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleOpenActiveJob}
+                style={({ pressed }) => [styles.compactDetailsBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="View full active job console"
+              >
+                <Ionicons name="information-circle-outline" size={16} color="#475569" />
+                <Text style={styles.compactDetailsBtnText}>Details →</Text>
+              </Pressable>
+            </View>
           </View>
         ) : (
           /* ------------------------------------------------------------ */
@@ -2131,44 +1934,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     marginBottom: 8,
   },
-  collapseTogglePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  collapseToggleText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  collapsedContentWrap: {
-    gap: 8,
-    marginTop: 6,
-  },
-  collapsedMilestoneRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#F8FAFC',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  collapsedMilestoneText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#1E293B',
-    flex: 1,
-  },
-  collapsedInfoStack: {
+  compactRouteStack: {
     backgroundColor: '#F8FAFC',
     borderRadius: 12,
     borderWidth: 1,
@@ -2176,32 +1942,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 5,
+    marginVertical: 6,
   },
-  collapsedLineItem: {
+  compactRouteLine: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  collapsedLineLabel: {
+  compactRouteLabel: {
     fontSize: 11.5,
     fontWeight: '700',
     color: '#64748B',
-    width: 80,
   },
-  collapsedLineValue: {
+  compactRouteValue: {
+    flex: 1,
     fontSize: 12,
     fontWeight: '600',
     color: '#1E293B',
-    flex: 1,
   },
-  collapsedActionRow: {
+  compactActionArea: {
+    marginVertical: 4,
+    width: '100%',
+  },
+  compactControlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 2,
+    marginTop: 4,
   },
-  bigCallBtn: {
-    flex: 1.2,
+  compactCallBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2209,16 +1979,16 @@ const styles = StyleSheet.create({
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
-    borderRadius: 12,
-    paddingVertical: 10,
+    borderRadius: 10,
+    paddingVertical: 9,
   },
-  bigCallBtnText: {
-    fontSize: 12.5,
+  compactCallBtnText: {
+    fontSize: 13,
     fontWeight: '800',
     color: '#065F46',
   },
-  bigChatBtn: {
-    flex: 0.9,
+  compactChatBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2226,30 +1996,30 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0F9FF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
-    borderRadius: 12,
-    paddingVertical: 10,
+    borderRadius: 10,
+    paddingVertical: 9,
   },
-  bigChatBtnText: {
-    fontSize: 12.5,
+  compactChatBtnText: {
+    fontSize: 13,
     fontWeight: '800',
     color: '#0369A1',
   },
-  detailsExpandBtn: {
+  compactDetailsBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-    backgroundColor: '#F0F9FF',
+    gap: 5,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: '#BAE6FD',
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingVertical: 9,
   },
-  detailsExpandBtnText: {
-    fontSize: 12,
+  compactDetailsBtnText: {
+    fontSize: 13,
     fontWeight: '800',
-    color: '#0284C7',
+    color: '#334155',
   },
   openJobNavBtn: {
     padding: 4,
