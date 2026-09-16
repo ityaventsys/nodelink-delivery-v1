@@ -42,6 +42,7 @@
         "POST_NOTIFICATIONS",
         "RECORD_AUDIO",
         "MODIFY_AUDIO_SETTINGS",
+        "CAMERA",
         "SYSTEM_ALERT_WINDOW",
         "WAKE_LOCK",
         "VIBRATE",
@@ -56,6 +57,13 @@
       "expo-router",
       "expo-secure-store",
       "expo-location",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NodeLink Rider needs access to your gallery to select parcel pickup verification photos.",
+          "cameraPermission": "NodeLink Rider requires camera access to photograph the initial state of the item at pickup."
+        }
+      ],
       [
         "@config-plugins/react-native-webrtc",
         {
