@@ -15,7 +15,7 @@ export const POLICY_SECTIONS = [
     badge: 'Relationship',
     badgeColor: '#3B82F6',
     summary:
-      'By registering on the NodeLink rider app you accept this policy. You are an independent motorcycle partner. NodeLink matches you with parcel jobs. NodeLink does not employ you as a staff rider unless a separate contract says so. This document is for riders only. Have a lawyer review it before it becomes binding Terms.',
+      'By registering on the NodeLink rider app you accept this policy. You are an independent motorcycle partner. NodeLink matches you with parcel jobs. NodeLink does not employ you as a staff rider unless a separate contract says so.',
     bullets: [],
   },
   {
@@ -84,7 +84,7 @@ export const POLICY_SECTIONS = [
       },
       {
         title: 'Overweight Loads',
-        text: 'Loads above 50 kg chargeable weight, or that cannot be tied safely on the bike.',
+        text: 'Loads above 25 kg chargeable weight, or that cannot be tied safely on the bike. 25 kg is the maximum limit; anything heavier is overweight and must be refused.',
       },
       {
         title: 'Circumvention Attempts',

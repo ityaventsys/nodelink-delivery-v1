@@ -93,6 +93,7 @@ export default function Otp() {
           setError('');
         }}
         length={6}
+        mask={false}
       />
 
       {error ? (

@@ -23,8 +23,7 @@ export const DECLINE_GROUPS = [
     icon: 'cube-outline',
     reasons: [
       { code: 'package_oversize', label: 'Package too large for bike' },
-      { code: 'package_above_25kg', label: 'Package above 25 kg' },
-      { code: 'package_above_50kg', label: 'Package above 50 kg / unsafe load' },
+      { code: 'package_above_25kg', label: 'Package above 25 kg (exceeds max limit)' },
       { code: 'cannot_secure_on_bike', label: 'Cannot secure load safely on bike' },
       { code: 'too_many_items', label: 'Too many items for one trip' },
     ],

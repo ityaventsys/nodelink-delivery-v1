@@ -217,6 +217,7 @@ export default function ResetPinOtp() {
                 setError('');
               }}
               length={6}
+              mask={false}
             />
 
             {error ? (

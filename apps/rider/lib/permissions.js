@@ -162,3 +162,60 @@ export async function ensureNotificationPermission({ showDialog = false } = {}) 
     return false;
   }
 }
+
+/**
+ * Requests all core rider permissions (Location, Notifications, Microphone)
+ * sequentially at root launch so the user can accept all permissions at once
+ * upfront without encountering fragmented permission prompts later.
+ *
+ * @returns {Promise<{ location: boolean, notifications: boolean, microphone: boolean }>}
+ */
+export async function requestAllAppPermissions() {
+  const results = {
+    location: false,
+    notifications: false,
+    microphone: false,
+  };
+
+  // 1. Foreground Location (for GPS dispatch, service node detection, navigation)
+  try {
+    const { status: locExisting, canAskAgain: locCanAsk } = await Location.getForegroundPermissionsAsync();
+    if (locExisting === 'granted') {
+      results.location = true;
+    } else if (locCanAsk) {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      results.location = status === 'granted';
+    }
+  } catch (err) {
+    console.warn('[Permissions] Foreground location request error:', err?.message || err);
+  }
+
+  // 2. Notifications (for dispatches, incoming call alerts, critical delivery updates)
+  try {
+    const { status: notifExisting, canAskAgain: notifCanAsk } = await Notifications.getPermissionsAsync();
+    if (notifExisting === 'granted') {
+      results.notifications = true;
+    } else if (notifCanAsk) {
+      const { status } = await Notifications.requestPermissionsAsync();
+      results.notifications = status === 'granted';
+    }
+  } catch (err) {
+    console.warn('[Permissions] Notifications request error:', err?.message || err);
+  }
+
+  // 3. Audio / Microphone (for in-app VoIP WebRTC customer calls and voice notes)
+  try {
+    const { status: micExisting, canAskAgain: micCanAsk } = await Audio.getPermissionsAsync();
+    if (micExisting === 'granted') {
+      results.microphone = true;
+    } else if (micCanAsk) {
+      const { status } = await Audio.requestPermissionsAsync();
+      results.microphone = status === 'granted';
+    }
+  } catch (err) {
+    console.warn('[Permissions] Microphone request error:', err?.message || err);
+  }
+
+  return results;
+}
+
