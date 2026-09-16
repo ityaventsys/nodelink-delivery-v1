@@ -428,6 +428,7 @@ export default function SignIn() {
                     setError('');
                   }}
                   length={6}
+                  mask={false}
                 />
 
                 {infoMessage ? <Text style={styles.infoText}>{infoMessage}</Text> : null}
