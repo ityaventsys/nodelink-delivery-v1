@@ -38,6 +38,7 @@ import {
   NODELINK_BANK_DETAILS,
 } from '../lib/payments';
 import { getDeclinedAndCancelledTrips, formatOrderRef, fetchRiderOrderHistory } from '../lib/orders';
+import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 
 const MAIN_TABS = [
   { key: 'completed', label: 'Completed' },
@@ -97,28 +98,90 @@ export default function TripsScreen() {
       if (sumData) setSummary(sumData);
       setRemittances(remData);
 
-      // Merge server-driven order history if available
-      if (serverHistory && serverHistory.length > 0) {
-        const sCompleted = serverHistory.filter((x) => x.outcome === 'completed');
-        const sDeclined = serverHistory.filter((x) => x.outcome === 'declined');
-        const sIgnored = serverHistory.filter((x) => x.outcome === 'ignored');
+      const sCompleted = (serverHistory || []).filter((x) => x.outcome === 'completed');
+      const sDeclined = (serverHistory || []).filter((x) => x.outcome === 'declined');
+      const sIgnored = (serverHistory || []).filter((x) => x.outcome === 'ignored');
 
-        setTrips(sCompleted.length > 0 ? sCompleted : tripsData);
+      // Intelligently merge completed trips:
+      // tripsData contains rich financial data (payment_method, rider_earning_kobo, commission_kobo from rider_earnings_history)
+      // sCompleted contains dispatch records (dropoff_label, dropoff_zone, delivery_option, occurred_at from rider_order_history)
+      const completedMap = new Map();
 
-        // Merge local declined + server declined
-        const mergedDeclined = [...sDeclined];
-        declinedData.forEach((ld) => {
-          if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
-            mergedDeclined.push(ld);
-          }
+      // 1. Seed from tripsData
+      (tripsData || []).forEach((t) => {
+        if (!t?.order_id) return;
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const split = calculateOrderSplit(t.price_kobo || 0);
+
+        completedMap.set(t.order_id, {
+          ...t,
+          order_status: 'delivered',
+          status: 'delivered',
+          outcome: 'completed',
+          payment_method: isCash ? 'cash' : 'online',
+          payment_mode: isCash ? 'cod' : 'prepay',
+          rider_earning_kobo: t.rider_earning_kobo != null ? t.rider_earning_kobo : split.riderEarningKobo,
+          commission_kobo: t.commission_kobo != null ? t.commission_kobo : split.commissionKobo,
+          platform_fee_kobo: t.platform_fee_kobo != null ? t.platform_fee_kobo : split.platformFeeKobo,
         });
-        setDeclinedTrips(mergedDeclined);
-        setIgnoredTrips(sIgnored);
-      } else {
-        setTrips(tripsData);
-        setDeclinedTrips(declinedData);
-        setIgnoredTrips([]);
-      }
+      });
+
+      // 2. Merge / enrich with sCompleted
+      sCompleted.forEach((sc) => {
+        if (!sc?.order_id) return;
+        const existing = completedMap.get(sc.order_id) || {};
+        const priceKobo = Number(sc.price_kobo || existing.price_kobo) || 0;
+        const split = calculateOrderSplit(priceKobo);
+        const isCash =
+          existing.payment_method === 'cash' ||
+          existing.payment_mode === 'cod' ||
+          sc.payment_method === 'cash' ||
+          sc.payment_mode === 'cod';
+
+        completedMap.set(sc.order_id, {
+          ...existing,
+          ...sc,
+          order_id: sc.order_id,
+          reference_id: existing.reference_id || sc.reference || existing.reference || formatOrderRef(sc.order_id),
+          dropoff_label: sc.dropoff_label || existing.dropoff_label || 'Delivery Destination',
+          dropoff_zone: sc.dropoff_zone || existing.dropoff_zone || null,
+          delivery_option: sc.delivery_option || existing.delivery_option || 'INSTANT',
+          order_status: 'delivered',
+          status: 'delivered',
+          outcome: 'completed',
+          price_kobo: priceKobo,
+          rider_earning_kobo: existing.rider_earning_kobo != null ? existing.rider_earning_kobo : split.riderEarningKobo,
+          commission_kobo: existing.commission_kobo != null ? existing.commission_kobo : split.commissionKobo,
+          platform_fee_kobo: existing.platform_fee_kobo != null ? existing.platform_fee_kobo : split.platformFeeKobo,
+          payment_method: isCash ? 'cash' : 'online',
+          payment_mode: isCash ? 'cod' : 'prepay',
+          payment_status: existing.payment_status || 'paid',
+          delivered_at: existing.delivered_at || sc.occurred_at || new Date().toISOString(),
+          created_at: existing.created_at || sc.occurred_at || new Date().toISOString(),
+        });
+      });
+
+      const mergedCompleted = Array.from(completedMap.values()).sort((a, b) => {
+        const dateA = new Date(a.delivered_at || a.created_at || 0).getTime();
+        const dateB = new Date(b.delivered_at || b.created_at || 0).getTime();
+        return dateB - dateA;
+      });
+
+      setTrips(mergedCompleted);
+
+      // Merge local declined + server declined
+      const mergedDeclined = [...sDeclined];
+      declinedData.forEach((ld) => {
+        if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
+          mergedDeclined.push(ld);
+        }
+      });
+      setDeclinedTrips(mergedDeclined);
+      setIgnoredTrips(sIgnored);
     } catch (err) {
       setFetchError(err?.message || 'Could not load earnings records');
     } finally {
@@ -223,6 +286,13 @@ export default function TripsScreen() {
     setConfirmingMap((prev) => ({ ...prev, [orderId]: true }));
     try {
       await confirmOrderPayment(orderId);
+      // Auto-resolve any open payment dispute or delay tickets for this order
+      resolveTicketsForOrder(
+        orderId,
+        ['payment_delay'],
+        'Payout confirmed received by rider in Earnings console.'
+      ).catch(() => {});
+
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setTrips((prev) =>
         prev.map((t) =>
@@ -238,8 +308,22 @@ export default function TripsScreen() {
     }
   };
 
-  // Open Delay Report Modal
-  const handleOpenDelayModal = (trip) => {
+  // Open Delay Report Modal or Resume Existing Ticket
+  const handleOpenDelayModal = async (trip) => {
+    if (!trip?.order_id) return;
+    try {
+      // Check if an active ticket already exists for this order to prevent duplicates
+      const existingTicket = await findActiveTicketForOrder(trip.order_id);
+      if (existingTicket?.id) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        router.push({
+          pathname: '/ticket-detail',
+          params: { ticketId: existingTicket.id },
+        });
+        return;
+      }
+    } catch (_) {}
+
     setDelayModalOrder(trip);
     setDelayNote('');
     setDelayError('');
@@ -257,13 +341,22 @@ export default function TripsScreen() {
     setDelaySubmitting(true);
     setDelayError('');
     try {
-      await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
+      const res = await reportPaymentDelay(delayModalOrder.order_id, delayNote.trim());
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-      Alert.alert(
-        'Dispute Logged',
-        'NodeLink Finance support has been alerted to review the payout for this delivery.'
-      );
+      const createdTicketId = res?.ticket_id || res?.id;
       handleCloseDelayModal();
+
+      if (createdTicketId) {
+        router.push({
+          pathname: '/ticket-detail',
+          params: { ticketId: createdTicketId },
+        });
+      } else {
+        Alert.alert(
+          'Dispute Logged',
+          'NodeLink Finance support has been alerted to review the payout for this delivery.'
+        );
+      }
     } catch (err) {
       setDelayError(err?.message || 'Could not report payment issue.');
     } finally {
@@ -271,27 +364,83 @@ export default function TripsScreen() {
     }
   };
 
+
   // Filtered Completed Trips
   const completedTrips = useMemo(() => {
-    return trips.filter((t) => t.order_status === 'delivered' || t.status === 'delivered');
+    return trips.filter(
+      (t) => t.order_status === 'delivered' || t.status === 'delivered' || t.outcome === 'completed'
+    );
   }, [trips]);
 
   const filteredCompletedTrips = useMemo(() => {
     if (completedFilter === 'cod') {
       return completedTrips.filter(
-        (t) => t.payment_method === 'cash' || t.payment_mode === 'cod' || t.payment_mode === 'cash' || t.payment_mode === 'pod'
+        (t) =>
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod'
       );
     }
     if (completedFilter === 'online') {
       return completedTrips.filter(
-        (t) => t.payment_method === 'online' || t.payment_mode === 'prepay' || t.payment_mode === 'online'
+        (t) =>
+          t.payment_method !== 'cash' &&
+          t.payment_mode !== 'cod' &&
+          t.payment_mode !== 'cash' &&
+          t.payment_mode !== 'pod'
       );
     }
     return completedTrips;
   }, [completedTrips, completedFilter]);
 
   // Derived financial stats
-  const weekEarnedFormatted = summary ? formatNaira(summary.week_earned_kobo) : formatNaira(0);
+  // 1. Pending Balance (Online orders completed where payout has NOT yet been confirmed received by rider)
+  const pendingPayoutKobo = useMemo(() => {
+    return completedTrips
+      .filter((t) => {
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const isOnline = !isCash;
+        const isConfirmed = Boolean(t.confirmed_by_rider_at);
+        return isOnline && !isConfirmed;
+      })
+      .reduce((sum, t) => {
+        const split = calculateOrderSplit(t.price_kobo || 0);
+        return sum + (t.rider_earning_kobo || split.riderEarningKobo || 0);
+      }, 0);
+  }, [completedTrips]);
+
+  // 2. Confirmed / Cleared Earnings Balance:
+  // - All COD earnings (collected in cash directly by the rider at dropoff)
+  // - Online earnings where rider confirmed receipt (admin paid rider and rider confirmed received)
+  const confirmedEarningsKobo = useMemo(() => {
+    const fromTrips = completedTrips
+      .filter((t) => {
+        const isCash =
+          t.payment_method === 'cash' ||
+          t.payment_mode === 'cod' ||
+          t.payment_mode === 'cash' ||
+          t.payment_mode === 'pod';
+        const isConfirmed = Boolean(t.confirmed_by_rider_at);
+        return isCash || isConfirmed;
+      })
+      .reduce((sum, t) => {
+        const split = calculateOrderSplit(t.price_kobo || 0);
+        return sum + (t.rider_earning_kobo || split.riderEarningKobo || 0);
+      }, 0);
+
+    if (completedTrips.length > 0) return fromTrips;
+    const weekKobo = summary ? summary.week_earned_kobo : 0;
+    return Math.max(0, weekKobo - pendingPayoutKobo);
+  }, [completedTrips, summary, pendingPayoutKobo]);
+
+  const pendingPayoutFormatted = formatNaira(pendingPayoutKobo);
+  const confirmedEarningsFormatted = formatNaira(confirmedEarningsKobo);
+  const weekEarnedFormatted = formatNaira(confirmedEarningsKobo);
   const lifetimeEarnedFormatted = summary ? formatNaira(summary.lifetime_earned_kobo) : formatNaira(0);
   const cashDebtKobo = summary ? summary.cash_debt_kobo : 0;
   const cashDebtFormatted = formatNaira(cashDebtKobo);
@@ -318,41 +467,49 @@ export default function TripsScreen() {
         </View>
       </View>
 
-      {/* PRIMARY SEGMENT TABS: COMPLETED | DECLINED | REMITTANCES */}
-      <View style={styles.primaryTabContainer}>
-        {MAIN_TABS.map((tab) => {
-          const active = mainTab === tab.key;
-          const count =
-            tab.key === 'completed'
-              ? completedTrips.length
-              : tab.key === 'declined'
-              ? declinedTrips.length
-              : remittances.length;
+      {/* PRIMARY SEGMENT TABS: COMPLETED | DECLINED | IGNORED | REMITTANCES */}
+      <View style={styles.tabScrollContainer}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.primaryTabContent}
+        >
+          {MAIN_TABS.map((tab) => {
+            const active = mainTab === tab.key;
+            const count =
+              tab.key === 'completed'
+                ? completedTrips.length
+                : tab.key === 'declined'
+                ? declinedTrips.length
+                : tab.key === 'ignored'
+                ? ignoredTrips.length
+                : remittances.length;
 
-          return (
-            <Pressable
-              key={tab.key}
-              onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
-                setMainTab(tab.key);
-              }}
-              style={[styles.primaryTabBtn, active && styles.primaryTabBtnActive]}
-              accessibilityRole="button"
-              accessibilityLabel={`${tab.label} tab`}
-            >
-              <Text style={[styles.primaryTabText, active && styles.primaryTabTextActive]}>
-                {tab.label}
-              </Text>
-              {count > 0 ? (
-                <View style={[styles.primaryTabBadge, active && styles.primaryTabBadgeActive]}>
-                  <Text style={[styles.primaryTabBadgeText, active && styles.primaryTabBadgeTextActive]}>
-                    {count}
-                  </Text>
-                </View>
-              ) : null}
-            </Pressable>
-          );
-        })}
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setMainTab(tab.key);
+                }}
+                style={[styles.primaryTabBtn, active && styles.primaryTabBtnActive]}
+                accessibilityRole="button"
+                accessibilityLabel={`${tab.label} tab`}
+              >
+                <Text style={[styles.primaryTabText, active && styles.primaryTabTextActive]}>
+                  {tab.label}
+                </Text>
+                {count > 0 ? (
+                  <View style={[styles.primaryTabBadge, active && styles.primaryTabBadgeActive]}>
+                    <Text style={[styles.primaryTabBadgeText, active && styles.primaryTabBadgeTextActive]}>
+                      {count}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* MAIN SCROLL CONTAINER */}
@@ -385,40 +542,68 @@ export default function TripsScreen() {
             {/* 1. THIS WEEK'S EARNINGS HERO CARD (BOLT STYLE) */}
             <View style={styles.earningsHeroCard}>
               <View style={styles.heroEarningsHeader}>
-                <Text style={styles.heroEarningsLabel}>THIS WEEK'S EARNINGS</Text>
+                <Text style={styles.heroEarningsLabel}>CLEARED EARNINGS</Text>
                 <View style={styles.heroRunsBadge}>
                   <Ionicons name="bicycle" size={13} color="#059669" />
                   <Text style={styles.heroRunsBadgeText}>{completedTrips.length} runs completed</Text>
                 </View>
               </View>
-              <Text style={styles.heroEarningsAmount}>{weekEarnedFormatted}</Text>
+              <Text style={styles.heroEarningsAmount}>{confirmedEarningsFormatted}</Text>
               <Text style={styles.heroEarningsHint}>
-                Week starting {summary?.week_start ? formatTripDate(summary.week_start) : 'This week'} • Rider Share
+                Cash collected + Received & confirmed payouts
               </Text>
 
               <View style={styles.heroCardDivider} />
 
-              <View style={styles.heroBottomRow}>
-                <View style={styles.heroMetricCard}>
+              <View style={styles.heroGrid}>
+                <View style={styles.heroGridCard}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="wallet-outline" size={13} color="#059669" />
-                    <Text style={styles.heroSubLabel}>Lifetime Earned</Text>
+                    <Ionicons name="time-outline" size={14} color={pendingPayoutKobo > 0 ? '#D97706' : '#64748B'} />
+                    <Text style={styles.heroSubLabel}>Pending Payout</Text>
                   </View>
-                  <Text style={[styles.heroSubValue, { color: '#059669' }]}>
-                    {lifetimeEarnedFormatted}
+                  <Text style={[styles.heroSubValue, pendingPayoutKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
+                    {pendingPayoutFormatted}
                   </Text>
                 </View>
-                <View style={styles.heroMetricCard}>
+
+                <View style={styles.heroGridCard}>
                   <View style={styles.heroMetricHeader}>
-                    <Ionicons name="cash-outline" size={13} color={cashDebtKobo > 0 ? '#D97706' : '#64748B'} />
-                    <Text style={styles.heroSubLabel}>Cash Debt Balance</Text>
+                    <Ionicons name="cash-outline" size={14} color={cashDebtKobo > 0 ? '#DC2626' : '#64748B'} />
+                    <Text style={styles.heroSubLabel}>COD Cash Debt</Text>
                   </View>
-                  <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#D97706' } : { color: '#64748B' }]}>
+                  <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#DC2626' } : { color: '#059669' }]}>
                     {cashDebtFormatted}
+                  </Text>
+                </View>
+
+                <View style={[styles.heroGridCard, styles.heroGridCardFull]}>
+                  <View style={styles.heroMetricHeader}>
+                    <Ionicons name="wallet-outline" size={14} color="#059669" />
+                    <Text style={styles.heroSubLabel}>Lifetime Total Earned</Text>
+                  </View>
+                  <Text style={[styles.heroSubValue, { color: '#059669', fontSize: 18 }]}>
+                    {lifetimeEarnedFormatted}
                   </Text>
                 </View>
               </View>
             </View>
+
+            {/* PENDING PAYOUT ALERT BANNER */}
+            {pendingPayoutKobo > 0 ? (
+              <View style={styles.pendingPayoutBanner}>
+                <View style={styles.pendingPayoutIconBox}>
+                  <Ionicons name="time-outline" size={20} color="#D97706" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.pendingPayoutTitle}>
+                    {pendingPayoutFormatted} Pending Confirmation
+                  </Text>
+                  <Text style={styles.pendingPayoutDesc}>
+                    Online deliveries awaiting payout. Once admin transfers the money to you, tap "Confirm Received" below to add it to your Cleared Earnings.
+                  </Text>
+                </View>
+              </View>
+            ) : null}
 
             {/* 2. CASH DEBT STATUS / SUSPENSION BANNER */}
             {isCashSuspended ? (
@@ -539,6 +724,8 @@ export default function TripsScreen() {
                 const isConfirmed = Boolean(trip.confirmed_by_rider_at);
                 const isConfirming = Boolean(confirmingMap[trip.order_id]);
                 const split = calculateOrderSplit(trip.price_kobo);
+                const riderEarn = trip.rider_earning_kobo || split.riderEarningKobo;
+                const commissionVal = trip.commission_kobo || split.commissionKobo;
 
                 return (
                   <View key={trip.order_id} style={styles.tripCard}>
@@ -546,7 +733,7 @@ export default function TripsScreen() {
                     <View style={styles.tripCardHeader}>
                       <View style={{ flex: 1, marginRight: 8 }}>
                         <View style={styles.destHeaderRow}>
-                          <Ionicons name="flag" size={14} color={colors.orange} />
+                          <Ionicons name="flag" size={15} color={colors.orange} />
                           <Text style={styles.tripCardTitle} numberOfLines={1}>
                             {trip.dropoff_label || 'Delivery Destination'}
                           </Text>
@@ -562,65 +749,86 @@ export default function TripsScreen() {
                       </View>
                     </View>
 
-                    {/* Financial Pillars (Exact Kobo Remainder Split) */}
-                    <View style={styles.pillarsRow}>
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Your Earning</Text>
-                        <Text style={[styles.pillarVal, { color: '#059669' }]}>
-                          {formatNaira(trip.rider_earning_kobo || split.riderEarningKobo)}
-                        </Text>
+                    {/* Streamlined Earning Card: Prominent Net Earning + Stacked Clean Formula */}
+                    <View style={styles.earningHeroBox}>
+                      <View style={styles.earningHeroTop}>
+                        <Text style={styles.earningHeroSub}>YOUR NET EARNING</Text>
+                        <Text style={styles.earningHeroVal}>+{formatNaira(riderEarn)}</Text>
                       </View>
-                      <View style={styles.pillarDivider} />
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Order Total</Text>
-                        <Text style={styles.pillarVal}>{formatNaira(trip.price_kobo)}</Text>
-                      </View>
-                      <View style={styles.pillarDivider} />
-                      <View style={styles.pillar}>
-                        <Text style={styles.pillarLabel}>Commission</Text>
-                        <Text style={[styles.pillarVal, { color: '#D97706' }]}>
-                          {formatNaira(trip.commission_kobo || split.commissionKobo)}
+                      <View style={styles.earningHeroDivider} />
+                      <View style={styles.earningHeroBottom}>
+                        <Text style={styles.earningHeroBreakdownText}>
+                          Order Total: <Text style={styles.earningHeroBreakdownBold}>{formatNaira(trip.price_kobo)}</Text>
+                          {'   '}•{'   '}
+                          Fee (20%): <Text style={styles.earningHeroBreakdownBold}>-{formatNaira(commissionVal)}</Text>
                         </Text>
                       </View>
                     </View>
 
                     {/* Footer / Settlement Action */}
                     <View style={styles.tripCardFooter}>
-                      <View style={[styles.paymentBadge, isCash ? styles.codBadge : styles.onlineBadge]}>
+                      <View
+                        style={[
+                          styles.paymentBadge,
+                          isCash ? styles.codBadge : isConfirmed ? styles.confirmedBadge : styles.pendingBadge,
+                        ]}
+                      >
                         <Ionicons
-                          name={isCash ? 'cash-outline' : 'card-outline'}
-                          size={13}
-                          color={isCash ? '#B45309' : '#0284C7'}
+                          name={isCash ? 'cash-outline' : isConfirmed ? 'checkmark-circle' : 'time-outline'}
+                          size={14}
+                          color={isCash ? '#B45309' : isConfirmed ? '#059669' : '#D97706'}
                         />
-                        <Text style={[styles.paymentBadgeText, isCash ? { color: '#B45309' } : { color: '#0369A1' }]}>
-                          {isCash ? 'COD (Cash on Delivery)' : 'Online / Card Paid'}
+                        <Text
+                          style={[
+                            styles.paymentBadgeText,
+                            isCash
+                              ? { color: '#B45309' }
+                              : isConfirmed
+                              ? { color: '#059669' }
+                              : { color: '#D97706' },
+                          ]}
+                        >
+                          {isCash
+                            ? 'COD (Cash Collected)'
+                            : isConfirmed
+                            ? 'Online Paid • Payout Cleared'
+                            : 'Online Paid • Pending Confirmation'}
                         </Text>
                       </View>
 
-                      {isOnline && isPaid && !isConfirmed ? (
-                        <Button
-                          onPress={() => handleConfirmPayment(trip)}
-                          loading={isConfirming}
-                          disabled={isConfirming}
-                          size="sm"
-                          variant="primary"
-                          style={styles.confirmPayoutBtn}
-                        >
-                          Confirm Received
-                        </Button>
+                      {isOnline && !isConfirmed ? (
+                        <View style={styles.pendingActionBox}>
+                          <View style={styles.onlineActionRow}>
+                            <Pressable
+                              onPress={() => handleOpenDelayModal(trip)}
+                              hitSlop={8}
+                              style={styles.disputeBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel="Report payment issue"
+                            >
+                              <Ionicons name="chatbubble-ellipses-outline" size={14} color="#EF4444" />
+                              <Text style={styles.disputeBtnText}>Report Issue</Text>
+                            </Pressable>
+
+                            <Pressable
+                              onPress={() => handleConfirmPayment(trip)}
+                              disabled={isConfirming}
+                              style={[styles.confirmPayoutBtn, isConfirming && styles.btnDisabled]}
+                              accessibilityRole="button"
+                              accessibilityLabel="Confirm payout received"
+                            >
+                              <Ionicons name="checkmark-done" size={15} color="#FFFFFF" />
+                              <Text style={styles.confirmPayoutBtnText}>
+                                {isConfirming ? 'Confirming...' : 'Confirm Received'}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
                       ) : isOnline && isConfirmed ? (
                         <View style={styles.confirmedPill}>
                           <Ionicons name="checkmark-circle" size={14} color="#059669" />
-                          <Text style={styles.confirmedPillText}>Payout Confirmed</Text>
+                          <Text style={styles.confirmedPillText}>Payout Cleared</Text>
                         </View>
-                      ) : isOnline && !isPaid ? (
-                        <Pressable
-                          onPress={() => handleOpenDelayModal(trip)}
-                          hitSlop={6}
-                          style={styles.disputeLink}
-                        >
-                          <Text style={styles.disputeLinkText}>Report dispute</Text>
-                        </Pressable>
                       ) : null}
                     </View>
                   </View>
@@ -1088,62 +1296,63 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
 
-  /* Primary Segmented Tabs */
-  primaryTabContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    padding: 4,
-    marginHorizontal: spacing.md,
-    marginTop: spacing.sm,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+  /* Primary Segmented Tabs - Horizontal Scrollable Pill Bar */
+  tabScrollContainer: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingVertical: 10,
+  },
+  primaryTabContent: {
+    paddingHorizontal: spacing.md,
+    gap: 8,
+    alignItems: 'center',
   },
   primaryTabBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 2,
-    borderRadius: 10,
-    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 6,
   },
   primaryTabBtnActive: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#0F172A',
+    borderColor: '#0F172A',
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
     shadowRadius: 3,
     elevation: 2,
   },
   primaryTabText: {
-    fontSize: 11.5,
+    fontSize: 13,
     fontWeight: '700',
     color: '#64748B',
   },
   primaryTabTextActive: {
-    color: colors.charcoal,
+    color: '#FFFFFF',
     fontWeight: '800',
   },
   primaryTabBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: radius.pill,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
     backgroundColor: '#E2E8F0',
   },
   primaryTabBadgeActive: {
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
   },
   primaryTabBadgeText: {
-    fontSize: 9.5,
+    fontSize: 11,
     fontWeight: '800',
     color: '#475569',
   },
   primaryTabBadgeTextActive: {
-    color: '#059669',
+    color: '#FFFFFF',
   },
 
   container: {
@@ -1155,17 +1364,17 @@ const styles = StyleSheet.create({
     paddingBottom: 48,
   },
 
-  /* 1. Hero Earnings Card (Refined Mint/Emerald Fintech Card) */
+  /* 1. Hero Earnings Card (Refined Fintech Card) */
   earningsHeroCard: {
     backgroundColor: '#F0FDF4',
     borderRadius: 20,
-    padding: spacing.lg,
+    padding: spacing.md,
     borderWidth: 1.5,
     borderColor: '#BBF7D0',
     shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.07,
+    shadowRadius: 8,
     elevation: 2,
   },
   heroEarningsHeader: {
@@ -1184,19 +1393,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     borderWidth: 1,
     borderColor: '#A7F3D0',
   },
   heroRunsBadgeText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#059669',
   },
   heroEarningsAmount: {
-    fontSize: 34,
+    fontSize: 32,
     fontWeight: '900',
     color: '#064E3B',
     marginTop: 8,
@@ -1205,48 +1414,78 @@ const styles = StyleSheet.create({
   heroEarningsHint: {
     fontSize: 12,
     color: '#047857',
-    marginTop: 3,
+    marginTop: 2,
     fontWeight: '500',
   },
   heroCardDivider: {
     height: 1,
     backgroundColor: '#DCFCE7',
-    marginVertical: 14,
+    marginVertical: 12,
   },
-  heroBottomRow: {
+  heroGrid: {
     flexDirection: 'row',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  heroMetricCard: {
-    flex: 1,
+  heroGridCard: {
+    width: '48.5%',
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 3,
-    elevation: 1,
+  },
+  heroGridCardFull: {
+    width: '100%',
   },
   heroMetricHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginBottom: 2,
+    gap: 5,
+    marginBottom: 3,
   },
   heroSubLabel: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: '#64748B',
     fontWeight: '600',
   },
   heroSubValue: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     color: colors.charcoal,
+  },
+
+  /* Pending Payout Banner */
+  pendingPayoutBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1.5,
+    borderRadius: 16,
+    padding: spacing.md,
+  },
+  pendingPayoutIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginTop: 2,
+  },
+  pendingPayoutTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  pendingPayoutDesc: {
+    fontSize: 11.5,
+    color: '#92400E',
+    marginTop: 2,
+    lineHeight: 16,
   },
 
   /* Cash Suspended Warning Card */
@@ -1367,21 +1606,24 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   subFilterBtn: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 6,
     borderRadius: radius.pill,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   subFilterBtnActive: {
-    backgroundColor: colors.charcoal,
+    backgroundColor: '#0F172A',
+    borderColor: '#0F172A',
   },
   subFilterText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#64748B',
   },
   subFilterTextActive: {
-    color: colors.white,
+    color: '#FFFFFF',
   },
 
   /* Trip Cards */
@@ -1402,50 +1644,60 @@ const styles = StyleSheet.create({
   destHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   tripCardTitle: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '800',
     color: colors.charcoal,
   },
   tripCardDate: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: colors.muted,
     marginTop: 2,
   },
-  pillarsRow: {
-    flexDirection: 'row',
+  earningHeroBox: {
     backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-    alignItems: 'center',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 8,
   },
-  pillar: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  pillarDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: '#E2E8F0',
-  },
-  pillarLabel: {
-    fontSize: 10.5,
-    color: colors.muted,
-    fontWeight: '600',
-    marginBottom: 2,
-  },
-  pillarVal: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.charcoal,
-  },
-  tripCardFooter: {
+  earningHeroTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  earningHeroSub: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#64748B',
+    letterSpacing: 0.6,
+  },
+  earningHeroVal: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: '#059669',
+  },
+  earningHeroDivider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
+  },
+  earningHeroBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  earningHeroBreakdownText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: '#64748B',
+  },
+  earningHeroBreakdownBold: {
+    fontWeight: '700',
+    color: '#334155',
+  },
+  tripCardFooter: {
     marginTop: 10,
     paddingTop: 8,
     borderTopWidth: 1,
@@ -1454,10 +1706,11 @@ const styles = StyleSheet.create({
   paymentBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: radius.pill,
+    alignSelf: 'flex-start',
   },
   codBadge: {
     backgroundColor: '#FEF3C7',
@@ -1465,31 +1718,71 @@ const styles = StyleSheet.create({
   onlineBadge: {
     backgroundColor: '#EFF6FF',
   },
+  pendingBadge: {
+    backgroundColor: '#FEF3C7',
+  },
+  confirmedBadge: {
+    backgroundColor: '#DCFCE7',
+  },
   paymentBadgeText: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '700',
   },
-  confirmPayoutBtn: {
-    height: 32,
+  pendingActionBox: {
+    marginTop: 10,
+    width: '100%',
+  },
+  onlineActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    width: '100%',
+  },
+  disputeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 9,
     paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+  },
+  disputeBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#EF4444',
+  },
+  confirmPayoutBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  confirmPayoutBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  btnDisabled: {
+    opacity: 0.6,
   },
   confirmedPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
+    marginTop: 6,
   },
   confirmedPillText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#059669',
-  },
-  disputeLink: {
-    paddingVertical: 4,
-  },
-  disputeLinkText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.danger,
   },
 
   /* Declined Section */

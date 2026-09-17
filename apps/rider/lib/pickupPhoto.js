@@ -1,7 +1,7 @@
-import * as ImagePicker from 'expo-image-picker';
 import * as Crypto from 'expo-crypto';
+import * as DocumentPicker from 'expo-document-picker';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import { supabase } from './supabaseClient';
-import { ensureCameraPermission } from './permissions';
 
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB bucket limit
 
@@ -32,70 +32,88 @@ function getMimeType(ext) {
 }
 
 /**
- * Launches the device camera to take a photo of the parcel condition.
- * @returns {Promise<{ uri: string, width: number, height: number, mimeType: string } | null>}
+ * Launches the device camera directly to photograph the parcel at pickup.
+ * Requests camera permission if not granted.
+ * Dynamically checks for native ExponentImagePicker via requireOptionalNativeModule
+ * so development binaries lacking native ExponentImagePicker fallback silently
+ * to DocumentPicker without logging errors or crashing Hermes.
+ *
+ * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function capturePickupPhoto() {
-  const hasPerm = await ensureCameraPermission({ showDialog: true });
-  if (!hasPerm) return null;
+  const nativePicker = typeof requireOptionalNativeModule === 'function'
+    ? requireOptionalNativeModule('ExponentImagePicker')
+    : null;
 
-  const result = await ImagePicker.launchCameraAsync({
-    mediaTypes: ['images'],
-    quality: 0.85,
-    allowsEditing: false,
-    exif: false,
-  });
+  if (nativePicker) {
+    try {
+      const ImagePicker = await import('expo-image-picker');
+      if (ImagePicker && typeof ImagePicker.requestCameraPermissionsAsync === 'function') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
+        }
 
-  if (result.canceled || !result.assets?.length) {
-    return null;
+        const result = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          allowsEditing: false,
+          quality: 0.8,
+        });
+
+        if (result.canceled || !result.assets?.length) {
+          return null;
+        }
+
+        const file = result.assets[0];
+        const ext = getFileExtension(file.uri);
+        const mimeType = file.mimeType || getMimeType(ext);
+
+        return {
+          uri: file.uri,
+          width: file.width,
+          height: file.height,
+          mimeType,
+        };
+      }
+    } catch (err) {
+      if (err?.message?.includes('permission')) {
+        throw err;
+      }
+      return selectPickupPhotoFromLibrary();
+    }
   }
 
-  const asset = result.assets[0];
-  const ext = getFileExtension(asset.uri);
-  const mimeType = asset.mimeType || getMimeType(ext);
-
-  return {
-    uri: asset.uri,
-    width: asset.width,
-    height: asset.height,
-    mimeType,
-  };
+  return selectPickupPhotoFromLibrary();
 }
 
+
 /**
- * Launches the image library so rider can select an already-taken photo of the parcel.
- * @returns {Promise<{ uri: string, width: number, height: number, mimeType: string } | null>}
+ * Launches the system picker so rider can select or capture a photo of the parcel.
+ * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function selectPickupPhotoFromLibrary() {
-  const { status, canAskAgain } = await ImagePicker.getMediaLibraryPermissionsAsync();
-  if (status !== 'granted' && canAskAgain) {
-    const res = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (res.status !== 'granted') return null;
-  } else if (status !== 'granted') {
+  try {
+    const res = await DocumentPicker.getDocumentAsync({
+      type: ['image/*'],
+      copyToCacheDirectory: true,
+    });
+
+    if (res.canceled || !res.assets?.length) {
+      return null;
+    }
+
+    const file = res.assets[0];
+    const ext = getFileExtension(file.name || file.uri);
+    const mimeType = file.mimeType || getMimeType(ext);
+
+    return {
+      uri: file.uri,
+      mimeType,
+    };
+  } catch (err) {
+    console.warn('[PickupPhoto] DocumentPicker error:', err);
     return null;
   }
-
-  const result = await ImagePicker.launchImageLibraryAsync({
-    mediaTypes: ['images'],
-    quality: 0.85,
-    allowsEditing: false,
-    exif: false,
-  });
-
-  if (result.canceled || !result.assets?.length) {
-    return null;
-  }
-
-  const asset = result.assets[0];
-  const ext = getFileExtension(asset.uri);
-  const mimeType = asset.mimeType || getMimeType(ext);
-
-  return {
-    uri: asset.uri,
-    width: asset.width,
-    height: asset.height,
-    mimeType,
-  };
 }
 
 /**
@@ -120,12 +138,12 @@ export async function uploadPickupPhoto(orderId, localUri, customMime) {
   const blob = await response.blob();
 
   if (blob.size > MAX_PHOTO_BYTES) {
-    throw new Error('Photo exceeds maximum allowed size (8 MB). Please snap a standard photo.');
+    throw new Error('Photo exceeds maximum allowed size (8 MB). Please select a standard photo.');
   }
 
   const ext = getFileExtension(localUri);
   const mimeType = customMime || getMimeType(ext);
-  const fileUuid = Crypto.randomUUID();
+  const fileUuid = Crypto.randomUUID ? Crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const storagePath = `${orderId}/${fileUuid}.${ext}`;
 
   // 2. Upload to Supabase Storage private bucket 'pickup-photos'

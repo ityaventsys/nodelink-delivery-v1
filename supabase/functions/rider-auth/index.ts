@@ -906,13 +906,24 @@ Deno.serve(async (req) => {
         customerData = client;
       }
 
+      let pickupNodeName: string | null = null;
+      if (activeOrder?.pickup_node_id) {
+        const { data: nodeData } = await supabaseAdmin
+          .from("service_nodes")
+          .select("id, name")
+          .eq("id", activeOrder.pickup_node_id)
+          .maybeSingle();
+        pickupNodeName = nodeData?.name || null;
+      }
+
       const mergedOrder = activeOrder
         ? {
             ...activeOrder,
-            customer_name: customerData?.full_name || null,
-            customer_phone: customerData?.phone || null,
+            customer_name: customerData?.full_name || activeOrder.customer_name || null,
+            customer_phone: customerData?.phone || activeOrder.customer_phone || null,
             customer_address: customerData?.address || activeOrder.pickup_label || null,
             customer_rating: customerData?.rating || null,
+            pickup_node_name: pickupNodeName || activeOrder.pickup_node_name || null,
           }
         : null;
 

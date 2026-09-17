@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { View, Text, TextInput, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, radius } from '@nodelink/shared';
@@ -87,14 +87,36 @@ export function PinField({
   length = 6,
   error,
   mask = true,
+  allowToggleMask = false,
 }) {
   const inputRef = useRef(null);
   const [focused, setFocused] = useState(false);
+  const [isMasked, setIsMasked] = useState(mask);
   const digits = (value || '').replace(/\D/g, '').slice(0, length);
+
+  useEffect(() => {
+    setIsMasked(mask);
+  }, [mask]);
 
   return (
     <View style={styles.wrap}>
-      {label ? <Text style={styles.label}>{label}</Text> : null}
+      <View style={styles.pinLabelRow}>
+        {label ? <Text style={styles.label}>{label}</Text> : null}
+        {allowToggleMask ? (
+          <Pressable
+            onPress={() => setIsMasked((prev) => !prev)}
+            hitSlop={10}
+            style={styles.eyeToggleBtn}
+          >
+            <Ionicons
+              name={isMasked ? 'eye-outline' : 'eye-off-outline'}
+              size={16}
+              color={colors.green}
+            />
+            <Text style={styles.eyeToggleText}>{isMasked ? 'Show' : 'Hide'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
       <Pressable onPress={() => inputRef.current?.focus()} style={styles.pinWrap}>
         <View style={styles.pinRow}>
           {Array.from({ length }).map((_, i) => {
@@ -110,7 +132,7 @@ export function PinField({
                 ]}
               >
                 <Text style={[styles.pinChar, isFilled && styles.pinCharFilled]}>
-                  {digits[i] ? (mask ? '•' : digits[i]) : ''}
+                  {digits[i] ? (isMasked ? '•' : digits[i]) : ''}
                 </Text>
               </View>
             );
@@ -235,5 +257,23 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     opacity: 0.02,
     color: 'transparent',
+  },
+  pinLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  eyeToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 6,
+  },
+  eyeToggleText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.green,
   },
 });

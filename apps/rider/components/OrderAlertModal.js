@@ -13,7 +13,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, formatNaira } from '../lib/payments';
-import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder } from '../lib/orders';
+import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder, fetchActiveOrderForRider } from '../lib/orders';
 import { setActiveOrder, getState } from '../lib/riderState';
 import { session } from '../lib/session';
 import { supabase } from '../lib/supabaseClient';
@@ -24,6 +24,10 @@ import {
 } from '../lib/notifications';
 
 const OFFER_TIMEOUT_SECS = 45;
+
+// Module-level deduplication sets to permanently ignore already handled orders in this session
+const acceptedOrderIds = new Set();
+const declinedOrderIds = new Set();
 
 export function OrderAlertModal() {
   const [assignedOrder, setAssignedOrder] = useState(null);
@@ -45,21 +49,31 @@ export function OrderAlertModal() {
       timerRef.current = null;
     }
     isPresentingRef.current = false;
-    setVisible(false)
+    setVisible(false);
     setAssignedOrder(null);
   }, []);
 
   const triggerOrderOffer = useCallback((order) => {
     if (!order?.id) return;
     if (isPresentingRef.current && assignedOrder?.id === order.id) return;
-    if (order.accepted_by_rider_at) return;
 
+    // 1. Never re-alert for orders already accepted or declined
+    if (acceptedOrderIds.has(order.id) || declinedOrderIds.has(order.id)) {
+      return;
+    }
+
+    // 2. Check rider's current active delivery state
     const currentState = getState();
-    if (
-      currentState.activeOrder &&
-      currentState.activeOrder.id !== order.id &&
-      ['picked_up', 'in_transit'].includes(currentState.activeOrder.status)
-    ) {
+    if (currentState.activeOrder) {
+      if (currentState.activeOrder.id === order.id) {
+        acceptedOrderIds.add(order.id);
+      }
+      // Never interrupt a rider on an active delivery with offer popups
+      return;
+    }
+
+    if (order.accepted_by_rider_at) {
+      acceptedOrderIds.add(order.id);
       return;
     }
 
@@ -124,9 +138,28 @@ export function OrderAlertModal() {
         if (!riderId || !isMounted) return;
         riderIdRef.current = riderId;
 
+        // 1. Check if rider is already executing an active delivery
+        const active = await fetchActiveOrderForRider(riderId);
+        if (active && ['assigned', 'picked_up', 'in_transit'].includes(active.status)) {
+          setActiveOrder(active);
+          acceptedOrderIds.add(active.id);
+          stopOrderAlertRinger();
+          dismissModal();
+        }
+
         if (!unsubscribe) {
           unsubscribe = subscribeToAssignedOrders(riderId, (order) => {
-            if (isMounted && order && !order.accepted_by_rider_at) {
+            if (!isMounted || !order?.id) return;
+            const current = getState();
+            if (current.activeOrder) {
+              acceptedOrderIds.add(order.id);
+              return;
+            }
+            if (
+              !acceptedOrderIds.has(order.id) &&
+              !declinedOrderIds.has(order.id) &&
+              !order.accepted_by_rider_at
+            ) {
               triggerOrderOffer(order);
             }
           });
@@ -134,19 +167,41 @@ export function OrderAlertModal() {
 
         const checkForOffer = async () => {
           if (!isMounted || isPresentingRef.current) return;
+          const currentState = getState();
+          // Skip polling if rider is already executing an active delivery in memory
+          if (currentState.activeOrder && ['assigned', 'picked_up', 'in_transit'].includes(currentState.activeOrder.status)) {
+            acceptedOrderIds.add(currentState.activeOrder.id);
+            return;
+          }
+
+          // Verify with server before treating any order as a new offer
+          const currentActive = await fetchActiveOrderForRider(riderId);
+          if (currentActive && ['assigned', 'picked_up', 'in_transit'].includes(currentActive.status)) {
+            setActiveOrder(currentActive);
+            acceptedOrderIds.add(currentActive.id);
+            return;
+          }
+
           try {
             const { data, error } = await supabase
               .from('orders')
               .select('*')
               .eq('assigned_rider_id', riderId)
               .eq('status', 'assigned')
-              .is('accepted_by_rider_at', null)
               .order('created_at', { ascending: false })
               .limit(1)
               .maybeSingle();
 
             if (!error && data && isMounted) {
-              triggerOrderOffer(normalizeOrder(data));
+              const norm = normalizeOrder(data);
+              if (
+                norm?.id &&
+                !acceptedOrderIds.has(norm.id) &&
+                !declinedOrderIds.has(norm.id) &&
+                !norm.accepted_by_rider_at
+              ) {
+                triggerOrderOffer(norm);
+              }
             }
           } catch (_) {}
         };
@@ -154,19 +209,17 @@ export function OrderAlertModal() {
         checkForOffer();
 
         if (!pollInterval) {
-          pollInterval = setInterval(checkForOffer, 4500);
+          pollInterval = setInterval(checkForOffer, 5000);
         }
       } catch (_) {}
     };
 
     syncRiderAndListen();
-    const initTimer = setInterval(syncRiderAndListen, 8000);
 
     return () => {
       isMounted = false;
       if (unsubscribe) unsubscribe();
       if (pollInterval) clearInterval(pollInterval);
-      if (initTimer) clearInterval(initTimer);
       stopOrderAlertRinger();
     };
   }, [triggerOrderOffer]);
@@ -177,7 +230,11 @@ export function OrderAlertModal() {
   const earning =
     assignedOrder.rider_earning_kobo ||
     (assignedOrder.price_kobo ? Math.round(assignedOrder.price_kobo * 0.8) : 0);
-  const pickup = assignedOrder.customer_address || assignedOrder.pickup_label || 'Service Node';
+  const pickup = assignedOrder.pickup_node_name || assignedOrder.node_name || assignedOrder.pickup_label || 'Service Node';
+  const recipientName =
+    assignedOrder.receiver_name ||
+    assignedOrder.recipient_name ||
+    'Recipient';
   const dropoff = assignedOrder.dropoff_label || 'Destination';
   const pkgType = (assignedOrder.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
@@ -187,6 +244,14 @@ export function OrderAlertModal() {
     assignedOrder.payment_mode === 'cash' ||
     assignedOrder.payment_mode === 'cod' ||
     assignedOrder.payment_mode === 'pod';
+  const deliveryOption = (assignedOrder.delivery_option || 'INSTANT').toUpperCase();
+  const isScheduled = deliveryOption === 'SCHEDULED';
+  const isInstant = deliveryOption === 'INSTANT';
+  const isSameDay = deliveryOption === 'SAME_DAY';
+  const isStandard = deliveryOption === 'STANDARD';
+
+  const bonusPct = Number(assignedOrder.zone_commission_discount_pct) || 0;
+
   const customerRating =
     assignedOrder.customer_rating != null
       ? Number(assignedOrder.customer_rating).toFixed(1)
@@ -194,11 +259,13 @@ export function OrderAlertModal() {
 
   const handleAcceptOrder = async () => {
     if (accepting || !assignedOrder?.id) return;
+    const acceptedId = assignedOrder.id;
+    acceptedOrderIds.add(acceptedId); // Immediately mark accepted to prevent repeats
     setAccepting(true);
     stopOrderAlertRinger();
 
     try {
-      const updated = await acceptOrder(assignedOrder.id);
+      const updated = await acceptOrder(acceptedId);
       const fullOrder = {
         ...assignedOrder,
         ...(updated || {}),
@@ -220,11 +287,13 @@ export function OrderAlertModal() {
 
   const handleDeclineOrder = async () => {
     if (declining || !assignedOrder?.id) return;
+    const declinedId = assignedOrder.id;
+    declinedOrderIds.add(declinedId); // Immediately mark declined to prevent repeats
     setDeclining(true);
     stopOrderAlertRinger();
 
     try {
-      await rejectOrder(assignedOrder.id);
+      await rejectOrder(declinedId);
       setActiveOrder(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     } catch (_) {
@@ -428,16 +497,19 @@ export function OrderAlertModal() {
               </View>
               <View style={styles.routeCopy}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <Text style={styles.routeLabel}>DELIVERY DROPOFF</Text>
-                  {assignedOrder.dropoff_zone ? (
-                    <View style={styles.dropoffZonePill}>
-                      <Ionicons name="location-sharp" size={10} color="#C2410C" />
-                      <Text style={styles.dropoffZonePillText}>{assignedOrder.dropoff_zone}</Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={styles.routeAddress} numberOfLines={1}>
-                  {dropoff}
+                    <Text style={styles.routeLabel}>DELIVERY DROPOFF</Text>
+                    {assignedOrder.dropoff_zone ? (
+                      <View style={styles.dropoffZonePill}>
+                        <Ionicons name="location-sharp" size={10} color="#C2410C" />
+                        <Text style={styles.dropoffZonePillText}>{assignedOrder.dropoff_zone}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.routeRecipientName} numberOfLines={1}>
+                    👤 To: <Text style={{ fontWeight: '800', color: colors.charcoal }}>{recipientName}</Text>
+                  </Text>
+                  <Text style={styles.routeAddress} numberOfLines={1}>
+                  📍 {dropoff}
                 </Text>
               </View>
             </View>
@@ -755,6 +827,12 @@ const styles = StyleSheet.create({
     ...typography.label,
     fontSize: 9,
     color: colors.muted,
+  },
+  routeRecipientName: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginTop: 2,
   },
   routeAddress: {
     ...typography.body,

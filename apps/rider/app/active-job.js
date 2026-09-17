@@ -27,7 +27,7 @@ import { ContactCallModal } from '../components/ContactCallModal';
 import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
 import { PickupPhotoModal } from '../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../lib/pickupPhoto';
-import { createSupportTicket, findActiveTicketForOrder } from '../lib/tickets';
+import { createSupportTicket, findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 import { getState, subscribe, updateActiveStatus, setActiveOrder } from '../lib/riderState';
 import {
   startTrip,
@@ -51,6 +51,7 @@ import { getDirectionsRoute } from '../lib/directions';
 import { supabase } from '../lib/supabaseClient';
 import { ensureLocationPermission } from '../lib/permissions';
 
+import { fetchActiveNodes } from '../lib/nodes';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -65,9 +66,9 @@ const FALLBACK_REGION = { latitude: 9.0765, longitude: 7.3986, latitudeDelta: 0.
 export const CANCEL_REASONS = ALL_DECLINE_REASONS.map((r) => r.code);
 
 function formatNaira(kobo) {
-  if (kobo == null) return '₦0.00';
-  const val = Number(kobo) / 100;
-  return `₦${val.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (kobo == null || !Number.isFinite(Number(kobo))) return '₦0';
+  const val = Math.round(Number(kobo) / 100);
+  return `₦${val.toLocaleString('en-NG')}`;
 }
 
 function numberOf(...values) {
@@ -136,6 +137,16 @@ export default function ActiveJobScreen() {
   const prevLocationRef = useRef(null);
   const headingRef = useRef(0);
   const insets = useSafeAreaInsets();
+
+  const [nodes, setNodes] = useState([]);
+
+  useEffect(() => {
+    fetchActiveNodes()
+      .then((res) => {
+        if (Array.isArray(res)) setNodes(res);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     session.get().then((sess) => {
@@ -360,11 +371,38 @@ export default function ActiveJobScreen() {
 
   // Consistent order reference across all screens
   const orderRef = formatOrderRef(order);
-  const rawEarning = order?.rider_earning_kobo || (order?.price_kobo ? Math.round(order.price_kobo * 0.8) : 0);
+  const split = calculateOrderSplit(order?.price_kobo || 0);
+  const rawEarning =
+    order?.rider_earning_kobo != null
+      ? order.rider_earning_kobo
+      : split.riderEarningKobo;
 
-  const pickupAddress = order?.customer_address || order?.pickup_label || order?.pickup_address || 'Service Node Pickup';
-  const dropoffAddress = order?.dropoff_label || order?.dropoff_address || 'Delivery Destination';
-  const receiverPhone = order?.receiver_phone || order?.customer_phone;
+  const matchedNode =
+    nodes.find((n) => n.id === order?.pickup_node_id) ||
+    (state.currentNode?.id === order?.pickup_node_id ? state.currentNode : null);
+  const pickupNodeName =
+    order?.pickup_node_name ||
+    order?.node_name ||
+    matchedNode?.name ||
+    state.currentNode?.name ||
+    'Service Node';
+  const pickupAddress = pickupNodeName;
+  const dropoffAddress =
+    order?.dropoff_address ||
+    order?.dropoff_label ||
+    order?.delivery_address ||
+    order?.destination_address ||
+    'Delivery Destination';
+  const recipientName =
+    order?.receiver_name ||
+    order?.recipient_name ||
+    order?.receiver?.name ||
+    order?.recipient?.name ||
+    order?.dropoff_contact_name ||
+    'Recipient';
+  const receiverPhone = order?.receiver_phone || order?.recipient_phone || order?.dropoff_contact_phone || '';
+  const senderName = order?.customer_name || order?.sender_name || 'Merchant';
+  const senderPhone = order?.customer_phone || order?.sender_phone || '';
   const pkgType = (order?.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
@@ -459,6 +497,13 @@ export default function ActiveJobScreen() {
     setNavigating(false);
     setJustDelivered(true);
     setActiveOrder(null);
+    if (order?.id) {
+      resolveTicketsForOrder(
+        order.id,
+        ['delay', 'other', 'missing_package'],
+        'Delivery completed and verified by receiver.'
+      ).catch(() => {});
+    }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   };
 
@@ -723,11 +768,24 @@ export default function ActiveJobScreen() {
     }
   };
 
-  const handleStartCellularCall = () => {
+  const handleStartCellularCallSender = () => {
     setCallModalVisible(false);
-    const phone = isPickupStage ? (order.customer_phone || receiverPhone) : (receiverPhone || order.customer_phone);
+    const phone = senderPhone || order?.pickup_phone;
     if (!phone) {
-      Alert.alert('Phone Number', 'Phone number not available for this contact.');
+      Alert.alert('Sender Phone', 'Phone number not available for sender.');
+      return;
+    }
+    const cleanPhone = String(phone).replace(/\s+/g, '');
+    Linking.openURL(`tel:${cleanPhone}`).catch(() => {
+      Alert.alert('Dialer Error', `Unable to open dialer with ${cleanPhone}`);
+    });
+  };
+
+  const handleStartCellularCallRecipient = () => {
+    setCallModalVisible(false);
+    const phone = receiverPhone;
+    if (!phone) {
+      Alert.alert('Recipient Phone', 'Phone number not available for recipient.');
       return;
     }
     const cleanPhone = String(phone).replace(/\s+/g, '');
@@ -1016,81 +1074,38 @@ export default function ActiveJobScreen() {
             </Text>
           </View>
 
-          {/* Target Location Row */}
-          <View style={styles.targetRow}>
-            <View
-              style={[
-                styles.targetIconBox,
-                isAssigned ? styles.targetIconGreen : styles.targetIconOrange,
-              ]}
-            >
-              <Ionicons
-                name={isAssigned ? 'business' : 'flag'}
-                size={16}
-                color="#FFF"
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.targetLabelRow}>
-                <Text style={[styles.targetLabel, { color: isAssigned ? '#059669' : '#EA580C' }]}>
-                  {targetLabel}
-                </Text>
-                {isAssigned ? (
-                  <View style={styles.ratingBadge}>
-                    <Ionicons name="star" size={10} color="#F59E0B" />
-                    <Text style={styles.ratingBadgeText}>{customerRating}</Text>
-                  </View>
-                ) : null}
+          {/* Route Details: Pickup Node (Order Origin), Sender/Merchant, Recipient */}
+          <View style={styles.expandedRouteBox}>
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="business" size={15} color="#10B981" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Pickup Node (Order Origin):</Text>
+                <Text style={styles.expandedRouteText}>{pickupNodeName}</Text>
               </View>
-
-              <Text style={styles.targetAddress} numberOfLines={2}>
-                {targetAddress}
-              </Text>
-
-              <Text style={styles.targetSubNote} numberOfLines={1}>
-                {isAssigned
-                  ? `${order.customer_name || 'Sender'}${order.pickup_instructions ? ` • ${order.pickup_instructions}` : ''}`
-                  : `${order.receiver_name || order.customer_name || 'Recipient'}${isCash ? ` • Collect ${formatNaira(order.price_kobo)} cash` : ' • Hand over parcel'}`}
-              </Text>
+            </View>
+            <View style={styles.expandedRouteDivider} />
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="person" size={15} color="#059669" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Sender / Merchant:</Text>
+                <Text style={styles.expandedRouteText}>
+                  {senderName}{senderPhone ? ` (📞 ${senderPhone})` : ''}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.expandedRouteDivider} />
+            <View style={styles.expandedRouteItem}>
+              <Ionicons name="flag" size={15} color="#EA580C" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expandedRouteLabel}>Recipient & Delivery Destination:</Text>
+                <Text style={[styles.expandedRouteText, { fontWeight: '800', color: '#0F172A' }]}>
+                  👤 {recipientName}{receiverPhone ? ` (📞 ${receiverPhone})` : ''}
+                </Text>
+                <Text style={styles.expandedRouteText}>📍 {dropoffAddress}</Text>
+              </View>
             </View>
           </View>
 
-          {/* Expandable Route Details Toggle */}
-          <Pressable
-            onPress={() => setShowFullAddresses((prev) => !prev)}
-            style={styles.expandTogglePress}
-            hitSlop={8}
-          >
-            <Text style={styles.expandToggleText}>
-              {showFullAddresses ? 'Hide full route details' : 'View both pickup & dropoff addresses'}
-            </Text>
-            <Ionicons
-              name={showFullAddresses ? 'chevron-up' : 'chevron-down'}
-              size={14}
-              color={colors.green}
-            />
-          </Pressable>
-
-          {/* Expanded Route Details when opened */}
-          {showFullAddresses ? (
-            <View style={styles.expandedRouteBox}>
-              <View style={styles.expandedRouteItem}>
-                <Ionicons name="business" size={14} color="#10B981" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Pickup (Node / Sender):</Text>
-                  <Text style={styles.expandedRouteText}>{pickupAddress}</Text>
-                </View>
-              </View>
-              <View style={styles.expandedRouteDivider} />
-              <View style={styles.expandedRouteItem}>
-                <Ionicons name="flag" size={14} color="#F97316" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.expandedRouteLabel}>Dropoff Destination:</Text>
-                  <Text style={styles.expandedRouteText}>{dropoffAddress}</Text>
-                </View>
-              </View>
-            </View>
-          ) : null}
 
           {/* Package Specs & Photo Thumbnail */}
           <View style={styles.metaRow}>
@@ -1277,14 +1292,14 @@ export default function ActiveJobScreen() {
                 <Button
                   onPress={handleMarkPickedUpAction}
                   loading={updatingStatus}
-                  disabled={updatingStatus || rejecting}
-                  variant="primary"
+                  disabled={updatingStatus || rejecting || !pickupPhotoUri}
+                  variant={!pickupPhotoUri ? 'secondary' : 'primary'}
                   size="md"
                   block
-                  style={styles.primaryActionBtn}
-                  icon={<Ionicons name="cube" size={17} color="#FFF" />}
+                  style={[styles.primaryActionBtn, !pickupPhotoUri && { opacity: 0.6 }]}
+                  icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={17} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
                 >
-                  Confirm Pickup
+                  {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
                 </Button>
 
                 <Pressable
@@ -1307,19 +1322,14 @@ export default function ActiveJobScreen() {
       <ContactCallModal
         visible={callModalVisible}
         onClose={() => setCallModalVisible(false)}
-        customerName={
-          isPickupStage
-            ? (order?.customer_name || 'Sender')
-            : (order?.receiver_name || order?.customer_name || 'Recipient')
-        }
         orderRef={orderRef}
-        phone={
-          isPickupStage
-            ? (order?.customer_phone || receiverPhone)
-            : (receiverPhone || order?.customer_phone)
-        }
-        onInAppCall={handleStartInAppCall}
-        onCellularCall={handleStartCellularCall}
+        recipientName={recipientName}
+        recipientPhone={receiverPhone}
+        onRecipientCellularCall={handleStartCellularCallRecipient}
+        senderName={senderName}
+        senderPhone={senderPhone}
+        onSenderInAppCall={handleStartInAppCall}
+        onSenderCellularCall={handleStartCellularCallSender}
       />
 
       {/* Confirmation Modal 1: Decline Offer with Grouped Reason Picker */}
