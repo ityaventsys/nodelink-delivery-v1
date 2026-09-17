@@ -12,6 +12,10 @@ import Icon from './Icon';
  * Each row states both the timing promise (`option.hint`) and the
  * weight/vehicle constraint (`option.detail`) explicitly — see
  * DELIVERY_OPTIONS' comment in lib/deliveryOptions.js for why.
+ * `option.enabled === false` (currently just STANDARD) still renders the
+ * row — dimmed, with a "Coming soon" tag instead of the selected-dot slot —
+ * rather than hiding it, so the customer knows it exists; tapping it is a
+ * no-op.
  */
 export default function DeliveryOptionSheet({ visible, selected, onSelect, onClose }) {
   return (
@@ -27,18 +31,26 @@ export default function DeliveryOptionSheet({ visible, selected, onSelect, onClo
 
           {DELIVERY_OPTIONS.map((option) => {
             const active = selected === option.value;
+            const disabled = option.enabled === false;
             return (
               <Pressable
                 key={option.value}
-                style={[styles.row, active && styles.rowActive]}
-                onPress={() => onSelect(option.value)}
+                style={[styles.row, active && styles.rowActive, disabled && styles.rowDisabled]}
+                onPress={() => {
+                  if (disabled) return;
+                  onSelect(option.value);
+                }}
               >
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.rowLabel, active && styles.rowLabelActive]}>{option.label}</Text>
                   <Text style={styles.rowHint}>{option.hint}</Text>
                   {option.detail ? <Text style={styles.rowDetail}>{option.detail}</Text> : null}
                 </View>
-                {active ? <View style={styles.dot} /> : null}
+                {disabled ? (
+                  <Text style={styles.comingSoon}>Coming soon</Text>
+                ) : active ? (
+                  <View style={styles.dot} />
+                ) : null}
               </Pressable>
             );
           })}
@@ -79,9 +91,11 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   rowActive: { borderColor: colors.green, backgroundColor: 'rgba(0,135,81,0.06)' },
+  rowDisabled: { opacity: 0.5 },
   rowLabel: { color: colors.charcoal, fontSize: 16, fontWeight: '600' },
   rowLabelActive: { color: colors.green },
   rowHint: { color: colors.muted, fontSize: 13, marginTop: 2 },
   rowDetail: { color: colors.muted, fontSize: 12, marginTop: 3, fontStyle: 'italic' },
   dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.green },
+  comingSoon: { color: colors.muted, fontSize: 11, fontWeight: '700' },
 });

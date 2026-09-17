@@ -242,6 +242,9 @@ export default function PickupScreen() {
           )}
         </Pressable>
         <Text style={styles.hint}>Or tap the map to drop a pin</Text>
+        <Pressable onPress={() => router.push('/(main)/send-elsewhere')}>
+          <Text style={styles.remoteLink}>Not there? Send from elsewhere</Text>
+        </Pressable>
         <Text style={styles.addr}>{draft.pickupLabel || 'No point selected yet'}</Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {checkingNode ? (
@@ -309,6 +312,7 @@ const styles = StyleSheet.create({
   },
   chipText: { color: colors.blue, fontWeight: '600' },
   hint: { color: colors.muted, fontSize: 13 },
+  remoteLink: { color: colors.blue, fontSize: 13, fontWeight: '600', marginTop: 4 },
   addr: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
   error: { color: colors.orange, fontSize: 13 },
   riders: { color: colors.green, fontWeight: '600', marginBottom: 8 },

@@ -7,9 +7,11 @@ import LogoMark from '../../components/LogoMark';
 import ProfileIcon from '../../components/ProfileIcon';
 import { requestAppPermissions } from '../../lib/permissions';
 import { initPush } from '../../lib/push';
+import { useOrderDraft } from '../../lib/orderDraft';
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { patch } = useOrderDraft();
 
   // Ask for every runtime permission the app ever needs right here, once,
   // rather than letting each screen prompt for its own the first time it's
@@ -38,7 +40,13 @@ export default function HomeScreen() {
         <Text style={styles.hello}>Where should it go?</Text>
         <Text style={styles.lead}>Pickup from a service node. Track like a receipt.</Text>
 
-        <Pressable style={styles.primary} onPress={() => router.push('/(main)/pickup')}>
+        <Pressable
+          style={styles.primary}
+          onPress={() => {
+            patch({ orderMode: 'send' });
+            router.push('/(main)/pickup');
+          }}
+        >
           <View style={styles.primaryRow}>
             <View style={styles.flex}>
               <Text style={styles.primaryKicker}>NEW ORDER</Text>
@@ -51,19 +59,25 @@ export default function HomeScreen() {
           </View>
         </Pressable>
 
+        <Pressable
+          style={styles.secondary}
+          onPress={() => {
+            patch({ orderMode: 'receive' });
+            router.push('/(main)/send-elsewhere');
+          }}
+        >
+          <View style={styles.flex}>
+            <Text style={styles.secondaryTitle}>Receive a package</Text>
+            <Text style={styles.secondarySub}>Have a rider bring it to you from a service node</Text>
+          </View>
+          <Text style={styles.chev}>›</Text>
+        </Pressable>
+
         <Pressable style={styles.secondary} onPress={() => router.push('/(main)/track-order')}>
           <View style={styles.liveDot} />
           <View style={styles.flex}>
             <Text style={styles.secondaryTitle}>Track an order</Text>
             <Text style={styles.secondarySub}>Live status over Realtime</Text>
-          </View>
-          <Text style={styles.chev}>›</Text>
-        </Pressable>
-
-        <Pressable style={styles.secondary} onPress={() => router.push('/(main)/pickup-at-node')}>
-          <View style={styles.flex}>
-            <Text style={styles.secondaryTitle}>Pick up at a node</Text>
-            <Text style={styles.secondarySub}>Drop a parcel at the nearest node</Text>
           </View>
           <Text style={styles.chev}>›</Text>
         </Pressable>

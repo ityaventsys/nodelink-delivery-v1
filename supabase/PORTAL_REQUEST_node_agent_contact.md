@@ -2,7 +2,41 @@
 
 Status: **§1 resolved** (portal migration `0026`) — screen built against it.
 **§2 and §3 resolved** (portal migration `0035`, applied 2026-09-10 — `orders`
-anon leak closed, `orders.reference` restored).
+anon leak closed, `orders.reference` restored). **New ask below ("§1 follow-up
+— now needed")**: the by-node-id contact lookup §1 flagged as a maybe-later
+follow-up is now actually needed, draft not yet sent.
+
+---
+
+## §1 follow-up — now needed (draft, not yet sent)
+
+Raised 2026-09-17. `contact-agent.js` now has a second entry mode: contact
+the *specific* pickup node an order is actually at (surfaced from `cargo.js`
+and `confirm-price.js`, both reached when a package is over the 25kg
+auto-pricing cap — the message there used to just say "contact your nearest
+service node," which sent the customer off to look one up themselves even
+though the app already knows exactly which node the package is at). The new
+link passes `nodeId`/`nodeName` straight through instead.
+
+Problem: there's still no by-node-id RPC that returns `contact_phone`/`city`
+— exactly the gap §1 originally flagged ("if a screen ever needs the contact
+number for a node it already has the id of... that's the same small
+addition — ask the portal then"). `get_service_node_geofence(p_node_id)`
+returns geofence circle data + `rider_count`, not contact fields.
+
+**Ask:** add `contact_phone` and `city` to `get_service_node_geofence`'s
+return — the same two columns already added to `nearby_service_node()` in
+migration `0026`, just folded into the by-id function instead of the
+by-location one this time.
+
+**Client-side today, without this:** the by-node-id contact screen already
+works for messaging (`node-chat`, needs only `nodeId`/`nodeName`, both
+already known client-side) — it just can't show a phone number or enable
+the Call button for a specific node yet, falling into the same "no contact
+number on file" state a node with none would show. Not blocking, just less
+useful than the nearest-node path until this lands.
+
+---
 
 Raised while building two client-app features:
 
@@ -98,8 +132,8 @@ as the human-facing id; `maskOrderId()` is now a defensive fallback only.
 
 - [x] Contact read path — `nearby_service_node()` extended with `city` +
       `contact_phone` (portal migration `0026`). `contact-agent.js` built against it.
-- [ ] `get_service_node_geofence(p_node_id)` contact fields — only if a
-      by-node-id contact screen is ever needed (see §1 "Not extended").
+- [ ] `get_service_node_geofence(p_node_id)` contact fields — now actually
+      needed, see "§1 follow-up — now needed" above (2026-09-17).
 - [x] `orders` RLS — fixed in portal `0035` (anon revoked, stale rider
       policies dropped). Verified: publishable key gets `permission denied`.
 - [x] Order reference — `orders.reference` restored in portal `0035`;

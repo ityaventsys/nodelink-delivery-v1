@@ -8,11 +8,14 @@
 // product decision (2026-09-13) it's treated as a cargo/large-vehicle trip
 // in this app regardless of weight — Instant/Scheduled/Same-day are the
 // three 2-wheeler-eligible options, Standard implies a vehicle bigger than
-// a bike. So it's still selectable here (the customer needs to be able to
-// say "I need that"), but selecting it always routes straight to the (stub)
-// /cargo screen instead of Dropoff's automated quote — see pickup.js and
-// dropoff.js. quote_standard_price() is unused for now as a result; wire it
-// back in if/when Standard gets a real priced flow instead of the stub.
+// a bike. It used to still be selectable (routing to the /cargo stub —
+// pickup.js/dropoff.js/cargoRedirectFor), but per product decision
+// (2026-09-17) it's now shown-but-disabled on the bottom sheet instead —
+// visible so customers know it's coming, not tappable yet. `enabled: false`
+// is what DeliveryOptionSheet.js checks to render it that way.
+// cargoRedirectFor/cargo.js's 'standard' path is dormant, not removed —
+// re-enabling is just flipping this back to true. quote_standard_price() is
+// unused either way; wire it back in once Standard gets a real priced flow.
 //
 // `hint` is the timing promise, `detail` is the weight/vehicle constraint —
 // shown as two separate lines on the bottom sheet (components/DeliveryOptionSheet.js)
@@ -49,28 +52,30 @@ export const DELIVERY_OPTIONS = [
     label: 'Standard',
     hint: 'Arrives in 1–2 days',
     detail: 'Any weight — needs a larger vehicle, cargo quote',
-    enabled: true,
+    enabled: false,
   },
 ];
 
 // "Chargeable weight over 25kg is not eligible for automated retail
 // pricing" (all four options, per the 2026-09-13 doc §4) — the backend cap
-// is technically ">25kg" (25.0 exactly still prices fine per its worked
-// fixtures), but chargeable weight can only ever be pushed *up* from actual
+// is genuinely ">25kg" (25.0kg exactly still prices fine per its worked
+// fixtures), and chargeable weight can only ever be pushed *up* from actual
 // entered weight (never down — it's max(actual, volumetric), and this app
 // doesn't collect dimensions), so gating client-side on the entered weight
-// alone is a complete, accurate proxy. Deliberately >= 25, not > 25 — a
-// round, predictable line for the customer, at the cost of technically
-// sending a 25.0kg package to the (stub) cargo flow when the backend would
-// have priced it fine; an acceptable simplification per product decision.
+// alone, with a strict `>` comparison, is a complete, accurate proxy for the
+// real backend cap. (An earlier version of this comparison used `>= 25` as a
+// deliberate simplification — reversed 2026-09-17 once it was flagged that
+// it blocked a customer typing exactly 25kg from pricing the backend would
+// have given them fine.)
 export const CARGO_WEIGHT_THRESHOLD_KG = 25;
 
 /**
  * A router.push() target if picking `option` should bypass Dropoff's
  * automated quote entirely and go straight to the cargo stub — currently
- * just STANDARD (see DELIVERY_OPTIONS' comment). `reason` lets cargo.js
- * show why the customer landed there, distinct from the weight-based
- * redirect (`reason: 'weight'`, set directly in dropoff.js).
+ * just STANDARD (see DELIVERY_OPTIONS' comment). The weight-based cap is a
+ * separate path (dropoff.js's own cargoModalVisible, an in-place modal, not
+ * a redirect through here) since it needs to stay on Dropoff rather than
+ * navigate away.
  * @param {string} option
  * @returns {{pathname: string, params: {reason: string}}|null}
  */

@@ -9,6 +9,7 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
 import { estimateDurationSeconds } from '../../lib/routeDuration';
+import { useToast } from '../../lib/toast';
 import {
   DELIVERY_OPTIONS,
   CARGO_WEIGHT_THRESHOLD_KG,
@@ -110,6 +111,7 @@ function friendlyFlatRateQuoteError(error) {
 
 export default function DropoffScreen() {
   const router = useRouter();
+  const { showToast } = useToast();
   const { draft, patch } = useOrderDraft();
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
@@ -122,6 +124,7 @@ export default function DropoffScreen() {
   const [showDescription, setShowDescription] = useState(!!draft.packageDescription);
   const [declaringValue, setDeclaringValue] = useState(!!draft.declaredValueNaira);
   const [gitModalVisible, setGitModalVisible] = useState(false);
+  const [cargoModalVisible, setCargoModalVisible] = useState(false);
   const sessionTokenRef = useRef(newSessionToken());
   const debounceRef = useRef(null);
   const quoteDebounceRef = useRef(null);
@@ -131,13 +134,24 @@ export default function DropoffScreen() {
   const hasValidWeight = Number.isFinite(weightNum) && weightNum > 0;
   const declaredValueNum = parseFloat(draft.declaredValueNaira);
   const hasValidDeclaredValue = Number.isFinite(declaredValueNum) && declaredValueNum > 0;
-  const overCargoLimit = hasValidWeight && weightNum >= CARGO_WEIGHT_THRESHOLD_KG;
+  // Strictly over, not >= — the backend cap is genuinely ">25kg" (25.0kg
+  // exactly still prices fine per its worked fixtures, confirmed against the
+  // 2026-09-13 doc §4), and chargeable weight can only ever be pushed *up*
+  // from actual entered weight (never down — it's max(actual, volumetric),
+  // and this app doesn't collect dimensions), so gating on entered weight
+  // alone is a complete, accurate proxy either way. Product decision
+  // 2026-09-17 reversed the earlier >= 25 simplification (see
+  // CARGO_WEIGHT_THRESHOLD_KG's comment in lib/deliveryOptions.js) once it
+  // was flagged that a customer typing exactly 25kg shouldn't be blocked
+  // from automated pricing the backend would happily give them.
+  const overCargoLimit = hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG;
 
-  // Discrete, on-blur redirect (not on every keystroke) — see
-  // CARGO_WEIGHT_THRESHOLD_KG's comment for why the entered weight alone is
-  // a complete, accurate proxy for chargeable weight in this app today.
+  // Discrete, on-blur trigger (not on every keystroke) — opens the manual-
+  // quote modal in place rather than navigating away, so typing a heavy
+  // weight doesn't yank the customer off Dropoff; they can dismiss and just
+  // fix the number. Mirrors handleDeclaredValueBlur's GIT-modal pattern below.
   function handleWeightBlur() {
-    if (overCargoLimit) router.push({ pathname: '/(main)/cargo', params: { reason: 'weight' } });
+    if (overCargoLimit) setCargoModalVisible(true);
   }
 
   // Same on-blur pattern as weight — shows the GIT-cover explainer the
@@ -161,6 +175,42 @@ export default function DropoffScreen() {
       scheduledQuote: null,
     });
   };
+
+  // "Receive a package" pre-fill (Home → send-elsewhere → here): the
+  // customer is the receiver, so default dropoff to their own saved
+  // business address and receiverPhone to their own phone — same
+  // clients.address*/phone columns pickup.js/confirm-price.js already read,
+  // just applied to the opposite field here. Still fully editable (e.g.
+  // deliver to the office instead), and only fires once, and only into
+  // still-empty fields, so it never clobbers a resumed draft or a value the
+  // customer already typed while this was in flight.
+  const receivePrefillRef = useRef(false);
+  const [addressWasPrefilled, setAddressWasPrefilled] = useState(false);
+  useEffect(() => {
+    if (draft.orderMode !== 'receive' || receivePrefillRef.current) return;
+    receivePrefillRef.current = true;
+
+    supabase.auth.getUser().then(async ({ data }) => {
+      const user = data?.user;
+      if (!user?.id) return;
+      const { data: client } = await supabase
+        .from('clients')
+        .select('address, address_lat, address_lng, phone')
+        .eq('id', user.id)
+        .single();
+      if (!client) return;
+
+      if (!hasDropoffPoint && client.address_lat != null && client.address_lng != null) {
+        setQuery(client.address || '');
+        applyDropoffPoint(client.address_lat, client.address_lng, client.address || '');
+        setAddressWasPrefilled(true);
+      }
+      if (!draft.receiverPhone && client.phone) {
+        patch({ receiverPhone: client.phone });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.orderMode]);
 
   // Best-effort dropoff_zone lookup (create_order()'s optional p_dropoff_zone)
   // — fires as soon as a dropoff point is set, same moment as the duration
@@ -221,6 +271,18 @@ export default function DropoffScreen() {
       if (draft.deliveryOption === 'SAME_DAY') {
         const { data, error } = await supabase.rpc('quote_same_day_price', {
           p_package_weight_kg: weightNum,
+          // Explicit nulls, not an omission: the portal has both a pre-
+          // dimensions and a post-dimensions overload of every quote RPC
+          // live at once (volumetric pricing was added as new optional
+          // trailing params, not a replace of the old signature). Omitting
+          // p_length_cm/p_width_cm/p_height_cm entirely leaves Postgres
+          // unable to pick between the two overloads ("Could not choose the
+          // best candidate function") — passing them as null, even though
+          // this app never collects dimensions, is what actually resolves
+          // to the newer function.
+          p_length_cm: null,
+          p_width_cm: null,
+          p_height_cm: null,
         });
         setQuoting(false);
 
@@ -250,6 +312,11 @@ export default function DropoffScreen() {
           // recomputes cargo from the order's real package_weight_kg. Not
           // optional in practice even though the RPC parameter itself is.
           p_package_weight_kg: weightNum,
+          // See the p_length_cm/... comment on the SAME_DAY branch above —
+          // same overload-ambiguity fix, needed on every quote RPC.
+          p_length_cm: null,
+          p_width_cm: null,
+          p_height_cm: null,
         });
         setQuoting(false);
 
@@ -270,6 +337,11 @@ export default function DropoffScreen() {
         p_package_weight_kg: weightNum,
         p_duration_seconds: durationSeconds,
         p_dropoff_city: draft.dropoffCity || null,
+        // See the p_length_cm/... comment on the SAME_DAY branch above —
+        // same overload-ambiguity fix, needed on every quote RPC.
+        p_length_cm: null,
+        p_width_cm: null,
+        p_height_cm: null,
       });
       setQuoting(false);
 
@@ -339,13 +411,27 @@ export default function DropoffScreen() {
   }
 
   const selectedOption = DELIVERY_OPTIONS.find((o) => o.value === draft.deliveryOption);
+  const isReceive = draft.orderMode === 'receive';
 
-  const ready =
-    !!draft.quoteKobo &&
-    !quoting &&
-    !!selectedOption?.enabled &&
-    looksLikePhoneNumber(draft.receiverPhone) &&
-    !!draft.packageType;
+  // "See price" stays pressable regardless of form state — a toast on tap
+  // explains what's missing instead of a silently-disabled button, same
+  // call the removed sign-up privacy-checkbox gate made (see DEVELOPMENT.md
+  // → "OTP auth": "a silently-disabled button is worse UX than a live one
+  // that explains what's missing when tapped"). Checked in the same
+  // dependency order the price-quote effect above uses, so the message
+  // always matches whichever condition is actually blocking a quote.
+  function validationMessage() {
+    if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
+    if (!hasValidWeight) return 'Enter the package weight.';
+    if (!draft.packageType) return 'Select a package type.';
+    if (!looksLikePhoneNumber(draft.receiverPhone)) {
+      return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
+    }
+    if (!selectedOption?.enabled) return 'This delivery option isn’t available yet — choose another.';
+    if (quoting) return null; // in-flight, not a real block — button just waits
+    if (!draft.quoteKobo) return quoteError || 'Could not get a price yet — check the fields above.';
+    return null;
+  }
 
   const estimate = useMemo(() => naira(draft.quoteKobo), [draft.quoteKobo]);
   // Only concrete once a quote exists (the weight/dropoff/node gate this
@@ -367,8 +453,14 @@ export default function DropoffScreen() {
           </Pressable>
         </View>
 
-        <Text style={styles.label}>Dropoff address</Text>
-        <Text style={styles.hint}>Search for a street, area, or landmark</Text>
+        <Text style={styles.label}>{isReceive ? 'Delivery address' : 'Dropoff address'}</Text>
+        <Text style={styles.hint}>
+          {isReceive
+            ? addressWasPrefilled
+              ? 'Where should the rider bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
+              : 'Where should the rider bring your package?'
+            : 'Search for a street, area, or landmark'}
+        </Text>
 
         <Field
           placeholder="Search for a street, area, or landmark"
@@ -411,7 +503,7 @@ export default function DropoffScreen() {
         />
         {overCargoLimit ? (
           <Text style={styles.error}>
-            25kg and over needs a manual quote — leave this field to continue.
+            Over {CARGO_WEIGHT_THRESHOLD_KG}kg needs a manual quote — leave this field to continue.
           </Text>
         ) : null}
 
@@ -493,7 +585,7 @@ export default function DropoffScreen() {
         )}
 
         <Field
-          label="Receiver phone"
+          label={isReceive ? 'Your phone' : 'Receiver phone'}
           placeholder="0802 000 0000"
           keyboardType="phone-pad"
           value={draft.receiverPhone}
@@ -540,8 +632,25 @@ export default function DropoffScreen() {
 
         <Button
           label="See price"
-          disabled={!ready}
-          onPress={() => router.push('/(main)/confirm-price')}
+          disabled={quoting}
+          onPress={() => {
+            // Checked ahead of validationMessage(): overCargoLimit means the
+            // quote effect above never sets draft.quoteKobo at all, so
+            // validationMessage() would otherwise dead-end on its generic
+            // "could not get a price yet" toast — a real modal with a way to
+            // actually resolve this (contact the node agent) is what's
+            // actually blocking the customer here, not a form-field gap.
+            if (overCargoLimit) {
+              setCargoModalVisible(true);
+              return;
+            }
+            const message = validationMessage();
+            if (message) {
+              showToast(message, { tone: 'error' });
+              return;
+            }
+            router.push('/(main)/confirm-price');
+          }}
         />
       </ScrollView>
 
@@ -578,6 +687,42 @@ export default function DropoffScreen() {
               delivery fee{capNaira != null ? ` — ${formatNaira(capNaira)} for this order` : ''}.
             </Text>
             <Button label="Got it" variant="accent" onPress={() => setGitModalVisible(false)} />
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={cargoModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCargoModalVisible(false)}
+      >
+        <Pressable style={styles.sheetBackdrop} onPress={() => setCargoModalVisible(false)}>
+          <Pressable style={styles.gitCard} onPress={() => {}}>
+            <Text style={styles.gitTitle}>This delivery needs a manual quote</Text>
+            <Text style={styles.gitBody}>
+              Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg aren't priced automatically yet.
+              {draft.nodeName ? ` Contact ${draft.nodeName} and they'll` : " Contact your service node and they'll"}{' '}
+              help you arrange this delivery directly.
+            </Text>
+            {draft.nodeId ? (
+              <Pressable
+                style={styles.cargoModalLink}
+                hitSlop={8}
+                onPress={() => {
+                  setCargoModalVisible(false);
+                  router.push({
+                    pathname: '/(main)/contact-agent',
+                    params: { nodeId: draft.nodeId, nodeName: draft.nodeName },
+                  });
+                }}
+              >
+                <Text style={styles.cargoModalLinkText}>
+                  Contact {draft.nodeName || 'the node agent'} →
+                </Text>
+              </Pressable>
+            ) : null}
+            <Button label="Change weight" variant="ghost" onPress={() => setCargoModalVisible(false)} />
           </Pressable>
         </Pressable>
       </Modal>
@@ -657,4 +802,6 @@ const styles = StyleSheet.create({
   },
   gitTitle: { color: colors.charcoal, fontSize: 18, fontWeight: '700' },
   gitBody: { color: colors.muted, fontSize: 14, lineHeight: 20 },
+  cargoModalLink: { marginTop: -4 },
+  cargoModalLinkText: { color: colors.blue, fontSize: 14, fontWeight: '700' },
 });

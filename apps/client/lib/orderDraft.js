@@ -3,11 +3,24 @@ import { createContext, useContext, useMemo, useState } from 'react';
 const OrderDraftContext = createContext(null);
 
 const empty = {
+  // 'send' (default) — customer is shipping something out.
+  // 'receive' — customer is having something delivered to them; drives
+  // dropoff.js's pre-fill (own saved address/phone as dropoff/receiver) and
+  // send-elsewhere.js's copy. Set by Home when starting either flow — every
+  // other screen just reads it, never sets it. Doesn't change anything sent
+  // to create_order() — same order shape either way, see send-elsewhere.js.
+  orderMode: 'send',
   pickupLabel: '',
   pickupLat: null,
   pickupLng: null,
   nodeId: null,
   nodeName: '',
+  // Third-party pickup only (portal migration 0051 — search-by-state pickup,
+  // not GPS) — who the rider should ask for at the node. Stay empty on the
+  // normal self-pickup flow, so create_order's p_sender_name/p_sender_phone
+  // are omitted and the customer is treated as the pickup contact, unchanged.
+  senderName: '',
+  senderPhone: '',
   dropoffAddress: '',
   dropoffCity: '',
   dropoffLat: null,

@@ -1,50 +1,31 @@
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
-import { useRouter, useLocalSearchParams, Stack } from 'expo-router';
+import { useRouter, Stack } from 'expo-router';
 import { colors, radius, NIGERIA_STATES } from '@nodelink/shared';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
 
-// Stub — reached two ways: Dropoff's weight field going >= 25kg
-// (CARGO_WEIGHT_THRESHOLD_KG, lib/deliveryOptions.js; reason=weight), or
-// picking STANDARD in the delivery-option sheet, which is always treated as
-// a larger-than-2-wheeler trip regardless of weight (product decision,
-// 2026-09-13; reason=standard — see DELIVERY_OPTIONS' comment). No cargo
-// pricing RPC or order-creation path exists yet on the portal side, so per
-// product decision this screen does not create an order; it just explains
-// the situation and hands off to the existing node-agent contact flow.
-// Replace with a real cargo quote/booking flow once the portal defines one.
+// Stub — reached by picking STANDARD in the delivery-option sheet, which is
+// always treated as a larger-than-2-wheeler trip regardless of weight
+// (product decision, 2026-09-13 — see DELIVERY_OPTIONS' comment). The
+// weight-based cap (over 25kg) is handled entirely on Dropoff itself now
+// (cargoModalVisible, an in-place modal) rather than a redirect through
+// here — reversed 2026-09-17 so typing a heavy weight doesn't yank the
+// customer off Dropoff. No cargo pricing RPC or order-creation path exists
+// yet on the portal side, so per product decision this screen does not
+// create an order; it just explains the situation and hands off to the
+// existing node-agent contact flow. Replace with a real cargo quote/booking
+// flow once the portal defines one.
 const COPY = {
-  standard: {
-    body:
-      "Standard deliveries need a vehicle larger than a bike, and that isn't priced " +
-      "automatically yet. Cargo booking is coming soon — for now, contact your nearest " +
-      "service node and they'll help you arrange this delivery directly.",
-    backLabel: 'Choose a different delivery option',
-  },
-  weight: {
-    body:
-      "Packages of 25kg and over aren't priced automatically yet. Cargo booking is " +
-      "coming soon — for now, contact your nearest service node and they'll help you " +
-      "arrange this delivery directly.",
-    backLabel: 'Change package weight',
-  },
+  body:
+    "Standard deliveries need a vehicle larger than a bike, and that isn't priced " +
+    "automatically yet. Cargo booking is coming soon — for now, contact the service " +
+    "node below and they'll help you arrange this delivery directly.",
+  backLabel: 'Choose a different delivery option',
 };
 
 export default function CargoScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
-  const { reason } = useLocalSearchParams();
-  const copy = COPY[reason] ?? COPY.weight;
-
-  // Picking STANDARD skips Dropoff entirely (see pickup.js), so there's no
-  // exact address on the draft yet. Per product decision, state-level
-  // selection (approximate, no exact pin — the same fallback dropoff.js's
-  // address search used to offer for every option) now lives here instead,
-  // exclusive to the cargo/Standard path — a human arranges the exact
-  // specifics from here anyway, so a state is enough context to start with.
-  // The weight-escalation path (reason=weight) already has an exact address
-  // from Dropoff and skips this.
-  const needsDropoffState = reason === 'standard';
 
   function handleStateSelect(state) {
     patch({
@@ -60,7 +41,7 @@ export default function CargoScreen() {
       <Stack.Screen options={{ title: 'Cargo' }} />
       <View style={styles.card}>
         <Text style={styles.title}>This delivery needs a manual quote</Text>
-        <Text style={styles.body}>{copy.body}</Text>
+        <Text style={styles.body}>{COPY.body}</Text>
 
         <View style={styles.summary}>
           <Row k="Pickup" v={draft.pickupLabel || draft.nodeName || '—'} />
@@ -72,35 +53,44 @@ export default function CargoScreen() {
         </View>
       </View>
 
-      {needsDropoffState ? (
-        <View style={styles.card}>
-          <Text style={styles.label}>Dropoff state</Text>
-          <Text style={styles.hint}>Which state is this going to?</Text>
-          <View style={styles.stateList}>
-            {NIGERIA_STATES.map((state) => (
-              <Pressable
-                key={state.name}
-                style={[
-                  styles.stateRow,
-                  draft.dropoffCity === state.name && styles.stateRowActive,
-                ]}
-                onPress={() => handleStateSelect(state)}
-              >
-                <Text style={styles.stateRowText}>{state.name}</Text>
-              </Pressable>
-            ))}
-          </View>
+      {/* Picking STANDARD skips Dropoff entirely (see pickup.js), so there's
+          no exact address on the draft yet. Per product decision, state-
+          level selection (approximate, no exact pin — the same fallback
+          dropoff.js's address search used to offer for every option) lives
+          here instead — a human arranges the exact specifics from here
+          anyway, so a state is enough context to start with. */}
+      <View style={styles.card}>
+        <Text style={styles.label}>Dropoff state</Text>
+        <Text style={styles.hint}>Which state is this going to?</Text>
+        <View style={styles.stateList}>
+          {NIGERIA_STATES.map((state) => (
+            <Pressable
+              key={state.name}
+              style={[
+                styles.stateRow,
+                draft.dropoffCity === state.name && styles.stateRowActive,
+              ]}
+              onPress={() => handleStateSelect(state)}
+            >
+              <Text style={styles.stateRowText}>{state.name}</Text>
+            </Pressable>
+          ))}
         </View>
-      ) : null}
+      </View>
 
       <Button
-        label="Contact node agent"
+        label={draft.nodeName ? `Contact ${draft.nodeName}` : 'Contact node agent'}
         variant="accent"
-        disabled={needsDropoffState && !draft.dropoffCity}
-        onPress={() => router.push('/(main)/contact-agent')}
+        disabled={!draft.dropoffCity}
+        onPress={() =>
+          router.push({
+            pathname: '/(main)/contact-agent',
+            params: { nodeId: draft.nodeId, nodeName: draft.nodeName },
+          })
+        }
       />
       <View style={{ height: 12 }} />
-      <Button label={copy.backLabel} variant="ghost" onPress={() => router.back()} />
+      <Button label={COPY.backLabel} variant="ghost" onPress={() => router.back()} />
     </ScrollView>
   );
 }
