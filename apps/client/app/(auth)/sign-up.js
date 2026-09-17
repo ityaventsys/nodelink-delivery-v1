@@ -3,8 +3,6 @@ import {
   View,
   Text,
   Image,
-  Pressable,
-  Linking,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
@@ -16,26 +14,21 @@ import { colors, radius, looksLikePhoneNumber, toE164Ng } from '@nodelink/shared
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp } from '../../lib/otpAuth';
-import { useToast } from '../../lib/toast';
-
-const PRIVACY_URL = 'https://www.nodelink.ng/privacy';
 
 export default function SignUpScreen() {
   const router = useRouter();
-  const { showToast } = useToast();
   const [phone, setPhone] = useState('');
-  const [agreed, setAgreed] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
   const e164 = toE164Ng(phone);
   const validPhone = looksLikePhoneNumber(e164);
 
+  // No privacy/policy checkbox here anymore — app/(auth)/policy.js's
+  // full-read gate (between OTP verification and Home) covers policy
+  // acceptance now, so this screen doesn't need its own separate consent
+  // step before sending the OTP.
   async function handleSendOtp() {
     if (!validPhone || sending) return;
-    if (!agreed) {
-      showToast('Please agree to the Privacy Policy to continue');
-      return;
-    }
     setSending(true);
     setError(null);
     const { error: sendError } = await sendOtp(e164);
@@ -83,18 +76,6 @@ export default function SignUpScreen() {
             {error ? <Text style={styles.error}>{error}</Text> : null}
 
             <Button label="Send OTP" disabled={!validPhone} loading={sending} onPress={handleSendOtp} />
-
-            <Pressable style={styles.agreeRow} onPress={() => setAgreed((v) => !v)}>
-              <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
-                {agreed ? <View style={styles.checkboxDot} /> : null}
-              </View>
-              <Text style={styles.agreeText}>
-                I agree to the{' '}
-                <Text style={styles.agreeLink} onPress={() => Linking.openURL(PRIVACY_URL)}>
-                  Privacy Policy
-                </Text>
-              </Text>
-            </Pressable>
           </View>
         </ScrollView>
 
@@ -120,25 +101,6 @@ const styles = StyleSheet.create({
   },
   hint: { color: colors.blue, marginTop: 6, marginBottom: 16, fontSize: 13 },
   error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
-  agreeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 16,
-    gap: 10,
-  },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: colors.green,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxOn: { backgroundColor: colors.green },
-  checkboxDot: { width: 10, height: 10, borderRadius: 2, backgroundColor: colors.white },
-  agreeText: { color: colors.charcoal, fontSize: 14, flexShrink: 1 },
-  agreeLink: { color: colors.blue, textDecorationLine: 'underline' },
   footer: { paddingVertical: 16, paddingHorizontal: 24 },
   footerText: { color: colors.muted, fontSize: 12, textAlign: 'center' },
 });

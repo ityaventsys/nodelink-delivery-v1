@@ -2,10 +2,20 @@ import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, CALL_PHASE } from '@nodelink/shared';
 import Icon from './Icon';
+import ChatBackground from './ChatBackground';
 
 // Full-screen call UI, rendered above the router by <CallProvider>. Every
 // phase of one call lives here — there's no separate route. Audio-only, so
 // there's nothing to show but status, a timer, and the controls.
+
+// Same doodle wallpaper as the chat screen (ChatBackground.js), re-tinted:
+// a deep forest green rather than the old flat colors.charcoal — lighter
+// than that, but still much darker than chat's near-white canvas, so the
+// existing white text/icon controls below stay readable without any other
+// change. White ink (vs. chat's brand green) since green-on-dark-green at
+// chat's low opacity would barely register.
+const CALL_BG = '#1F3D2C';
+const CALL_INK_OPACITY = 0.07;
 
 function fmt(ms) {
   const t = Math.max(0, Math.round((ms || 0) / 1000));
@@ -73,6 +83,12 @@ export default function CallOverlay({ call }) {
 
   return (
     <View style={[styles.fill, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 28 }]}>
+      <ChatBackground
+        baseColor={CALL_BG}
+        inkColor={colors.white}
+        inkOpacity={CALL_INK_OPACITY}
+        patternId="nl-doodles-call"
+      />
       <View style={styles.header}>
         <Text style={styles.name}>{peerName}</Text>
         <Text style={[styles.status, isActive && styles.statusActive]}>{status}</Text>
@@ -127,7 +143,7 @@ export default function CallOverlay({ call }) {
 const styles = StyleSheet.create({
   fill: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: colors.charcoal,
+    backgroundColor: CALL_BG,
     alignItems: 'center',
     justifyContent: 'space-between',
     zIndex: 1000,

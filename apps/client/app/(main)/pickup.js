@@ -5,8 +5,10 @@ import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
 import { colors, radius } from '@nodelink/shared';
 import Button from '../../components/Button';
+import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
+import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 // Nigeria-wide fallback for the very first paint, before we know where the
 // user actually is (permission not yet granted/resolved, or GPS still
@@ -40,6 +42,7 @@ export default function PickupScreen() {
   const [riderCount, setRiderCount] = useState(null);
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
+  const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const [error, setError] = useState(null);
   const [savedAddress, setSavedAddress] = useState(null); // client's saved business address, if any
   const [addressLookupDone, setAddressLookupDone] = useState(false);
@@ -239,6 +242,9 @@ export default function PickupScreen() {
           )}
         </Pressable>
         <Text style={styles.hint}>Or tap the map to drop a pin</Text>
+        <Pressable onPress={() => router.push('/(main)/send-elsewhere')}>
+          <Text style={styles.remoteLink}>Not there? Send from elsewhere</Text>
+        </Pressable>
         <Text style={styles.addr}>{draft.pickupLabel || 'No point selected yet'}</Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {checkingNode ? (
@@ -265,9 +271,20 @@ export default function PickupScreen() {
         <Button
           label="Confirm pickup"
           disabled={!ready}
-          onPress={() => router.push('/(main)/dropoff')}
+          onPress={() => setOptionSheetOpen(true)}
         />
       </View>
+
+      <DeliveryOptionSheet
+        visible={optionSheetOpen}
+        selected={draft.deliveryOption}
+        onClose={() => setOptionSheetOpen(false)}
+        onSelect={(option) => {
+          patch({ deliveryOption: option });
+          setOptionSheetOpen(false);
+          router.push(cargoRedirectFor(option) || '/(main)/dropoff');
+        }}
+      />
     </View>
   );
 }
@@ -295,6 +312,7 @@ const styles = StyleSheet.create({
   },
   chipText: { color: colors.blue, fontWeight: '600' },
   hint: { color: colors.muted, fontSize: 13 },
+  remoteLink: { color: colors.blue, fontSize: 13, fontWeight: '600', marginTop: 4 },
   addr: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
   error: { color: colors.orange, fontSize: 13 },
   riders: { color: colors.green, fontWeight: '600', marginBottom: 8 },

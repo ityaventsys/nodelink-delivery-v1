@@ -2,7 +2,20 @@
   "name": "@nodelink/client",
   "version": "0.1.0",
   "private": true,
-  "main": "expo-router/entry",
+  "main": "index.js",
+  "expo": {
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "exclude": [
+          "react-native-incall-manager",
+          "react-native-webrtc",
+          "@nodelink/shared",
+          "react-native-callkeep",
+          "@notifee/react-native"
+        ]
+      }
+    }
+  },
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
@@ -11,7 +24,10 @@
   },
   "dependencies": {
     "@nodelink/shared": "*",
+    "@notifee/react-native": "^9.1.8",
     "@react-native-community/netinfo": "11.4.1",
+    "@react-native-firebase/app": "25.1.0",
+    "@react-native-firebase/messaging": "25.1.0",
     "@supabase/supabase-js": "^2.57.0",
     "expo": "~53.0.0",
     "expo-audio": "~0.4.9",
@@ -29,6 +45,7 @@
     "expo-web-browser": "~14.2.0",
     "react": "19.0.0",
     "react-native": "0.79.6",
+    "react-native-callkeep": "4.3.16",
     "react-native-incall-manager": "^4.2.2",
     "react-native-maps": "1.20.1",
     "react-native-safe-area-context": "5.4.0",
@@ -38,6 +55,9 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
-    "@config-plugins/react-native-webrtc": "^12.0.0"
+    "@config-plugins/react-native-callkeep": "11.0.0",
+    "@config-plugins/react-native-webrtc": "^12.0.0",
+    "@types/react": "~19.0.10",
+    "typescript": "~5.8.3"
   }
 }

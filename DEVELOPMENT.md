@@ -278,7 +278,7 @@ Flow:
 
 1. Sign in (phone)
 2. Verify OTP — real Supabase phone auth, delivered via Termii (see `supabase/README.md` → OTP delivery)
-3. Home — Send a package / Track an order / Pick up at a node / Contact Node Agent (nearest-node contact + realtime chat with the node's agents) / Order history
+3. Home — Send a package / Receive a package / Track an order / Contact Node Agent (nearest-node contact + realtime chat with the node's agents) / Order history. "Pick up at a node" was removed 2026-09-17 (no such feature exists) — `pickup-at-node.js` is still in the tree, just unrouted from Home.
 4. Pickup — real `MapView`, defaults to the customer's saved business address if one's set (else live location via `expo-location`), tap-to-drop-pin to override for just this order, real geofence check + rider count via `nearby_service_node()` (see "Service nodes / rider presence" below)
 5. Dropoff — real `MapView`, address search / tap-to-pin / state-selection fallback, dashed straight-line preview to pickup, live distance-based price estimate
 6. Confirm — real distance-based estimate, **Confirm and create order** now creates a real `orders` row via `create_order()`
@@ -339,13 +339,33 @@ once drafted/confirmed, not a portal-side one).
 
 ### Dropoff + pricing (`apps/client/app/(main)/dropoff.js`)
 
-Now a real map screen, same visual structure as Pickup (map on top, sheet below) — this used to be the biggest UX inconsistency in the app (rich map on Pickup, bare text fields on Dropoff) and isn't anymore.
+A plain scrollable form, not a map screen — address search + suggestion
+list (`apps/client/lib/placesProxy.js`, calling the `places-proxy` Edge
+Function, NOT Google directly from the client) is the only way to set the
+dropoff point here, converging on `applyDropoffPoint()`.
 
-Three ways to set the dropoff point, all converging on the same `applyDropoffPoint()` — interstate is NOT a different fulfillment type here (a NodeLink rider does the whole trip regardless of distance, per product decision), just a longer instance of the same trip:
+**State-level selection (no exact address) is Standard/cargo-only now —
+product decision, 2026-09-13.** It used to be a fallback available from
+every option's Dropoff screen ("Don't know the exact address? Choose a
+state instead," resolving to a state centroid via
+`packages/shared/src/nigeriaStates.js`); Instant/Scheduled/Same-day now
+require a precise address/pin since real-time or same-day automated
+matching needs one. The picker moved to `app/(main)/cargo.js` instead
+(unconditional there as of 2026-09-17, since `cargo.js` is now
+STANDARD-only — see "Cargo cap" under the delivery-options section below):
+Standard skips Dropoff entirely, so it has no dropoff point at all yet when
+it lands there. The weight-cap path used to also land on `cargo.js`
+(`?reason=weight`) but doesn't anymore — see the same "Cargo cap" note.
 
-- **Address search** (default) — custom search field + suggestion list (`apps/client/lib/placesProxy.js`), calling the `places-proxy` Edge Function, NOT Google directly from the client.
-- **Tap the map** — same reverse-geocode pattern as `pickup.js`, no service-node/geofence concept here since any point is valid for dropoff.
-- **State selection** (`packages/shared/src/nigeriaStates.js`) — fallback for when the sender doesn't know the exact address, which comes up more with distant recipients but isn't exclusive to interstate. Resolves to a state centroid, clearly labeled "(approximate — no exact address)" so it's never confused with a real pin.
+**"Receive a package" pre-fill (2026-09-17).** `draft.orderMode` (`'send'`
+default, or `'receive'` — set by Home, `lib/orderDraft.js`) drives a
+one-time effect here: when `'receive'`, dropoff address and receiver phone
+default to the customer's own saved business address/phone (same
+`clients.address*`/`phone` columns `pickup.js`/`confirm-price.js` already
+read, just applied to the opposite field), still fully editable, and only
+into fields still empty so a resumed draft or an in-flight user edit is
+never clobbered. See "Receive a package" flow note below for the rest of
+that feature.
 
 Package-type picker (`PACKAGE_TYPES` in `dropoff.js`) offers **Dry / Wet / Fragile** — a single value, not a combination (`orders.package_type`, portal-validated; `fragile` added portal-side, no client-visible pricing effect — `quote_price` is weight/distance/duration only). The `friendlyError` match in `confirm-price.js` keys on `/package_type must be wet/` since the portal text became "wet, dry or fragile".
 
@@ -357,64 +377,372 @@ The map draws both pins (pickup blue, dropoff green) and a dashed straight-line 
 
 Both paths compute distance from `draft.pickupLat/pickupLng` (haversine, `packages/shared/src/geo.js`) and price via `estimatePriceKobo()` (`packages/shared/src/pricing.js`) — a simple distance-tiered client-side estimate, explicitly not portal-owned yet (see "Not implemented yet"). One unverified assumption worth knowing about: the exact shape of `place.details.location` from the Places API (New) — code defensively handles both `{latitude, longitude}` and `{lat, lng}`, but hasn't been confirmed against a real API response yet.
 
-### Delivery options, Scheduled pricing, dropoff zones (`apps/client/lib/deliveryOptions.js`, `dropoff.js`, `confirm-price.js`)
+**Dropoff validation, 2026-09-17: "See price" stays pressable, a toast
+explains what's missing.** It used to be `disabled={!ready}` — silently
+greyed out until every field was valid, with no indication why. Same call
+the removed sign-up privacy-checkbox gate made (toast, not `disabled` — "a
+silently-disabled button is worse UX than a live one that explains what's
+missing when tapped," see "OTP auth" below): the button is now always
+enabled (aside from `quoting`, a genuine transient in-flight state), and
+`validationMessage()` returns the first blocking reason in the same
+priority order the price-quote effect itself checks — dropoff point,
+weight, package type, phone, delivery-option availability, then the quote
+itself — shown via `showToast(message, { tone: 'error' })` on tap. The
+over-25kg case is checked separately, ahead of this, and opens the cargo
+modal instead (see "Cargo cap" under the delivery-options section below)
+rather than falling into this toast path, since a plain "could not get a
+price yet" message would be a dead end there.
 
-Portal spec: "Client (customer) app — delivery options, Scheduled/RBT pricing,
-dropoff zones," companion to portal migrations `0042`-`0044` (applied
-2026-09-12, portal-owned — nothing to migrate on this repo's side beyond the
-`reverse-geocode` proxy action below).
+### Receive a package (`apps/client/app/(main)/send-elsewhere.js`, `dropoff.js`, `app/(main)/index.js`) — 2026-09-17
 
-- **`orders.delivery_option`** — `DELIVERY_OPTIONS` in `lib/deliveryOptions.js`
-  drives a chip picker on `dropoff.js` (`draft.deliveryOption`, defaults to
-  `'INSTANT'`). Only `INSTANT`/`SCHEDULED` are enabled; `SAME_DAY`/`STANDARD`
-  render disabled ("coming soon") — `create_order()` rejects them
-  server-side, so the picker just never lets them be selected rather than
-  relying on that rejection. Omitting `p_delivery_option` on `create_order()`
-  defaults it to `'INSTANT'` server-side, so the Instant path sends nothing
-  new at all — genuinely untouched, per spec.
-- **Scheduled quote** — `dropoff.js`'s existing quote-debounce effect now
-  branches on `draft.deliveryOption`: `SCHEDULED` calls `quote_scheduled_price(p_duration_seconds)`
-  instead of `quote_price(...)` (same `estimateDurationSeconds()` call feeds
-  both). The full row (`route_mins`, `band`, `rbt_mins`, `price_kobo`,
-  `latest_arrival_at`) is stored as `draft.scheduledQuote`; `draft.quoteKobo`
-  mirrors `price_kobo` so the existing price display keeps working
-  unmodified. A route over 120 minutes makes the RPC raise — caught and
-  shown as "Scheduled isn't available for this trip… try Instant" (exact
-  portal error wording isn't pinned down, so `friendlyScheduledQuoteError()`
-  matches loosely on `120|too long|too far|exceeds`, not exact text).
-  **Instant is a stand-in fallback, not the intended one** — confirmed with
-  the user (2026-09-12) that once Same-day is actually priced, this message
-  should suggest Same-day instead (that's the real fallback for a >120-min
-  route); Instant is only suggested today because it's the only one that
-  currently works.
-  `formatRbtDuration()`/`formatLagosClockTime()` (`lib/deliveryOptions.js`)
-  render the promised window as both "2 hrs 36 mins" and a Lagos clock time,
-  shown on both the Dropoff estimate card and the Confirm screen.
-- **Confirm is a frozen replay, not a re-quote, for Scheduled** —
-  `confirm-price.js`'s existing re-quote-on-confirm (`quote_price` called
-  again right before `create_order`, since Instant pricing is explicitly
-  ephemeral) only runs for Instant now. For Scheduled, `handleConfirm()`
-  reuses `draft.scheduledQuote` byte-for-byte — no re-quote, per spec (the
-  quote is a snapshot; `create_order()` recomputes `rbt_mins * 2000`
-  server-side and rejects a mismatched `p_price_kobo`, so passing back
-  anything other than the exact quoted value would just fail the order).
-  `p_rbt_route_mins`/`p_rbt_band`/`p_rbt_mins`/`p_rbt_latest_arrival_at` are
-  sent alongside, all four required together and frozen on the order
-  forever once created.
-- **`orders.dropoff_zone`** (optional, both delivery options) — a new
-  `reverse-geocode` action on `places-proxy` (classic Google **Geocoding**
-  API, a different product from Places (New) used by the other actions —
-  needs its own `GOOGLE_GEOCODING_SERVER_KEY` secret, see
-  `supabase/README.md`) turns dropoff lat/lng into a `"Mpape, Abuja"`-style
-  locality string (prefers `sublocality`/`neighborhood` over `locality`,
-  since `dropoff_zone` is meant to be a neighbourhood, not a full address).
-  `reverseGeocodeZone()` in `lib/placesProxy.js` wraps it; `dropoff.js` calls
-  it in its own effect (independent of the price-quote effect and its
-  weight/phone gating — it's just metadata) the moment a dropoff point is
-  set, storing the result as `draft.dropoffZone`. `confirm-price.js` sends
-  it as `p_dropoff_zone` only when non-null — nullable by design, a failed
-  lookup just means the order doesn't get zone-based rider-matching
-  priority or the under-served-zone incentive, never blocks order creation.
+Mirrors Bolt/Uber Connect/Glovo's model: one order shape either way (pickup
+node + pickup contact, dropoff + receiver), Send vs. Receive is just which
+side the app user is on and which fields get auto-filled. Built as pure
+reuse of the existing third-party-pickup flow (`send-elsewhere.js`, see
+below) rather than a new screen, since it already decouples "who's
+physically at pickup" from "who's paying/initiating" — its own comment says
+so directly: everything after that screen only ever cares about
+`draft.pickup*`/`senderName`/`senderPhone` values, never how they got set.
+
+- Home has a "Receive a package" row next to "Send a package." Both now
+  explicitly set `draft.orderMode` (`'send'`/`'receive'`, `lib/orderDraft.js`)
+  before navigating, so a stale mode from an abandoned flow can't leak into
+  a new order. "Receive" jumps straight to `send-elsewhere.js` — no GPS
+  pickup step, since the customer isn't physically at pickup by definition
+  in this flow.
+- `send-elsewhere.js` is mode-aware via a small `COPY` table (title/hint/
+  contact-hint text only) — the state+node search and pickup-contact fields
+  underneath are byte-for-byte the same regardless of mode.
+- `dropoff.js` pre-fills for receive mode — see the note under "Dropoff +
+  pricing" above.
+- One hard architectural constraint that shaped this: NodeLink's rider
+  model is node-based, not point-to-point — `pickup.js` enforces that a
+  pickup point must be `within_geofence` of a service node, since
+  `match_rider_to_order` only ever matches against riders checked in at the
+  pickup node. So "receive package" here can't mean "fetch my package from
+  anywhere" (true Uber-Connect-style anywhere-pickup) — the package has to
+  already be at, or handed to someone at, a service node. No backend/schema
+  changes were needed for this MVP as a result — `create_order` takes the
+  same params either way.
+- Stretch ideas flagged but not built: SMS/push to a non-app sender's phone
+  number (no SMS gateway exists in this repo), a node-agent-facing
+  "log this drop-off" flow. Both would need a portal request.
+
+### Order history (`apps/client/app/(main)/order-history.js`, `apps/client/lib/orderFormatting.js`) — 2026-09-17
+
+Previously a placeholder stub. Now queries `orders` (RLS-scoped to the
+customer, same pattern as `track-order.js`) filtered to
+`status IN ('delivered', 'cancelled', 'failed')`, newest first, capped at
+50. Each row shows a status badge (**Completed** green/`delivered`,
+**Failed**/**Cancelled** orange), the created date, the finished date, and
+a "Took Xh Ym" duration between them (reusing `formatRbtDuration`). Tapping
+a row deep-links into `track-order.js` (`params: { orderId }`), which
+already renders a proper terminal-order view — no separate detail screen
+was built.
+
+**No dedicated `delivered_at`/`cancelled_at`/`failed_at` column exists on
+`orders`** (checked every migration under `supabase/migrations/` — only
+`created_at`/`updated_at`). `updated_at` (set by the `set_orders_updated_at`
+trigger on every write) is used as the finished-at proxy instead — safe
+here since nothing writes to an order once it's terminal (receiver-phone
+edits and cancellation are both already gated to before-terminal states
+elsewhere in this app). Worth a real per-status timestamp from the portal if
+that assumption ever needs to be exact rather than "close enough."
+
+`orderLabel()`/`formatCreated()` were extracted from `track-order.js` (which
+had them as private helpers) into the new `lib/orderFormatting.js`, since
+both screens needed identical formatting — `track-order.js` now imports
+from there, zero behavior change there.
+
+### Declared package value + GIT cover explainer (`apps/client/lib/packageValue.js`, `dropoff.js`)
+
+New NodeLink policy (2026-09-14): customers must declare the value of any
+package worth more than ₦50,000; packages over ₦100,000 will eventually
+qualify for optional Goods-in-Transit (GIT) cover at checkout (target
+1%–1.5% of declared value) — not built yet, so the app shows an
+explanatory modal instead of a real purchase option. Without cover,
+liability for loss/damage is capped at whichever is **higher**: a flat
+₦20,000, or 5× the delivery fee (confirmed 2026-09-14).
+`NodeLink_Customer_Risk_Policy.pdf` v1.0 §5 states a plain 1× instead —
+per product decision, disregarded in favor of the figure decided directly
+with product; see `lib/packageValue.js`'s comment and the portal request
+doc for the full reconciliation. **Client-side only, by necessity,
+not choice**: `create_order()`
+has no parameter for this at all, and PostgREST hard-rejects an RPC call
+carrying an unrecognized parameter name, so `draft.declaredValueNaira`
+(`lib/orderDraft.js`) is never sent anywhere — full request drafted in
+`supabase/PORTAL_REQUEST_declared_value_and_git_cover.md` (a real
+`orders.declared_value_kobo` column + `create_order()` param, and whether
+>₦50k enforcement should be server-side — still open).
+
+On `dropoff.js`: an "Under ₦50,000 / Over ₦50,000 — declare value" toggle
+(same chip-pair pattern as everything else on this screen) reveals a
+plain naira `Field` when the customer says their package is worth more.
+Its `onBlur` (same discrete, not-per-keystroke pattern as the weight
+field's cargo-threshold check) opens a modal once the entered value
+crosses ₦100,000, explaining GIT cover isn't purchasable yet and stating
+the concrete cap for that order — `liabilityCapNaira()` in
+`lib/packageValue.js` computes `max(LIABILITY_CAP_FLOOR_NAIRA,
+LIABILITY_CAP_FEE_MULTIPLIER × delivery fee)` using `draft.quoteKobo` when
+a quote already exists (falling back to describing the formula in words,
+no number, if it doesn't yet — the quote effect's gate is weight/dropoff/
+node only, not phone/type, so a quote is often already there by the time
+the customer reaches this section, but not always). `lib/packageValue.js`
+also holds `DECLARED_VALUE_THRESHOLD_NAIRA`/`GIT_COVER_THRESHOLD_NAIRA`
+and a plain-naira formatter (`formatNaira()` — distinct from this app's
+usual `naira(kobo)` helpers, since the customer types a naira figure
+directly, not kobo).
+
+**OTP is a related but separate, much bigger policy — its own request
+doc, `supabase/PORTAL_REQUEST_otp_delivery_confirmation.md`, nothing built
+here.** Delivery only, not pickup; mandatory on every delivery option
+before an order can be marked delivered; may later be scoped down to
+declared values over ₦50,000, but applies universally for now.
+`NodeLink_Customer_Risk_Policy.pdf` v1.0 §3 separately states a pickup-OTP
+requirement for high-value declared packages — per product decision,
+disregarded, since it conflicts with the delivery-only decision made
+directly with product. Genuinely nothing exists for delivery OTP
+anywhere — no table, RPC, or rider-app UX, checked across this repo's
+migrations and the entire portal doc history. Deliberately not stubbed
+client-side either, unlike Cargo/the GIT modal: a fake OTP step with no
+server-side verification would look like a real safety feature while
+checking nothing, which is worse than not having it yet.
+
+### Customer policy screen + per-order acknowledgement (`apps/client/app/(auth)/policy.js`, `lib/policyGate.js`, `confirm-price.js`)
+
+Two separate gates, both sourced from `NodeLink_Customer_Risk_Policy.pdf`
+v1.0 (September 2026) — extracted 2026-09-14, sections 1–6 (its Bolt-Send
+comparison in §7 is internal competitive context, not a term customers
+need to accept, so it's omitted from the in-app screen).
+
+- **One-time, full-document, scroll-gated — not a checkbox.** Sits between
+  login and Home: `app/index.js` (an existing session) and
+  `app/(auth)/verify-otp.js` (a fresh sign-in) both resolve their next
+  route through `resolvePostAuthRoute()` in `lib/policyGate.js`, which
+  returns `/(auth)/policy` instead of `/(main)` until the current
+  `POLICY_VERSION` has been accepted. `app/(auth)/policy.js` renders the
+  full policy text and only enables "I Agree & Continue" once the
+  `ScrollView` reports reaching the bottom (`onScroll` + a fallback
+  `onContentSizeChange` check for the case the content already fits
+  without scrolling) — deliberately not a checkbox, per product decision:
+  a checkbox lets someone tick it without reading; a disabled button until
+  scrolled to the end doesn't.
+- **Persistence is a hybrid, not a straight column write, because of a
+  real ordering problem**: `clients.phone` is `NOT NULL` with no default
+  (`20260902100000_core_tables.sql`), and a brand-new signup has no
+  `clients` row at all until their first `create_order()` call creates
+  one with a real phone — so `acceptPolicy()` can't blindly `upsert`
+  without risking a not-null violation on that first acceptance. It
+  writes to `expo-secure-store` first (same storage mechanism
+  `supabaseClient.js` already uses for the session — no new dependency;
+  this is the actual gate `hasAcceptedPolicy()` checks, and always
+  works), then best-effort `.update()`s (never inserts) the `clients` row
+  if one exists — silently affecting zero rows otherwise, backfilled the
+  next time `hasAcceptedPolicy()` runs after that row exists. **`clients`
+  is mobile-owned** (`supabase/README.md` → "Identity"), so the two new
+  nullable columns (`policy_version`, `policy_accepted_at`) are a migration
+  in *this* repo (`20260914000000_clients_policy_acceptance.sql`, not yet
+  applied — needs `supabase db push` or equivalent), not a portal request,
+  unlike declared-value/GIT/OTP above.
+- **Per-order re-affirmation is a checkbox, separately, on
+  `confirm-price.js`** — adapted from the policy PDF's §8 ("Short in-app
+  checkbox text"; the liability-cap figure inside it is built from
+  `lib/packageValue.js`'s constants rather than the PDF's own wording, for
+  the same reason as everywhere else the cap appears — see below), same
+  visual checkbox pattern `sign-up.js` used to use for its now-removed
+  privacy-policy consent row (see "OTP auth" below for why that was
+  removed). Gates "Confirm and create order" (`disabled={!policyChecked}`); resets
+  every visit since it's local screen state, not drawn from the draft — a
+  fresh affirmation per order, not a one-time setting. **Not persisted to
+  `create_order()`** — same "no portal column for it yet" story as
+  declared value; this is a UI/UX policy control today, not an auditable
+  per-order record.
+
+**Three figures in the PDF were deliberately overridden, not adopted**,
+since they conflicted with decisions already made directly with product
+before the PDF surfaced (2026-09-14) — the PDF is a useful source for
+everything else extracted onto the policy screen, but isn't treated as
+overriding a prior product decision on these three:
+1. **Liability cap multiplier** — PDF §5 says 1× the delivery fee; kept at
+   5× (`LIABILITY_CAP_FEE_MULTIPLIER`, `lib/packageValue.js`) everywhere
+   the cap is shown (GIT modal, policy screen §5, the checkbox text).
+2. **Pickup OTP** — PDF §3 requires it for high-value declared packages;
+   disregarded — OTP stays delivery-only, universal, per
+   `supabase/PORTAL_REQUEST_otp_delivery_confirmation.md`.
+3. **Weight cap** — PDF §1 states 50kg; `CARGO_WEIGHT_THRESHOLD_KG`
+   (`lib/deliveryOptions.js`) stays 25kg, matching the portal's 2026-09-13
+   engineering spec (which explicitly says the *business* lowered the
+   automated-pricing cap from an original 50kg down to 25kg) — the policy
+   screen's §1 text says 25kg too, not the PDF's 50kg.
+
+### Delivery options, cargo pricing, dropoff zones (`apps/client/lib/deliveryOptions.js`, `components/DeliveryOptionSheet.js`, `pickup.js`, `dropoff.js`, `confirm-price.js`, `cargo.js`)
+
+Two portal specs, same feature area:
+1. "Client (customer) app — delivery options, Scheduled/RBT pricing, dropoff
+   zones" (2026-09-12), companion to migrations `0042`-`0044` (applied).
+2. "Client (customer) app — Same-day/Standard pricing, cargo weight on every
+   option" (2026-09-13), companion to migration `0046` (**drafted, not
+   confirmed applied — check with the portal before relying on this against
+   production**).
+
+Both are portal-owned; nothing to migrate on this repo's side beyond the
+`reverse-geocode` proxy action below.
+
+- **Option picking moved to a bottom sheet on Pickup, not a picker on
+  Dropoff.** `components/DeliveryOptionSheet.js` (a `Modal` + row list,
+  reused as-is) opens when "Confirm pickup" is tapped (`pickup.js`) —
+  picking a row sets `draft.deliveryOption` and navigates on. It's also
+  reachable from a "Change" link at the top of Dropoff (same component,
+  reopened in place) if the customer wants to switch after arriving there.
+  `DELIVERY_OPTIONS` in `lib/deliveryOptions.js` is the single source of
+  the four rows; all four are enabled/selectable as of the second spec
+  (`SAME_DAY`/`STANDARD` used to render disabled/"coming soon"). Omitting
+  `p_delivery_option` on `create_order()` still defaults it to `'INSTANT'`
+  server-side, so that path sends nothing new. **Every row states two
+  facts explicitly, by product decision (2026-09-13)**: `hint` (a ballpark
+  timing promise — Scheduled "3–6 hours", Same-day "3–9 hours", Standard
+  "1–2 days"; Instant has none, it's ASAP) and `detail` (the weight/vehicle
+  constraint — "Up to 25kg" for the three automated options, "Any weight —
+  needs a larger vehicle" for Standard). The hour/day ranges are
+  expectation-setting copy shown before any specific trip is quoted, not a
+  hard SLA — Scheduled's real per-trip promise is still the computed
+  `rbt_mins`/`latest_arrival_at` shown later on Dropoff/Confirm, which can
+  fall outside this range.
+- **STANDARD is always treated as a cargo trip, independent of weight —
+  product decision (2026-09-13), not in either portal spec.** The portal
+  prices Standard as a normal flat-rate option (`quote_standard_price()`,
+  ₦6,000 base + cargo), but per the product call, "Standard" in this app
+  means a vehicle larger than a 2-wheeler, which this app has no automated
+  pricing/matching story for at all yet — so picking it in either sheet
+  (`cargoRedirectFor()` in `lib/deliveryOptions.js`, checked in both
+  `pickup.js`'s and `dropoff.js`'s `onSelect`) routes straight to
+  `app/(main)/cargo.js` instead of Dropoff, regardless of what weight would
+  eventually be entered. `quote_standard_price()` is consequently unused —
+  Instant/Scheduled/Same-day are the only three that reach an automated
+  quote today. `dropoff.js`'s own quote effect also has a non-navigating
+  guard for `deliveryOption === 'STANDARD'` (skips quoting, no RPC call) —
+  needed because the moment `patch()` sets it, this effect can re-run
+  before the `onSelect` handler's own navigation actually completes, and
+  without the guard it would otherwise fall through to the Instant
+  `quote_price` branch for one render. (An earlier version of this used a
+  *second*, effect-driven redirect as a defensive catch-all — removed once
+  it became clear it could double-fire against the `onSelect` handler's
+  own `router.push`; the guard here intentionally does nothing but block
+  quoting, no navigation, so there's nothing left to race.)
+- **Dropoff's form is intentionally minimal, not one long form with every
+  field for every option** — dropoff point, weight, package type, and
+  receiver phone are the only inputs, common to the three options that
+  actually reach this screen (this app doesn't collect package dimensions
+  — see the cargo-cap bullet below for why that's an acceptable
+  simplification, not an oversight). Scheduled additionally shows a
+  computed promised-arrival readout; Same-day shows static promise text
+  (`promiseTextFor()`: "Arrives today" — the RPC returns no ETA field).
+  The package-description field is collapsed behind a "+ Add a note" link
+  (`showDescription` state) rather than always shown, for the same
+  keep-it-short reason.
+- **Quoting branches three ways** (not four — Standard never reaches this
+  screen) in `dropoff.js`'s single quote-debounce effect: `SAME_DAY` calls
+  `quote_same_day_price(p_package_weight_kg)` — **no duration/distance call
+  at all**, flat option base + cargo, no route timing involved; `SCHEDULED`
+  calls `quote_scheduled_price(p_duration_seconds, p_package_weight_kg)`;
+  `INSTANT` calls `quote_price(...)` unchanged. **The `p_package_weight_kg`
+  on the Scheduled call is new and easy to miss** — the 2026-09-13 spec's
+  breaking change: without it, `price_kobo` comes back as just the RBT base
+  (cargo omitted), and `create_order()` then rejects the confirm for any
+  package ≥3.5kg since it always recomputes cargo from the order's real
+  `package_weight_kg`. The four-line diff that fixes this is the one part
+  of this feature that isn't optional to get right.
+- **Confirm — Scheduled is a frozen replay, Same-day re-quotes, Instant
+  re-quotes (unchanged).** `confirm-price.js`'s `handleConfirm()` branches
+  on `isScheduled` (reuse `draft.scheduledQuote.price_kobo` byte-for-byte,
+  no re-quote — the quote is a snapshot; `create_order()` recomputes
+  `rbt_base + cargo` server-side and rejects a mismatched `p_price_kobo`)
+  vs `isFlatRate` (currently just `SAME_DAY` in practice — re-quote via
+  `quote_same_day_price` right before `create_order`, same reasoning as
+  Instant's existing re-quote: nothing about flat-rate + cargo pricing is
+  time/availability-sensitive the way Instant's is, so there's no
+  snapshot rule needed, just consistency). The `isFlatRate` branch still
+  checks for `STANDARD` too and would send `p_delivery_option: 'STANDARD'`
+  correctly if ever reached — dead code today given the redirect above,
+  left in rather than stripped in case Standard gets a real priced flow
+  later. Instant sends no `p_delivery_option` at all, unchanged.
+- **Cargo cap: strictly over 25kg (2026-09-17, was `>= 25`), an in-place
+  modal on Dropoff, not a redirect.** `CARGO_WEIGHT_THRESHOLD_KG`
+  (`lib/deliveryOptions.js`) — every quote/create RPC rejects a chargeable
+  weight over 25kg (2026-09-13 spec §4); the backend cap is genuinely
+  `>25kg` (25.0kg exactly still prices fine per its worked fixtures). Since
+  this app collects no package dimensions, chargeable weight *is* the
+  entered weight (dimensions only ever push it up via
+  `max(actual, volumetric)`, never down), so gating client-side with a
+  strict `>` on the raw entered value is a complete, accurate proxy for the
+  real backend cap — no need to even call a quote RPC to know it'll fail.
+  The earlier version of this comparison used `>= 25` as a deliberate
+  simplification (a round line for the customer); reversed once it was
+  flagged that it blocked a customer typing exactly 25kg from pricing the
+  backend would have given them fine. `dropoff.js`'s weight `Field` takes
+  an `onBlur` (added to `components/Field.js`, optional, default no-op)
+  that now opens `cargoModalVisible` — a `Modal` in place, styled like the
+  existing GIT-cover modal — rather than navigating to `/(main)/cargo`, so
+  typing a heavy weight doesn't yank the customer off Dropoff; "See price"
+  also checks `overCargoLimit` first and opens the same modal instead of
+  running its normal validation-toast path (see "Dropoff validation" note
+  below), since the quote effect never sets `draft.quoteKobo` at all once
+  over the cap, and the generic "could not get a price yet" toast would
+  otherwise be a dead end. The modal shows the manual-quote message and a
+  "Contact node agent" link scoped to `draft.nodeId` (see the by-node-id
+  `contact-agent.js` mode under "Service nodes / rider presence" below —
+  same link the Confirm screen now shows for its own equivalent fallback
+  error) plus a "Change weight" dismiss. Every `friendlyError`-style mapper in `dropoff.js`/
+  `confirm-price.js` still catches the cap's rejection message too, purely
+  as defense-in-depth for a re-quote-at-confirm race — in normal use the
+  modal means it should never actually fire.
+- **`cargo.js` is a stub by product decision (2026-09-13), STANDARD-only
+  now.** No cargo pricing RPC or order-creation path exists on the portal
+  side yet (the spec only says "contact support"), so the screen shows the
+  package summary and hands off to the existing node-agent contact flow
+  (`contact-agent.js`, passing `nodeId`/`nodeName`) rather than inventing an
+  order-creation path — replace with a real cargo quote/booking flow once
+  the portal defines one. It used to also be reachable via the weight-cap
+  redirect above (`?reason=weight`); now that that's an in-place modal
+  instead, `cargo.js` is only ever reached by picking `STANDARD`
+  (`cargoRedirectFor()`), so the `reason` param and its dict-keyed `COPY`
+  were removed as dead code and the state-selection picker (moved here from
+  Dropoff, since Standard skips Dropoff and would otherwise have no dropoff
+  point at all) is now unconditional — the "Contact node agent" button
+  stays disabled until a state is picked.
+- **STANDARD shown-but-disabled on the bottom sheet (2026-09-17).**
+  `DELIVERY_OPTIONS`' `enabled` field existed before this but
+  `DeliveryOptionSheet.js` never actually read it — every row was tappable
+  regardless. Per product decision, `STANDARD.enabled` is now `false`; the
+  sheet renders a disabled row dimmed (50% opacity) with a "Coming soon" tag
+  instead of the selected-dot slot, and tapping it is a no-op instead of
+  calling `onSelect`. `cargoRedirectFor`/`cargo.js`'s `'standard'` path is
+  dormant, not removed — re-enabling is just flipping `enabled` back to
+  `true`.
+- **`orders.dropoff_zone`** (optional, every option) — a `reverse-geocode`
+  action on `places-proxy` (classic Google **Geocoding** API, a different
+  product from Places (New) used by the other actions — needs its own
+  `GOOGLE_GEOCODING_SERVER_KEY` secret, see `supabase/README.md`) turns
+  dropoff lat/lng into a `"Mpape, Abuja"`-style locality string (prefers
+  `sublocality`/`neighborhood` over `locality`, since `dropoff_zone` is
+  meant to be a neighbourhood, not a full address). `reverseGeocodeZone()`
+  in `lib/placesProxy.js` wraps it; `dropoff.js` calls it in its own effect
+  (independent of the price-quote effect and its weight/phone gating —
+  it's just metadata) the moment a dropoff point is set, storing the result
+  as `draft.dropoffZone`. `confirm-price.js` sends it as `p_dropoff_zone`
+  only when non-null — nullable by design, a failed lookup just means the
+  order doesn't get zone-based rider-matching priority or the
+  under-served-zone incentive, never blocks order creation.
+- **Not built this pass, by product decision**: package dimensions
+  (L/W/H cm) input. All four quote RPCs and `create_order()` accept optional
+  `p_length_cm`/`p_width_cm`/`p_height_cm` for volumetric pricing (bulky-but-
+  light packages charged by volume, not scale weight) — every call in this
+  app simply omits them, so every quote/order comes back with
+  `dimensions_missing: true`, a normal supported path per the spec, not an
+  error. Revisit if bulky-item pricing accuracy becomes a real pain point;
+  seeded a first-pass AR/on-device-ML approach was independently scoped and
+  rejected as far too heavy an investment for this — see conversation
+  history around 2026-09-13 if that comes up again.
 
 ### Chat (`apps/client/lib/chat.js`, `components/ChatThread.js`)
 
@@ -456,7 +784,17 @@ Shared design (`lib/chat.js`):
   `<Svg>` with a `<Pattern>` fill, absolutely behind the message list.
   **This is why `react-native-svg` (`15.11.2`, `expo install`ed) is a
   dependency** — a native module, so a dev-client rebuild is needed, not
-  just a Metro reload.
+  just a Metro reload. Parameterized (`baseColor`/`inkColor`/`inkOpacity`/
+  `patternId`, all defaulting to the original chat look) so `CallOverlay.js`
+  reuses the exact same motifs, re-tinted — a deep forest green
+  (`CALL_BG = '#1F3D2C'`) with white ink, replacing the call screen's old
+  flat `colors.charcoal`. Deliberately a step *lighter* than that but still
+  far *darker* than chat's near-white canvas, so the call screen's existing
+  white text/icon controls needed no contrast changes. Distinct
+  `patternId` per screen (`nl-doodles` / `nl-doodles-call`) since
+  `CallOverlay` can be mounted above a chat screen simultaneously (it
+  renders above the router via `<CallProvider>`) — avoids two `<Pattern>`s
+  sharing one id in the same tree.
 
 **Node chat:** `chat_open_thread(p_node_id, p_order_id?)` — one thread per
 (customer, node), a shared node inbox, any agent at that node can reply.
@@ -515,6 +853,35 @@ Other 0036/0037 notes:
   `order_reference`; `node_id`/`node_name` now nullable) — the client
   doesn't call it, no impact.
 
+**Performance fixes, 2026-09-17.** A conversation got noticeably slower the
+longer it ran (especially with photos), for a few compounding reasons, all
+addressed:
+
+1. `fetchHistory()` had no `.limit()` — it loaded the *entire* thread every
+   time the screen opened. Now capped to the most recent 50 messages
+   (`HISTORY_PAGE_SIZE`, `lib/chat.js`): descending + limit to actually get
+   the newest N, then reversed back to chronological order. No "load earlier
+   messages" affordance yet — a real gap for a very long-running thread, but
+   the common case (a delivery's chat, a node conversation) stays well under
+   the cap.
+2. `ChatThread.js`'s `Bubble` wasn't memoized, and its `FlatList`'s
+   `renderItem` was defined inline — so every re-render of `ChatThread`
+   re-rendered every mounted bubble, including the async signed-URL work
+   inside `VoiceBubble`/`FileBubble`. `ChatThread` re-renders on every
+   composer keystroke, and — the big one — every ~200ms tick of
+   `useVoiceRecorder`'s polled `elapsedMs` (`expo-audio`'s
+   `useAudioRecorderState(recorder, 200)`, `lib/voiceNote.js`), meaning the
+   whole message list re-rendered 5×/second while recording a voice note.
+   Fixed by wrapping `Bubble` in `React.memo` and pulling the `FlatList` out
+   into its own memoized `MessageList` component — since `messages`/
+   `incomingLabel` are referentially stable across those re-renders, React
+   now bails out of re-rendering the list entirely except when a message
+   actually arrives or changes.
+3. `upsertMessage()` and `FileBubble`'s eager on-mount image-loading are
+   both now implicitly bounded by the same 50-message cap from (1); left
+   as-is rather than adding extra complexity (viewport-based lazy loading,
+   incremental re-sort) for uncertain marginal benefit at this history size.
+
 ### Voice calls (`apps/client/lib/calls.js`, `lib/rtc/*`, `lib/callController.js`, `lib/callContext.js`)
 
 Live customer↔rider audio on an active order. **In-app WebRTC**, not phone
@@ -548,6 +915,18 @@ function. No feature flag in the app — it calls the RPCs directly.
   first, own-role rows ignored).
 - `apps/client/lib/callController.js` — `useCallController()`, binds the
   reducer + peer + channels + 45s ring timers + `InCallManager` audio route.
+  Outgoing ringback uses `ringback: '_DEFAULT_'`, not `'_DTMF_'` — the
+  latter plays through Android's `ToneGenerator`
+  (`TONE_CDMA_NETWORK_USA_RINGBACK`), an OS-level tone confirmed
+  loud-then-fading on real devices (a decaying envelope baked into that
+  specific tone definition, not an app bug — the native module calls
+  `tg.startTone()` exactly once, no app-side loop). `'_DEFAULT_'` plays
+  through a real looping `MediaPlayer` instead, same stable-volume
+  mechanism the incoming side already uses (`startRingtone('_DEFAULT_')`).
+  If a dedicated ringback *sound* (rather than the device's own ringtone
+  melody looping) is ever wanted, the real fix is bundling a custom
+  `incallmanager_ringback` audio asset and using `'_BUNDLE_'` — not going
+  back to `'_DTMF_'`.
 - `apps/client/lib/callContext.js` — `<CallProvider>` (mounted in
   `app/_layout.js` above the router) owns the app-wide incoming-call
   subscription (`calls` INSERT, `customer_id=eq.<uid>`) and renders
@@ -571,7 +950,12 @@ function. No feature flag in the app — it calls the RPCs directly.
   Android data-only FCM + `displayIncomingCall` handler, and the
   APNs `.p8` / `FCM_SERVICE_ACCOUNT_JSON` secrets. Needs a fresh EAS build
   to test at all. `register_device_token` is wired (`kind: 'expo'`) but
-  nothing calls it yet.
+  nothing calls it yet. **Portal request drafted 2026-09-14**:
+  `supabase/PORTAL_REQUEST_call_push_notifications.md` — the backend half
+  of this (real `apns_voip`/`fcm` token kinds, a confirmed working
+  `call-notify`, credentials) has to land before any of the client-side
+  native work above can actually wake a phone; nothing here is
+  client-buildable in isolation.
 - **Rider side not built** — the rider app has no finished auth session
   (see "Rider matching" → Still open). So there is currently **no way to
   place the other end of a real call**; the client half is written, compiles,
@@ -628,6 +1012,262 @@ loaded by `callController` on `startCall` / `onIncoming`, shown in
 `CallOverlay` (name + "make model · plate"). Track Order does **not** show a
 rider card yet — separate follow-up.
 
+### Background/lock-screen incoming calls (`apps/client/index.js`, `lib/push.js`, `lib/callKeep.js`, `lib/incomingCallNotification.js`, `lib/callContext.js`, `lib/callController.js`)
+
+Android only (2026-09-14 product decision — iOS needs PushKit/CallKit
+entitlements and its own credentials, not started). This is the "deferred
+follow-up" from the Voice calls section above, now built — a WhatsApp-style
+incoming call: the app comes to the foreground, shows over the lock screen
+or another app, and rings, even backgrounded or killed. Backend half:
+`supabase/PORTAL_REQUEST_call_push_notifications.md` + the portal's reply
+(`0047_call_notify_trigger.sql`) — `call_ring()` now fires `call-notify`
+automatically via a DB trigger, no client-side call.
+
+**Root cause this replaces**: the old incoming-call path was purely a
+Supabase Realtime subscription, which only runs while the app's JS is
+alive — confirmed dead code when backgrounded, not a "maybe." Also
+explains "no incoming sound" turning out to be **two separate bugs**, not
+one: `InCallManager.startRingtone()` silently no-ops if the phone's Ring
+volume stream (not media volume) is at 0 (`android/.../InCallManagerModule.java`
+line ~1068, `if (audioManager.getStreamVolume(STREAM_RING) == 0) return;`)
+— a device setting, not a code fix; and separately, the whole ringtone call
+was unreachable at all once backgrounded, which is what this section fixes.
+
+**Three native libraries, not two** — checked directly against
+`react-native-callkeep`'s own Android source before writing anything
+against it, since its README undersold this: in "self-managed" mode (the
+only realistic option for a non-telephony app — the alternative,
+`ConnectionService`'s "managed" mode, is effectively restricted to actual
+carrier/default-dialer apps), `VoiceConnectionService.onCreateIncomingConnection`
+draws **no UI of its own at all**. It fires a `showIncomingCallUi` event and
+the README says outright: "you must show an incoming call UI... a high
+priority notification." So:
+
+- **`@react-native-firebase/app` + `/messaging`** (`26.4.0`, pinned to what
+  their own peer deps declare for `expo: '>=47.0.0'`) — receives the FCM
+  data-only message in the background/killed state via
+  `setBackgroundMessageHandler`, registered in the new root `index.js`
+  (package.json's `"main"` changed from `"expo-router/entry"` to
+  `"./index.js"`, which itself just does `import 'expo-router/entry'`
+  after registering the handlers — both Firebase's and notifee's
+  background handlers *must* be registered at this true top level, before
+  the app itself registers, or a message/action that arrives while
+  killed has nowhere to be caught).
+- **`react-native-callkeep`** (`4.3.16`, matched via
+  `@config-plugins/react-native-callkeep@11.0.0` — confirmed by
+  downloading the actual npm tarball and reading its bundled README's
+  compatibility table cross-referenced against real `peerDependencies`,
+  since two different published versions of that README disagreed with
+  each other; the `peerDependencies` field is what's authoritative, not
+  the prose) — the Telecom/`ConnectionService` bookkeeping layer: Bluetooth
+  answer/decline, audio focus, call log, volume-key mute. `lib/callKeep.js`
+  wraps `RNCallKeep.setup({ android: { selfManaged: true } })` +
+  `registerPhoneAccount()`, idempotent (`setupCallKeep()`, safe to call
+  from multiple entry points). Deliberately **no** `foregroundService`
+  option set — the library's own README warns this doubles up with a
+  second sticky notification on top of the one below.
+- **`@notifee/react-native`** (`^9.1.8`) — the piece that actually gets the
+  app "onto the device header" per the ask: a high-`AndroidImportance`,
+  `AndroidCategory.CALL` notification with a `fullScreenAction` is what
+  Android will actually launch full-screen over the lock screen for (the
+  same OS mechanism an alarm clock uses — not a trick, a notification
+  category), built in `lib/incomingCallNotification.js`. Its default
+  ringtone sound satisfies "any default sound is okay" (2026-09-14) — no
+  custom NodeLink jingle, so no Android per-app-ringtone friction to deal
+  with (`ConnectionService` leans toward the user's phone-wide ringtone by
+  design; a custom one is real extra scope, skipped since it wasn't asked
+  for).
+
+**The single-funnel design** — every answer/decline path (the in-app
+Accept/Decline buttons, a Bluetooth headset button, Android Auto, or the
+notification's own Answer/Decline actions) ends up calling into
+**CallKeep** (`RNCallKeep.answerIncomingCall()`/`rejectCall()`), never
+around it. That's deliberate: it means there's exactly one place —
+`callContext.js`'s `answerCall`/`endCall` `RNCallKeep.addEventListener`
+handlers — responsible for actually driving accept/decline, regardless of
+which of those four paths triggered it. Confirmed directly against
+`VoiceConnection.java`'s `_onAnswer()` that calling `answerIncomingCall()`
+programmatically **does** fire the same native `answerCall` event back to
+JS (`sendCallRequestToActivity(ACTION_ANSWER_CALL, ...)`, guarded by an
+`answered` boolean so it only ever fires once) — not a side-channel that
+bypasses the funnel.
+
+**Cold-start reconciliation — the actual hard part.** A call can be
+answered before this app's JS has ever run in this session at all (killed,
+woken only by the FCM background handler). `RNCallKeep.getInitialEvents()`
+is CallKeep's own mechanism for this: it buffers `answerCall`/`endCall`
+events that fire before any JS listener exists, and replays them once
+`callContext.js` calls it (right after registering listeners, on mount).
+But replaying the event alone isn't enough — the existing `callReducer`
+(`packages/shared/src/calls.js`) has no phase for "accepted, but this
+session never saw it ringing." `callController.js` gained
+**`resumeCall(call)`** for this: the same two dispatches `accept()` already
+uses (`INCOMING` then `ACCEPT_LOCAL`, jumping straight to `CONNECTING`),
+skipping the ringtone/ring-timer since there was never an in-JS ringing
+phase to show, and only calling `callAccept()` itself if the row is still
+`ringing` (i.e. nothing already flipped it via the RPC-only fallback path
+below) — safe to call speculatively. `callContext.js` also runs a
+**catch-up query** (`calls` where `customer_id = uid` and status in
+ringing/accepted/connected, most recent) on mount *and* on every
+`AppState` transition to `active` — the general-purpose safety net
+covering every gap the specific event-replay path might still miss (a
+missed Realtime event, the app merely backgrounded—not killed—when
+answered so Realtime never delivered the UPDATE, etc.), not just the
+cold-start-from-killed case.
+
+**The RPC-only fallback** — `resolveAndEnd()`/part of `resolveAndAnswer()`
+in `callContext.js`: if an answer/end event arrives for a call this JS
+session's `controller` has no local state for at all (declined from the
+notification before the app ever opened, say), there's nothing to tear
+down in the UI — it just calls `fetchCall()` to check the row's current
+status and issues the matching RPC (`callDecline`/`callHangup`) directly,
+bypassing the controller entirely. This is the one path that talks to
+`lib/calls.js` without going through `useCallController()` at all, by
+necessity — there's no mounted call state to route through yet.
+
+**Permissions** — `lib/permissions.js`'s existing "ask once from Home"
+bundle gained `notifee.requestPermission()` (covers Android 13+'s
+`POST_NOTIFICATIONS` in one cross-platform call, rather than a separate
+`PermissionsAndroid` request just for this). `app.json`'s Android
+`permissions` array gained `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT`,
+`WAKE_LOCK`, and `READ_CALL_LOG` (the last one specifically because
+`react-native-callkeep`'s README calls out self-managed mode as requiring
+it — the `@config-plugins/react-native-callkeep` plugin does *not* add it
+automatically, only `BIND_TELECOM_CONNECTION_SERVICE`/`FOREGROUND_SERVICE`/
+`READ_PHONE_STATE`/`CALL_PHONE`, confirmed by reading the plugin's actual
+compiled source, not assumed from its docs).
+
+**`google-services.json`** — placed at `apps/client/google-services.json`
+(one Firebase project, "NodeLink", covers both `ng.nodelink.client` and
+`ng.nodelink.rider` in a single file — the Android Gradle plugin picks the
+right entry by package name at build time), referenced via `app.json`'s
+new `android.googleServicesFile`. Removed from `.gitignore` — it was
+leftover Expo-scaffold boilerplate grouped with genuinely sensitive files
+(`*.jks`/`*.p12`/`*.key`/`*.mobileprovision`), but the file itself carries
+no privileged credentials (same risk category as the Maps API key already
+committed in `app.json`) — confirmed by reading its actual contents before
+deciding, not assumed from the filename. **The real secret**
+(`FCM_SERVICE_ACCOUNT_JSON`, needed by the portal's `call-notify`) is
+correctly kept out of this repo entirely — it's a Supabase secret on the
+portal's project, not a file here, and the key file itself went directly
+to the portal team to set it there — never committed anywhere in either
+repo. EAS Secrets came up as a wrong destination for it mid-conversation
+(EAS Secrets are a build-time mechanism for this *app*, not reachable by a
+Supabase Edge Function at all, and worse, risk the credential ending up
+inside a built client binary) — worth confirming nothing was actually left
+sitting in EAS Secrets from that, since the fix here was giving the file to
+the portal directly, not necessarily removing an EAS entry that may have
+already been created.
+
+**What's still needed before this actually works end to end** (all
+credential/ops work, not code — see the portal request doc):
+
+1. Apple/Firebase credentials for the portal's `call-notify` secrets —
+   `google-services.json` is in place client-side, but
+   `FCM_SERVICE_ACCOUNT_JSON` etc. still need setting on the portal's
+   Supabase project.
+2. A fresh native build — none of this is testable in Expo Go or an
+   existing dev-client build; three new native modules were added
+   (`npx expo run:android` after `npm install`, or a new EAS dev-client
+   build).
+3. A real device — `ConnectionService`/notifee full-screen intents don't
+   meaningfully test on most emulators.
+
+**Not attempted**: iOS (PushKit/CallKit, its own credentials, its own
+build) — explicitly deprioritized (2026-09-14); a custom ringtone (default
+system sound was confirmed sufficient); anything on the rider app side —
+per the rider team, calling already exists there, just without push, and
+will need the equivalent client-side wiring (its own
+`react-native-callkeep`/Firebase messaging integration) once this backend
+piece is confirmed working, not duplicated here.
+
+**Fixed (2026-09-16): `CallProvider`/`CallOverlay` weren't mounted during
+the branded splash.** `app/_layout.js` used to `return` the branded splash
+View early, before `<CallProvider>` (and everything else it wraps) ever
+rendered — so answering a call from a cold start (tapping "Answer" on the
+notification, or its full-screen intent, both of which cold-launch the app
+via `launchActivity: 'default'`) meant sitting through the ~1.4s branded
+splash *and* the router resolving its first real route (auth check → policy
+gate → Home) before the call UI could even mount, let alone show. Fixed by
+hoisting `OrderDraftProvider`/`ToastProvider`/`CallProvider` above the
+`showBrandedSplash` conditional, so they mount immediately at launch and
+`CallOverlay` (already a proper `absoluteFillObject`/`zIndex: 1000` overlay)
+can paint over the splash screen itself the instant a call is detected,
+before any navigation happens. The splash view and the real `<Stack>` router
+are now just two alternate children inside `CallProvider` rather than gating
+whether it exists at all.
+
+### Delivery PIN verification (`apps/client/lib/deliveryPin.js`, `supabase/functions/send-delivery-pin`, `track-order.js`)
+
+Portal spec: "Client app — order delivery PIN verification" (2026-09-14,
+migration `0048_order_delivery_pin.sql`, live). A 6-digit code proving the
+right person received the package — the rider app verifies it
+(`rider_complete_delivery`, not this app's concern at all), this app's job
+is only generating and delivering it to the receiver by SMS.
+
+**Two calls, not one — the portal's RPC only generates, it never sends.**
+Their doc is explicit: *"Your app generates it and sends it to the
+receiver by SMS... The portal never sends the SMS."* So:
+
+1. `supabase.rpc('generate_delivery_pin', { p_order_id })` — the portal
+   RPC. Enforces `orders.customer_id = auth.uid()` itself; returns the
+   plaintext PIN exactly once (not retrievable again — if this call's
+   return value isn't captured, it's gone). Rejects on a terminal order
+   (`delivered`/`failed`/`cancelled`).
+2. `supabase/functions/send-delivery-pin` (new, this repo, `apps/client`'s
+   own Supabase project) — actually sends it. **Reuses `send-sms-hook`'s
+   existing `TERMII_API_KEY`/`TERMII_SENDER_ID` secrets** — no new
+   credentials needed, since the portal deliberately left SMS delivery to
+   whatever the mobile side already has (which is Termii, same provider,
+   same account). Unlike `send-sms-hook` (a GoTrue Auth Hook, only ever
+   called BY Supabase Auth with its own signed payload), this one is
+   invoked directly by the client with a real user session — same JWT-
+   verified posture as `places-proxy`. It independently re-checks
+   `orders.customer_id` against the caller's *own* verified identity
+   (`supabase.auth.getUser(token)`) before sending anything — doesn't
+   trust `order_id` just because the request is authenticated, since an
+   authenticated user could otherwise pass someone else's order and spam
+   their receiver's phone.
+
+`lib/deliveryPin.js`'s `sendDeliveryPin(orderId)` chains both calls and
+returns `{ ok, error }`.
+
+**Trigger point: `in_transit`, by product decision (2026-09-14) — not any
+of the three timings the portal doc itself suggested** (right after
+creation / when a rider is assigned / on-demand button). Implemented in
+`track-order.js`: an effect watching `selected.status === 'in_transit'`
+fires `sendDeliveryPin()` automatically the first time an order reaches
+that status.
+
+**Auto-fires once, not every time — this needed real state, since the
+portal RPC has no "was one already sent" check.** `generate_delivery_pin`
+is explicitly *not* idempotent — the doc frames every call as a fresh
+generate-and-resend, which invalidates whatever code came before it and
+resets the rider's wrong-attempt counter. Calling it on every screen visit
+(re-opening Track, switching orders in the picker and back) would silently
+invalidate a code the receiver might already be holding, and cost a wasted
+SMS each time. `hasSentDeliveryPin()`/`markDeliveryPinSent()`
+(`lib/deliveryPin.js`, `expo-secure-store`, keyed per order id — same
+storage mechanism used for policy acceptance) gate the auto-fire to once
+per order per device. **Not server-tracked** — the portal doc gives no way
+to check server-side whether a PIN already exists for an order, so a
+reinstall or a second device won't know one was already sent and could
+fire again; acceptable since "Resend code" is always available as an
+explicit fallback either way, and a stray extra send is a minor
+inconvenience (a fresh valid code), not a bug.
+
+**Per-order UI state, not a single flat value** — `track-order.js` keys
+`pinStatusByOrder`/`pinErrorByOrder` by order id, not one shared
+`pinStatus` variable, because the customer can switch between multiple
+active orders in the existing order picker; a flat value would show
+whichever order was *last* touched, on whatever order is *currently*
+selected. Shown only while `status === 'in_transit'` — a small card above
+the status stepper: "sending…" while in flight, an error + "Try again" on
+failure, or the success text + an explicit "Resend code" link once sent
+(clicking it re-fires `sendDeliveryPin()` directly, no confirmation
+dialog — matches this app's general preference for a clearly-labelled
+direct action over a modal, e.g. Confirm-price's own Cancel button).
+
 ### Orders (`supabase/migrations/20260904000000_orders_and_create_order.sql`)
 
 Real table, real RPC, schema designed jointly with the portal thread specifically to avoid another guessing incident. Ran via the portal thread's SQL Editor, not this repo's `supabase db push` — if a future `db push` complains about it already existing, that's why; reconcile with `supabase migration repair`, don't just re-run it.
@@ -652,6 +1292,22 @@ New semantics under portal `0027` (this is the "premature check-out" fix — see
 2. **`pg_cron`** — enable it, then the portal uncomments the `cron.schedule` line in `0027` for offer-expiry auto-reject.
 3. ~~**`orders` RLS cleanup**~~ — done in portal `0035` (see the paragraph above). The rider app must be on an authed session + the `rider_*` RPCs (no bare anon key) — this is now mandatory, not optional.
 
+**Rider-match retry polling, added 2026-09-16 (`track-order.js`).** Before
+this, `match_rider_to_order` was only ever called once — right after
+`create_order` succeeds — so an order created while no rider was checked in
+at the pickup node stayed `created`/unassigned forever, even after a rider
+checked in later, since nothing re-ran the match. `track-order.js` now polls
+`match_rider_to_order` every 20s (`ORDER_MATCH_POLL_MS`, same cadence as the
+existing rider-GPS poll) while the selected order's status is `created`, and
+updates local state if it comes back matched — safe to call repeatedly given
+the no-raise/no-op semantics above. This only helps while the customer has
+the Track screen open on that order; there's no background/push mechanism
+or realtime order-status subscription in this app, so an order left
+unattended still won't auto-match. The real fix — sweeping pending orders
+from inside `rider_self_check_in` itself, or a `pg_cron` sweep once that's
+enabled (see item 2 above) — is asked for in
+`supabase/PORTAL_REQUEST_match_on_rider_checkin.md` (draft, not yet sent).
+
 `price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
 
 `clients` row creation: `otpAuth.js`'s `verifyOtp()` upserts it directly right after a successful OTP check (RLS permits this — `clients.id = auth.uid()` exactly, confirmed correct by the portal thread independently). `create_order`'s `p_customer_phone` param is a fallback only, for the rare case that upsert didn't happen for some reason — not the primary path.
@@ -662,8 +1318,8 @@ New semantics under portal `0027` (this is the "premature check-out" fix — see
 
 **Service node lookup — real as of `MOBILE_GEOFENCE_DISPLAY_GUIDE.md` / portal migration `0016_mobile_geofence_display.sql`.** Two read-only, `SECURITY DEFINER` RPCs, `authenticated`-only:
 
-- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters`, `within_geofence`, `rider_count`, and (portal migration `0026`) `city` + `contact_phone` (`contact_phone` nullable) already computed server-side. Same "fold it into the existing working RPC rather than ship a new one" call as `rider_count` — see the incident note in "Errors we already hit". `pickup.js` calls it on every point pick (GPS fix or map tap); `contact-agent.js` calls it once for the node name / city / phone. Returns a single row or none — read-only, does not check anyone in. `get_service_node_geofence` was **not** given the contact fields — if a by-node-id contact lookup is ever needed, that's a follow-up ask (`supabase/PORTAL_REQUEST_node_agent_contact.md`).
-- `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data), also returns `rider_count`. Not used by the client app yet — no screen needs it until rider presence is wired for the rider app specifically.
+- `nearby_service_node(p_lat, p_lng)` — nearest active node to a point, with `distance_meters`, `within_geofence`, `rider_count`, and (portal migration `0026`) `city` + `contact_phone` (`contact_phone` nullable) already computed server-side. Same "fold it into the existing working RPC rather than ship a new one" call as `rider_count` — see the incident note in "Errors we already hit". `pickup.js` calls it on every point pick (GPS fix or map tap); `contact-agent.js` calls it once, in its default GPS mode (no `nodeId` route param — reached from Home), for the node name / city / phone. Returns a single row or none — read-only, does not check anyone in.
+- `get_service_node_geofence(p_node_id)` — redraw a known node's circle without a fresh nearest-node search (e.g. once a rider is already checked in and you have their `node_id` from presence data), also returns `rider_count`. Not used for that yet (no screen needs it until rider presence is wired for the rider app specifically) — but as of 2026-09-17 it's the reason `contact-agent.js` has a **second, by-node-id mode**: reached with `nodeId`/`nodeName` route params (from `cargo.js`'s and `confirm-price.js`'s "Contact node agent" links, both shown when a package is over the 25kg auto-pricing cap — see "Cargo cap" above) it skips GPS entirely and targets that *specific* pickup node, rather than whichever node happens to be nearest the customer right now (which could easily be a different one). **Not given the contact fields** (`contact_phone`/`city`) though — same gap `nearby_service_node` had before portal migration `0026` added them there. Flagged as a maybe-later follow-up in `supabase/PORTAL_REQUEST_node_agent_contact.md` §1 originally; now actually needed, so a new section was added to that doc asking for it. Until it lands, the by-id mode renders with `contact_phone` always `null` (falls into the existing "no contact number on file" state, Call hidden) — Message still works fully today since it only needs `nodeId`/`nodeName`, both already known client-side wherever this mode is entered from.
 
 Both expose columns that already existed on `service_nodes` (`latitude`, `longitude`, `geofence_radius_meters`) — no schema changes were needed on the portal side, just a safe read path around the project's zero-RLS-policy default-deny.
 
@@ -689,11 +1345,11 @@ Safe to call `requestAppPermissions()` every time Home mounts: once the user has
 
 App-wide, mounted once in `app/_layout.js` (`<ToastProvider>`, inside `OrderDraftProvider`, wrapping the `Stack`) — any screen calls `useToast().showToast(message, { tone, duration })`. Plain `Animated` API, no new dependency, same approach as the splash bounce/glow.
 
-**When to use a toast vs. inline error text — this is the actual standing rule, not just this one screen's choice:** a toast is for "you tried to do X but Y needs to happen first" nudges — transient, non-blocking, doesn't need to persist once read (the privacy-checkbox gate on sign-up is the first example). Inline text stays inline for anything tied to a specific field or a real failure that should stay visible until resolved (network errors, RPC failures) — those still render as `<Text style={styles.error}>` near what they're about, not a toast. Don't convert every existing inline error to a toast; the two serve different purposes.
+**When to use a toast vs. inline error text — this is the actual standing rule, not just this one screen's choice:** a toast is for "you tried to do X but Y needs to happen first" nudges — transient, non-blocking, doesn't need to persist once read (sign-up's now-removed privacy-checkbox gate, see below, was the original example this rule came from). Inline text stays inline for anything tied to a specific field or a real failure that should stay visible until resolved (network errors, RPC failures) — those still render as `<Text style={styles.error}>` near what they're about, not a toast. Don't convert every existing inline error to a toast; the two serve different purposes.
 
 ### OTP auth (`apps/client/lib/otpAuth.js`)
 
-Sign-up's UI has gone through two design passes now — currently: logo header (`assets/logo-horizontal.png`, the real wordmark+tagline lockup), title/subtitle, a single form card (phone field, Send OTP, privacy-policy consent checkbox linking to `https://www.nodelink.ng/privacy`). The earlier hero-card-with-feature-list version was replaced, not layered on top of. **Send OTP is enabled on phone validity alone — the privacy-checkbox gate happens inside the handler, not via `disabled`**: tapping it without agreeing shows a toast ("Please agree to the Privacy Policy to continue") instead of the button just sitting greyed out with no explanation. This was a deliberate correction from the first version (which disabled the button outright) — per direct feedback, silently-disabled buttons are worse UX than a live button that explains what's missing when tapped.
+Sign-up's UI has gone through two design passes now — currently: logo header (`assets/logo-horizontal.png`, the real wordmark+tagline lockup), title/subtitle, a single form card (phone field, Send OTP). The earlier hero-card-with-feature-list version was replaced, not layered on top of. **No privacy/policy checkbox here anymore** — it used to have one (gated in the handler with a toast, not `disabled`, per earlier direct feedback that a silently-disabled button is worse UX than a live one that explains what's missing when tapped), but `app/(auth)/policy.js`'s full-read gate (see "Customer policy screen" above) now sits between OTP verification and Home and covers policy acceptance, so this screen's own separate consent step was redundant and removed (2026-09-14).
 
 `sendOtp(phone)` calls `supabase.auth.signInWithOtp({ phone })`; `verifyOtp(phone, token)` calls `supabase.auth.verifyOtp({ phone, token, type: 'sms' })`. Supabase generates and checks the code — delivery happens via the `send-sms-hook` Edge Function, which forwards to Termii. Neither screen nor `otpAuth.js` ever sees a Termii key.
 

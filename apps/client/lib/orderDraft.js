@@ -3,11 +3,24 @@ import { createContext, useContext, useMemo, useState } from 'react';
 const OrderDraftContext = createContext(null);
 
 const empty = {
+  // 'send' (default) — customer is shipping something out.
+  // 'receive' — customer is having something delivered to them; drives
+  // dropoff.js's pre-fill (own saved address/phone as dropoff/receiver) and
+  // send-elsewhere.js's copy. Set by Home when starting either flow — every
+  // other screen just reads it, never sets it. Doesn't change anything sent
+  // to create_order() — same order shape either way, see send-elsewhere.js.
+  orderMode: 'send',
   pickupLabel: '',
   pickupLat: null,
   pickupLng: null,
   nodeId: null,
   nodeName: '',
+  // Third-party pickup only (portal migration 0051 — search-by-state pickup,
+  // not GPS) — who the rider should ask for at the node. Stay empty on the
+  // normal self-pickup flow, so create_order's p_sender_name/p_sender_phone
+  // are omitted and the customer is treated as the pickup contact, unchanged.
+  senderName: '',
+  senderPhone: '',
   dropoffAddress: '',
   dropoffCity: '',
   dropoffLat: null,
@@ -17,6 +30,13 @@ const empty = {
   packageType: '',
   packageWeightKg: '',
   packageDescription: '',
+  // Customer's self-declared package value (naira, plain text like
+  // packageWeightKg) — NodeLink policy requires declaring anything over
+  // ₦50,000. Not sent to create_order() yet: no portal column/param exists
+  // for it (see supabase/PORTAL_REQUEST_declared_value_and_git_cover.md) —
+  // collected here so the UI/policy exists, persisted once the portal adds
+  // one. See dropoff.js for the >₦50k trigger and >₦100k GIT-cover modal.
+  declaredValueNaira: '',
   quoteKobo: null,
   deliveryOption: 'INSTANT', // 'INSTANT' | 'SCHEDULED' | 'SAME_DAY' | 'STANDARD'
   // Frozen snapshot from quote_scheduled_price() — only set/used when

@@ -38,5 +38,9 @@
     "math-intrinsics": "^1.0.0",
     "react": "^19.0.0",
     "react-native": "^0.79.6"
+  },
+  "devDependencies": {
+    "@types/react": "~19.0.10",
+    "typescript": "~5.8.3"
   }
 }

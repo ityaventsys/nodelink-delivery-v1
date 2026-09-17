@@ -320,7 +320,15 @@ export function useCallController() {
       tornDownRef.current = false;
       isCallerRef.current = true;
 
-      ic(() => InCallManager.start({ media: 'audio', ringback: '_DTMF_' }));
+      // '_DTMF_' plays through Android's ToneGenerator (TONE_CDMA_NETWORK_USA_RINGBACK)
+      // — an OS-level tone with a decaying volume envelope baked into that
+      // specific tone definition (confirmed loud-then-fading on real devices,
+      // not an app-side bug: InCallManagerModule.java's myToneGenerator calls
+      // tg.startTone() exactly once, no app loop or ducking involved).
+      // '_DEFAULT_' plays through a real looping MediaPlayer instead — same
+      // stable-volume mechanism already used for the callee's incoming
+      // startRingtone('_DEFAULT_') below, which has no such issue.
+      ic(() => InCallManager.start({ media: 'audio', ringback: '_DEFAULT_' }));
 
       const { data: call, error } = await callRing(order.id);
       if (error || !call?.id) {
@@ -388,6 +396,53 @@ export function useCallController() {
       }, RING_TIMEOUT_MS);
     },
     [state.phase, handleCallRow, handleSignal, teardown, loadRiderInfo]
+  );
+
+  // Picks up a call this JS session never saw `onIncoming()` for — a fresh
+  // cold start after the user answered from the native CallKeep/notification
+  // UI while the app was backgrounded/killed (see callContext.js's CallKeep
+  // `answerCall` listener and its post-`getInitialEvents()` replay path), or
+  // the app-foreground catch-up query finding an already-`accepted` row.
+  // Drives the state machine straight to CONNECTING — the same two
+  // dispatches `accept()` uses (INCOMING then ACCEPT_LOCAL), just without
+  // the ringtone/ring-timer since there was never an in-JS ringing phase to
+  // show. Only calls `callAccept()` itself if the row is still `ringing`
+  // (i.e. nothing else — a CallKeep event handled purely at the RPC level —
+  // already flipped it), so this is safe to call speculatively.
+  const resumeCall = useCallback(
+    async (call) => {
+      if (state.phase !== CALL_PHASE.IDLE || !call?.id) return;
+      tornDownRef.current = false;
+      isCallerRef.current = false;
+      callIdRef.current = call.id;
+      dispatch({ type: 'INCOMING', call, role: 'customer' });
+      dispatch({ type: 'ACCEPT_LOCAL' });
+      loadRiderInfo(call.order_id);
+
+      if (call.status === CALL_STATUS.RINGING) {
+        await callAccept(call.id);
+      }
+
+      channelsRef.current = await openCallChannels(call.id, 'customer', {
+        onCallUpdate: handleCallRow,
+        onSignal: handleSignal,
+      });
+
+      try {
+        await buildPeer();
+        if (pendingRef.current.offer) {
+          const offer = pendingRef.current.offer;
+          pendingRef.current.offer = null;
+          await applyOffer(offer);
+        }
+      } catch (e) {
+        console.warn('[call] resume setup failed:', e?.message || e);
+        callHangup(callIdRef.current, 'failed');
+        dispatch({ type: 'PEER_LOST' });
+        teardown();
+      }
+    },
+    [state.phase, handleCallRow, handleSignal, buildPeer, applyOffer, teardown, loadRiderInfo]
   );
 
   const accept = useCallback(async () => {
@@ -471,6 +526,7 @@ export function useCallController() {
     riderInfo,
     startCall,
     onIncoming,
+    resumeCall,
     accept,
     decline,
     hangup,

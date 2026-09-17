@@ -1,16 +1,32 @@
 import { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Linking, Pressable } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import * as Location from 'expo-location';
 import { colors, radius } from '@nodelink/shared';
 import Button from '../../components/Button';
 import { supabase } from '../../lib/supabaseClient';
 
-// "Contact node agent" — shows the service node nearest the user and its
-// contact number. Data comes from nearby_service_node() (portal RPC, migration
-// 0026 added `city` + `contact_phone` to the existing return — same RPC
-// pickup.js already uses). There is no per-person agent field in the schema,
-// so the UI labels it generically ("your service node").
+// "Contact node agent" — two modes:
+// - No params: nearest node to the customer's current GPS, via
+//   nearby_service_node() (portal RPC, migration 0026 added `city` +
+//   `contact_phone` to the existing return — same RPC pickup.js already
+//   uses). The Home-screen entry point uses this.
+// - nodeId/nodeName params: a *specific*, already-known node — e.g. the
+//   pickup node an order is actually at, when it's over the 25kg
+//   auto-pricing cap (cargo.js, confirm-price.js). Skips GPS entirely: the
+//   whole point is reaching that node's agent, not whichever one happens to
+//   be nearest to the customer right now, which could easily be a different
+//   one. contact_phone isn't fetchable by node id yet — no by-id RPC returns
+//   it (get_service_node_geofence doesn't; this was flagged as a follow-up
+//   when nearby_service_node got it, see
+//   supabase/PORTAL_REQUEST_node_agent_contact.md §1 "Not extended", now
+//   actually needed) — so this mode renders with contact_phone always null
+//   (falls into the existing "no contact number on file" state, Call hidden)
+//   until the portal adds it. Message still works fully today: it only
+//   needs nodeId/nodeName, both already known here.
+//
+// There is no per-person agent field in the schema either way, so the UI
+// labels it generically ("your service node" / the node's own name).
 function formatDistance(meters) {
   if (meters == null) return null;
   if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km away`;
@@ -19,6 +35,8 @@ function formatDistance(meters) {
 
 export default function ContactAgentScreen() {
   const router = useRouter();
+  const { nodeId: paramNodeId, nodeName: paramNodeName } = useLocalSearchParams();
+  const targetingSpecificNode = !!paramNodeId;
   const [loading, setLoading] = useState(true);
   const [node, setNode] = useState(null);
   const [error, setError] = useState(null);
@@ -27,6 +45,18 @@ export default function ContactAgentScreen() {
     setLoading(true);
     setError(null);
     setNode(null);
+
+    if (targetingSpecificNode) {
+      setNode({
+        node_id: paramNodeId,
+        node_name: paramNodeName || 'Your service node',
+        city: null,
+        contact_phone: null,
+        distance_meters: null,
+      });
+      setLoading(false);
+      return;
+    }
 
     try {
       // Requested once up front on Home (lib/permissions.js) — just check
@@ -62,7 +92,7 @@ export default function ContactAgentScreen() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [targetingSpecificNode, paramNodeId, paramNodeName]);
 
   useEffect(() => {
     load();
@@ -75,7 +105,11 @@ export default function ContactAgentScreen() {
     <View style={styles.safe}>
       <Stack.Screen options={{ title: 'Contact node agent' }} />
       <Text style={styles.title}>Contact node agent</Text>
-      <Text style={styles.sub}>Reach an agent at your nearest service node</Text>
+      <Text style={styles.sub}>
+        {targetingSpecificNode
+          ? 'Reach an agent at this service node'
+          : 'Reach an agent at your nearest service node'}
+      </Text>
 
       {loading ? (
         <View style={styles.centre}>
@@ -91,7 +125,9 @@ export default function ContactAgentScreen() {
       ) : node ? (
         <>
           <View style={styles.card}>
-            <Text style={styles.kicker}>YOUR SERVICE NODE</Text>
+            <Text style={styles.kicker}>
+              {targetingSpecificNode ? 'SERVICE NODE' : 'YOUR SERVICE NODE'}
+            </Text>
             <Text style={styles.nodeName}>{node.node_name}</Text>
             {node.city ? <Text style={styles.nodeMeta}>{node.city}</Text> : null}
             {distance ? <Text style={styles.nodeMeta}>{distance}</Text> : null}
@@ -104,7 +140,9 @@ export default function ContactAgentScreen() {
                 <Text style={styles.phone}>{phone}</Text>
               </>
             ) : (
-              <Text style={styles.noPhone}>No contact number on file for this node yet.</Text>
+              <Text style={styles.noPhone}>
+                No contact number on file for this node yet — send a message instead.
+              </Text>
             )}
           </View>
 
@@ -134,9 +172,11 @@ export default function ContactAgentScreen() {
             ) : null}
           </View>
 
-          <Pressable onPress={load} hitSlop={8} style={styles.refreshLink}>
-            <Text style={styles.refreshLinkText}>Not your node? Refresh location</Text>
-          </Pressable>
+          {targetingSpecificNode ? null : (
+            <Pressable onPress={load} hitSlop={8} style={styles.refreshLink}>
+              <Text style={styles.refreshLinkText}>Not your node? Refresh location</Text>
+            </Pressable>
+          )}
         </>
       ) : null}
     </View>

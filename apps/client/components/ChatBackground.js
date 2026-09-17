@@ -2,24 +2,32 @@ import { StyleSheet } from 'react-native';
 import Svg, { Defs, Pattern, Rect, G, Path, Circle } from 'react-native-svg';
 import { colors } from '@nodelink/shared';
 
-// WhatsApp-style tiled doodle wallpaper for the chat screen — a sparse,
-// very-low-contrast scatter of delivery motifs (parcel, pin, paper plane,
-// route, scooter, "delivered" tick) drawn in brand green over the canvas.
+// WhatsApp-style tiled doodle wallpaper — a sparse scatter of delivery
+// motifs (parcel, pin, paper plane, route, scooter, "delivered" tick).
 // One <Svg> with a Pattern fill: the tiling happens natively, no per-motif
-// React nodes. Sits absolutely behind the message list.
+// React nodes. Sits absolutely behind whatever screen renders it.
+//
+// Originally chat-only (very-low-contrast brand green over the canvas);
+// now also used by CallOverlay.js with darker/lighter props for a call
+// screen that's lighter than its old solid charcoal but still noticeably
+// darker than chat's near-white canvas — same motifs either way, just
+// re-tinted, so both screens read as one visual family.
 
 const TILE = 150;
-const INK = colors.green;
-const INK_OPACITY = 0.05;
 
-export default function ChatBackground() {
+export default function ChatBackground({
+  baseColor = colors.canvas,
+  inkColor = colors.green,
+  inkOpacity = 0.05,
+  patternId = 'nl-doodles',
+}) {
   return (
     <Svg style={StyleSheet.absoluteFill} pointerEvents="none">
       <Defs>
-        <Pattern id="nl-doodles" width={TILE} height={TILE} patternUnits="userSpaceOnUse">
+        <Pattern id={patternId} width={TILE} height={TILE} patternUnits="userSpaceOnUse">
           <G
-            stroke={INK}
-            strokeOpacity={INK_OPACITY}
+            stroke={inkColor}
+            strokeOpacity={inkOpacity}
             fill="none"
             strokeWidth={2}
             strokeLinecap="round"
@@ -65,8 +73,8 @@ export default function ChatBackground() {
         </Pattern>
       </Defs>
 
-      <Rect x="0" y="0" width="100%" height="100%" fill={colors.canvas} />
-      <Rect x="0" y="0" width="100%" height="100%" fill="url(#nl-doodles)" />
+      <Rect x="0" y="0" width="100%" height="100%" fill={baseColor} />
+      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${patternId})`} />
     </Svg>
   );
 }
