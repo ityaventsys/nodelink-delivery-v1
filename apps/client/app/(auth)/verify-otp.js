@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { colors } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
@@ -58,48 +59,109 @@ export default function VerifyOtpScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View>
-          <Text style={styles.kicker}>Verification</Text>
-          <Text style={styles.title}>Enter the code</Text>
-          <Text style={styles.sub}>Sent to {phone}</Text>
-          <Field
-            placeholder="••••••"
-            keyboardType="number-pad"
-            maxLength={6}
-            value={code}
-            onChangeText={(v) => {
-              setCode(v);
-              if (error) setError(null);
-            }}
-            editable={!verifying}
-          />
-          {error ? <Text style={styles.error}>{error}</Text> : null}
-        </View>
-        <View>
-          <Button
-            label="Verify"
-            disabled={code.length < 6}
-            loading={verifying}
-            onPress={handleVerify}
-          />
-          <Button
-            label={cooldown > 0 ? `Resend code in 0:${String(cooldown).padStart(2, '0')}` : 'Resend code'}
-            variant="ghost"
-            disabled={cooldown > 0}
-            loading={resending}
-            onPress={handleResend}
-          />
-        </View>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <View style={styles.badge}>
+            <Ionicons name="shield-checkmark" size={14} color={colors.green} />
+            <Text style={styles.kicker}>SECURE VERIFICATION</Text>
+          </View>
+
+          <Text style={styles.title}>Enter the 6-digit code</Text>
+          <Text style={styles.sub}>
+            We texted a code to <Text style={styles.phoneText}>{phone}</Text>
+          </Text>
+
+          <View style={styles.card}>
+            <Field
+              placeholder="••••••"
+              keyboardType="number-pad"
+              maxLength={6}
+              value={code}
+              onChangeText={(v) => {
+                setCode(v);
+                if (error) setError(null);
+              }}
+              editable={!verifying}
+              style={styles.codeInput}
+            />
+
+            {error ? (
+              <View style={styles.errorBox}>
+                <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                <Text style={styles.error}>{error}</Text>
+              </View>
+            ) : null}
+
+            <View style={{ marginTop: 12 }}>
+              <Button
+                label="Verify & Continue"
+                disabled={code.length < 6}
+                loading={verifying}
+                onPress={handleVerify}
+              />
+            </View>
+
+            <View style={{ marginTop: 8 }}>
+              <Button
+                label={
+                  cooldown > 0
+                    ? `Resend code in 0:${String(cooldown).padStart(2, '0')}`
+                    : 'Resend verification code'
+                }
+                variant="ghost"
+                disabled={cooldown > 0}
+                loading={resending}
+                onPress={handleResend}
+              />
+            </View>
+          </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.canvas },
-  flex: { flex: 1, padding: 24, justifyContent: 'space-between' },
-  kicker: { color: colors.green, fontWeight: '700', letterSpacing: 0.6, marginBottom: 8 },
-  title: { color: colors.charcoal, fontSize: 32, fontWeight: '700' },
-  sub: { color: colors.muted, fontSize: 16, marginTop: 8, marginBottom: 28 },
-  error: { color: colors.orange, marginTop: 12, fontSize: 14 },
+  safe: { flex: 1, backgroundColor: colors.bg },
+  flex: { flex: 1 },
+  scroll: { padding: 24, paddingBottom: 36 },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: colors.softGreen,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+    marginTop: 12,
+    marginBottom: 12,
+  },
+  kicker: { color: colors.green, fontWeight: '800', letterSpacing: 0.6, fontSize: 11 },
+  title: { color: colors.charcoal, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
+  sub: { color: colors.muted, fontSize: 14, marginTop: 8, marginBottom: 24, lineHeight: 20 },
+  phoneText: { color: colors.charcoal, fontWeight: '700' },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  codeInput: {
+    fontSize: 24,
+    letterSpacing: 8,
+    textAlign: 'center',
+    fontWeight: '700',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 107, 0, 0.08)',
+    padding: 10,
+    borderRadius: radius.md,
+    marginTop: 10,
+  },
+  error: { color: colors.orange, fontSize: 13, fontWeight: '600', flex: 1 },
 });

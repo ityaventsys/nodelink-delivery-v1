@@ -1,40 +1,36 @@
 import { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import { colors, radius } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
 import { orderLabel, formatCreated } from '../../lib/orderFormatting';
 import { formatRbtDuration } from '../../lib/deliveryOptions';
 
-// Finished orders only — the three statuses an order can permanently end in.
-// 'created'/'assigned'/'picked_up'/'in_transit' are all still-active and
-// belong on Track, not here. orders is RLS-scoped to the customer's own
-// rows (customer_id = auth.uid()), same as track-order.js's query.
 const HISTORY_STATUSES = ['delivered', 'cancelled', 'failed'];
-
-// There's no dedicated delivered_at/cancelled_at/failed_at column on orders
-// (checked DEVELOPMENT.md and every migration under supabase/migrations —
-// only created_at/updated_at exist, see 20260904000000_orders_and_create_order.sql).
-// updated_at is set by the set_orders_updated_at trigger on every write, but
-// nothing touches an order once it's terminal — receiver-phone edits and
-// cancellation are both already gated to before-terminal states elsewhere in
-// this app, and the RPCs that reach a terminal status (rider_complete_delivery
-// etc.) are the last write by construction — so updated_at is a safe stand-in
-// for "when this order finished." If that assumption turns out wrong (e.g. a
-// future portal-side write touches a terminal order), this'll just show a
-// slightly-off finished date/duration, not break — worth a PORTAL_REQUEST for
-// a real per-status timestamp if that ever matters more precisely than this.
 const ORDER_COLUMNS = 'id, reference, status, dropoff_label, created_at, updated_at';
 
-const STATUS_STYLE = {
-  delivered: { label: 'Completed', color: colors.green },
-  failed: { label: 'Failed', color: colors.orange },
-  cancelled: { label: 'Cancelled', color: colors.orange },
+const STATUS_CONFIG = {
+  delivered: {
+    label: 'Delivered',
+    color: colors.green,
+    bg: colors.softGreen,
+    icon: 'checkmark-circle',
+  },
+  failed: {
+    label: 'Failed',
+    color: colors.orange,
+    bg: colors.softOrange,
+    icon: 'alert-circle',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    color: colors.orange,
+    bg: colors.softOrange,
+    icon: 'close-circle',
+  },
 };
 
-// Minutes between two ISO timestamps, formatted via the same "X hr Y min"
-// helper Scheduled delivery's promise text already uses — floored at 0 in
-// case updated_at ever precedes created_at (clock skew, not expected).
 function durationBetween(startIso, endIso) {
   if (!startIso || !endIso) return null;
   const mins = (new Date(endIso).getTime() - new Date(startIso).getTime()) / 60000;
@@ -74,42 +70,87 @@ export default function OrderHistoryScreen() {
     <View style={styles.wrap}>
       <Stack.Screen options={{ title: 'Order history' }} />
       {loading ? (
-        <ActivityIndicator style={styles.centerSpacing} color={colors.green} />
+        <View style={styles.centerContainer}>
+          <ActivityIndicator size="large" color={colors.green} />
+          <Text style={styles.loadingText}>Loading history…</Text>
+        </View>
       ) : error ? (
-        <Text style={[styles.emptyText, styles.centerSpacing]}>{error}</Text>
+        <View style={styles.centerContainer}>
+          <Ionicons name="alert-circle-outline" size={48} color={colors.orange} />
+          <Text style={styles.emptyTitle}>Something went wrong</Text>
+          <Text style={styles.emptyText}>{error}</Text>
+        </View>
       ) : orders.length === 0 ? (
-        <Text style={[styles.emptyText, styles.centerSpacing]}>
-          Completed, failed, and cancelled orders will show up here.
-        </Text>
+        <View style={styles.centerContainer}>
+          <View style={styles.emptyIconCircle}>
+            <Ionicons name="receipt-outline" size={40} color={colors.muted} />
+          </View>
+          <Text style={styles.emptyTitle}>No past orders</Text>
+          <Text style={styles.emptyText}>
+            Completed, failed, and cancelled orders will show up here.
+          </Text>
+        </View>
       ) : (
         <FlatList
           data={orders}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.list}
+          showsVerticalScrollIndicator={false}
           renderItem={({ item }) => {
-            const statusStyle = STATUS_STYLE[item.status];
-            const finishedLabel = statusStyle?.label ?? item.status;
+            const config = STATUS_CONFIG[item.status] || {
+              label: item.status,
+              color: colors.muted,
+              bg: colors.softGray,
+              icon: 'time-outline',
+            };
             const duration = durationBetween(item.created_at, item.updated_at);
+
             return (
               <Pressable
-                style={styles.row}
+                style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
                 onPress={() =>
                   router.push({ pathname: '/(main)/track-order', params: { orderId: item.id } })
                 }
               >
-                <View style={styles.rowTop}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {orderLabel(item)}
-                  </Text>
-                  <Text style={[styles.status, { color: statusStyle?.color ?? colors.muted }]}>
-                    {finishedLabel}
-                  </Text>
+                <View style={styles.cardHeader}>
+                  <View style={styles.headerLeft}>
+                    <Text style={styles.orderRef} numberOfLines={1}>
+                      {orderLabel(item)}
+                    </Text>
+                    <Text style={styles.orderDate}>
+                      {formatCreated(item.created_at)}
+                    </Text>
+                  </View>
+                  <View style={[styles.statusBadge, { backgroundColor: config.bg }]}>
+                    <Ionicons name={config.icon} size={14} color={config.color} />
+                    <Text style={[styles.statusText, { color: config.color }]}>
+                      {config.label}
+                    </Text>
+                  </View>
                 </View>
-                <Text style={styles.rowDate}>Created {formatCreated(item.created_at)}</Text>
-                <Text style={styles.rowDate}>
-                  {finishedLabel} {formatCreated(item.updated_at)}
-                </Text>
-                {duration ? <Text style={styles.rowDuration}>Took {duration}</Text> : null}
+
+                {item.dropoff_label ? (
+                  <View style={styles.routeRow}>
+                    <Ionicons name="location-outline" size={16} color={colors.subtle} style={{ marginTop: 2 }} />
+                    <Text style={styles.dropoffText} numberOfLines={2}>
+                      {item.dropoff_label}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.cardFooter}>
+                  {duration ? (
+                    <View style={styles.durationPill}>
+                      <Ionicons name="timer-outline" size={13} color={colors.muted} />
+                      <Text style={styles.durationText}>{duration}</Text>
+                    </View>
+                  ) : <View />}
+
+                  <View style={styles.viewDetailRow}>
+                    <Text style={styles.viewDetailText}>View details</Text>
+                    <Ionicons name="chevron-forward" size={14} color={colors.blue} />
+                  </View>
+                </View>
               </Pressable>
             );
           }}
@@ -120,29 +161,130 @@ export default function OrderHistoryScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.canvas },
-  centerSpacing: { marginTop: 40 },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  centerContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    gap: 12,
+  },
+  loadingText: {
+    color: colors.muted,
+    fontSize: 14,
+    marginTop: 4,
+  },
+  emptyIconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: colors.softGray,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  emptyTitle: {
+    color: colors.charcoal,
+    fontSize: 18,
+    fontWeight: '700',
+  },
   emptyText: {
     color: colors.muted,
     fontSize: 14,
     lineHeight: 20,
     textAlign: 'center',
-    paddingHorizontal: 32,
   },
-  list: { padding: 24, gap: 12 },
-  row: {
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
+  list: {
     padding: 16,
+    gap: 12,
+    paddingBottom: 32,
   },
-  rowTop: {
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  cardPressed: {
+    opacity: 0.9,
+    transform: [{ scale: 0.99 }],
+  },
+  cardHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 12,
   },
-  rowTitle: { flex: 1, color: colors.charcoal, fontSize: 15, fontWeight: '600' },
-  status: { fontSize: 13, fontWeight: '700' },
-  rowDate: { color: colors.muted, fontSize: 13, marginTop: 4 },
-  rowDuration: { color: colors.charcoal, fontSize: 13, fontWeight: '600', marginTop: 6 },
+  headerLeft: {
+    flex: 1,
+  },
+  orderRef: {
+    color: colors.charcoal,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  orderDate: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 3,
+  },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+  },
+  statusText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  routeRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+  },
+  dropoffText: {
+    color: colors.charcoal,
+    fontSize: 13,
+    lineHeight: 18,
+    flex: 1,
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+  },
+  durationPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.softGray,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.xs,
+  },
+  durationText: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  viewDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  viewDetailText: {
+    color: colors.blue,
+    fontSize: 13,
+    fontWeight: '700',
+  },
 });

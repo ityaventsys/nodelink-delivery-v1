@@ -1,59 +1,76 @@
 import { View, Text, Pressable, Modal, StyleSheet } from 'react-native';
-import { colors, radius } from '@nodelink/shared';
+import { colors, radius, elevation, typography } from '../lib/theme';
 import { DELIVERY_OPTIONS } from '../lib/deliveryOptions';
 import Icon from './Icon';
 
 /**
  * Bottom sheet for picking `draft.deliveryOption` — opened from Pickup's
  * "Confirm pickup" (first choice) and reopened from Dropoff via a "Change"
- * link (same component, same list, no duplicated option data). Picking a
- * row is the only way to close it other than the backdrop/X — there's no
- * separate "confirm" step, matching how the old inline chip picker worked.
- * Each row states both the timing promise (`option.hint`) and the
- * weight/vehicle constraint (`option.detail`) explicitly — see
- * DELIVERY_OPTIONS' comment in lib/deliveryOptions.js for why.
- * `option.enabled === false` (currently just STANDARD) still renders the
- * row — dimmed, with a "Coming soon" tag instead of the selected-dot slot —
- * rather than hiding it, so the customer knows it exists; tapping it is a
- * no-op.
+ * link (same component, same list, no duplicated option data).
  */
 export default function DeliveryOptionSheet({ visible, selected, onSelect, onClose }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+          <View style={styles.handle} />
           <View style={styles.header}>
-            <Text style={styles.title}>Delivery option</Text>
-            <Pressable onPress={onClose} hitSlop={10}>
-              <Icon name="close" size={20} color={colors.muted} />
+            <View>
+              <Text style={styles.title}>Delivery speed</Text>
+              <Text style={styles.subtitle}>Choose how quickly you need it delivered</Text>
+            </View>
+            <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+              <Icon name="close" size={18} color={colors.muted} />
             </Pressable>
           </View>
 
-          {DELIVERY_OPTIONS.map((option) => {
-            const active = selected === option.value;
-            const disabled = option.enabled === false;
-            return (
-              <Pressable
-                key={option.value}
-                style={[styles.row, active && styles.rowActive, disabled && styles.rowDisabled]}
-                onPress={() => {
-                  if (disabled) return;
-                  onSelect(option.value);
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowLabel, active && styles.rowLabelActive]}>{option.label}</Text>
-                  <Text style={styles.rowHint}>{option.hint}</Text>
-                  {option.detail ? <Text style={styles.rowDetail}>{option.detail}</Text> : null}
-                </View>
-                {disabled ? (
-                  <Text style={styles.comingSoon}>Coming soon</Text>
-                ) : active ? (
-                  <View style={styles.dot} />
-                ) : null}
-              </Pressable>
-            );
-          })}
+          <View style={styles.optionsList}>
+            {DELIVERY_OPTIONS.map((option) => {
+              const active = selected === option.value;
+              const disabled = option.enabled === false;
+              return (
+                <Pressable
+                  key={option.value}
+                  style={[
+                    styles.row,
+                    active && styles.rowActive,
+                    disabled && styles.rowDisabled,
+                  ]}
+                  onPress={() => {
+                    if (disabled) return;
+                    onSelect(option.value);
+                  }}
+                >
+                  <View style={styles.radioSlot}>
+                    <View style={[styles.radioOuter, active && styles.radioOuterActive]}>
+                      {active ? <View style={styles.radioInner} /> : null}
+                    </View>
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.titleRow}>
+                      <Text style={[styles.rowLabel, active && styles.rowLabelActive]}>
+                        {option.label}
+                      </Text>
+                      {option.value === 'INSTANT' ? (
+                        <View style={styles.speedBadge}>
+                          <Text style={styles.speedBadgeText}>FASTEST</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.rowHint}>{option.hint}</Text>
+                    {option.detail ? <Text style={styles.rowDetail}>{option.detail}</Text> : null}
+                  </View>
+
+                  {disabled ? (
+                    <View style={styles.comingSoonBadge}>
+                      <Text style={styles.comingSoon}>Coming soon</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -63,24 +80,53 @@ export default function DeliveryOptionSheet({ visible, selected, onSelect, onClo
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: colors.scrim,
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.white,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    paddingTop: 8,
-    paddingBottom: 28,
-    paddingHorizontal: 16,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    paddingTop: 10,
+    paddingBottom: 32,
+    paddingHorizontal: 20,
+    ...elevation.lg,
+  },
+  handle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 14,
+    paddingBottom: 16,
   },
-  title: { color: colors.charcoal, fontSize: 16, fontWeight: '700' },
+  title: {
+    color: colors.charcoal,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  subtitle: {
+    color: colors.muted,
+    fontSize: 13,
+    marginTop: 2,
+  },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.softGray,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionsList: {
+    gap: 10,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -88,14 +134,84 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: colors.border,
-    marginBottom: 10,
+    backgroundColor: colors.surface,
+    gap: 12,
   },
-  rowActive: { borderColor: colors.green, backgroundColor: 'rgba(0,135,81,0.06)' },
-  rowDisabled: { opacity: 0.5 },
-  rowLabel: { color: colors.charcoal, fontSize: 16, fontWeight: '600' },
-  rowLabelActive: { color: colors.green },
-  rowHint: { color: colors.muted, fontSize: 13, marginTop: 2 },
-  rowDetail: { color: colors.muted, fontSize: 12, marginTop: 3, fontStyle: 'italic' },
-  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.green },
-  comingSoon: { color: colors.muted, fontSize: 11, fontWeight: '700' },
+  rowActive: {
+    borderColor: colors.green,
+    backgroundColor: colors.softGreen,
+  },
+  rowDisabled: {
+    opacity: 0.5,
+  },
+  radioSlot: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: colors.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioOuterActive: {
+    borderColor: colors.green,
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.green,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  rowLabel: {
+    color: colors.charcoal,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  rowLabelActive: {
+    color: colors.green,
+  },
+  rowHint: {
+    color: colors.muted,
+    fontSize: 13,
+    marginTop: 2,
+    lineHeight: 18,
+  },
+  rowDetail: {
+    color: colors.subtle,
+    fontSize: 11,
+    marginTop: 3,
+    fontWeight: '500',
+  },
+  speedBadge: {
+    backgroundColor: colors.softGreen,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  speedBadgeText: {
+    color: colors.green,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  comingSoonBadge: {
+    backgroundColor: colors.softGray,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+  },
+  comingSoon: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
 });

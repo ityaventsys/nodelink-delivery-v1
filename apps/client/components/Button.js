@@ -1,19 +1,36 @@
 import { Pressable, Text, View, StyleSheet, ActivityIndicator } from 'react-native';
-import { colors, radius } from '@nodelink/shared';
+import { colors, radius, elevation } from '../lib/theme';
 import Icon from './Icon';
 
 export default function Button({
   label,
-  icon, // optional Icon name (see components/Icon.js) — renders before the label, or alone if no label
+  icon,
   onPress,
   variant = 'primary',
   disabled = false,
   loading = false,
+  style,
 }) {
-  const bg =
-    variant === 'primary' ? colors.green : variant === 'accent' ? colors.orange : colors.white;
-  const fg = variant === 'ghost' ? colors.charcoal : variant === 'accent' ? colors.white : colors.white;
-  const border = variant === 'ghost' ? colors.border : 'transparent';
+  const isPrimary = variant === 'primary';
+  const isAccent = variant === 'accent';
+  const isGhost = variant === 'ghost';
+  const isSecondary = variant === 'secondary';
+
+  const bg = isPrimary
+    ? colors.green
+    : isAccent
+    ? colors.orange
+    : isSecondary
+    ? colors.softGreen
+    : colors.white;
+
+  const fg = isGhost
+    ? colors.charcoal
+    : isSecondary
+    ? colors.green
+    : colors.white;
+
+  const borderColor = isGhost ? colors.border : isSecondary ? 'transparent' : 'transparent';
 
   return (
     <Pressable
@@ -21,14 +38,22 @@ export default function Button({
       disabled={disabled || loading}
       style={({ pressed }) => [
         styles.base,
-        { backgroundColor: bg, borderColor: border, opacity: disabled ? 0.4 : pressed ? 0.85 : 1 },
+        isPrimary && styles.elevatedBtn,
+        isAccent && styles.elevatedBtn,
+        {
+          backgroundColor: bg,
+          borderColor,
+          opacity: disabled ? 0.45 : pressed ? 0.88 : 1,
+          transform: [{ scale: pressed && !disabled && !loading ? 0.985 : 1 }],
+        },
+        style,
       ]}
     >
       {loading ? (
-        <ActivityIndicator color={fg} />
+        <ActivityIndicator color={fg} size="small" />
       ) : (
         <View style={styles.content}>
-          {icon ? <Icon name={icon} size={20} color={fg} /> : null}
+          {icon ? <Icon name={icon} size={18} color={fg} /> : null}
           {label ? <Text style={[styles.label, { color: fg }]}>{label}</Text> : null}
         </View>
       )}
@@ -38,12 +63,15 @@ export default function Button({
 
 const styles = StyleSheet.create({
   base: {
-    minHeight: 56,
+    minHeight: 52,
     borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 20,
     borderWidth: 1,
+  },
+  elevatedBtn: {
+    ...elevation.sm,
   },
   content: {
     flexDirection: 'row',
@@ -52,7 +80,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   label: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     letterSpacing: 0.2,
   },

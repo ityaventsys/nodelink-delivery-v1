@@ -1,20 +1,11 @@
 import { useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors } from '@nodelink/shared';
+import { colors, radius, typography } from '../lib/theme';
 import ConfirmModal from './ConfirmModal';
 
-// Extra breathing room above the title, on top of the status-bar inset —
-// this is what pushes every (main) stack header down from where the OS
-// would otherwise sit it. Bump this single value to move all headers.
-export const HEADER_TOP_MARGIN = 16;
+export const HEADER_TOP_MARGIN = 12;
 
-// Custom header for the (main) stack. Replaces the native header so we can
-// control the top spacing (native-stack ignores headerStyle.height). Same
-// look as before: canvas background, no shadow, bold charcoal title,
-// left-aligned. Chevron to pop one screen. A close (✕) at top-right, with a
-// confirm, appears only on screens that are more than one hop from Home —
-// where the chevron would land somewhere mid-flow, not on Home.
 export default function StackHeader({ navigation, options, back, route }) {
   const insets = useSafeAreaInsets();
   const [confirmHome, setConfirmHome] = useState(false);
@@ -23,8 +14,6 @@ export default function StackHeader({ navigation, options, back, route }) {
   const state = navigation.getState?.();
   const index = state?.index ?? 0;
   const firstIsHome = state?.routes?.[0]?.name === 'index';
-  // The arrow already goes to Home when we're exactly one screen deep on
-  // top of Home — no close button needed there.
   const backGoesHome = index === 1 && firstIsHome;
   const showClose = Boolean(back) && !backGoesHome;
 
@@ -37,7 +26,7 @@ export default function StackHeader({ navigation, options, back, route }) {
     <View style={[styles.wrap, { paddingTop: insets.top + HEADER_TOP_MARGIN }]}>
       <View style={styles.row}>
         {back ? (
-          <Pressable onPress={navigation.goBack} hitSlop={12} style={styles.backBtn}>
+          <Pressable onPress={navigation.goBack} hitSlop={10} style={styles.backBtn}>
             <Text style={styles.backChevron}>‹</Text>
           </Pressable>
         ) : null}
@@ -47,7 +36,7 @@ export default function StackHeader({ navigation, options, back, route }) {
         </Text>
 
         {showClose ? (
-          <Pressable onPress={() => setConfirmHome(true)} hitSlop={12} style={styles.closeBtn}>
+          <Pressable onPress={() => setConfirmHome(true)} hitSlop={10} style={styles.closeBtn}>
             <Text style={styles.closeIcon}>✕</Text>
           </Pressable>
         ) : null}
@@ -69,13 +58,45 @@ export default function StackHeader({ navigation, options, back, route }) {
 const styles = StyleSheet.create({
   wrap: {
     backgroundColor: colors.canvas,
-    paddingBottom: 14,
-    paddingHorizontal: 16,
+    paddingBottom: 12,
+    paddingHorizontal: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
   },
-  row: { flexDirection: 'row', alignItems: 'center', minHeight: 36 },
-  backBtn: { marginLeft: -6, marginRight: 4, paddingHorizontal: 4 },
-  backChevron: { color: colors.charcoal, fontSize: 32, lineHeight: 32, fontWeight: '300' },
-  title: { color: colors.charcoal, fontSize: 19, fontWeight: '700', flexShrink: 1 },
-  closeBtn: { marginLeft: 'auto', paddingLeft: 12, paddingVertical: 2 },
-  closeIcon: { color: colors.charcoal, fontSize: 20, lineHeight: 22, fontWeight: '500' },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 38 },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  backChevron: {
+    color: colors.charcoal,
+    fontSize: 26,
+    lineHeight: 28,
+    fontWeight: '400',
+    marginTop: -2,
+  },
+  title: {
+    color: colors.charcoal,
+    ...typography.titleSm,
+    flexShrink: 1,
+  },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 'auto',
+  },
+  closeIcon: { color: colors.muted, fontSize: 13, fontWeight: '700' },
 });

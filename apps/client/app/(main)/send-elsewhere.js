@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius, NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
@@ -11,44 +13,24 @@ import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 const DEBOUNCE_MS = 350;
 
-// NodeLink operates in Abuja only for now — restrict pickup search to FCT
-// until coverage expands. Filters NIGERIA_STATES rather than trimming that
-// list itself, since cargo.js also uses it (for dropoff state, unrestricted).
-// Expanding coverage later is just widening/dropping this filter.
 const AVAILABLE_STATES = NIGERIA_STATES.filter((s) => s.name === 'FCT (Abuja)');
 
 function ridersBadgeText(count) {
   if (count == null) return null;
-  if (count <= 0) return 'No riders';
-  return `${count} rider${count === 1 ? '' : 's'}`;
+  if (count <= 0) return 'No active riders';
+  return `${count} rider${count === 1 ? '' : 's'} on duty`;
 }
 
-// Third-party pickup — the customer isn't at the pickup location (someone
-// else has the package at a service node), so pickup.js's GPS-based
-// nearby_service_node search doesn't apply. Search by state + optional
-// name/address text instead (portal migration 0051 — search_service_nodes
-// — see supabase/PORTAL_REQUEST_third_party_pickup_order.md), then collect
-// who the rider should ask for at the node. Everything after this screen
-// (dropoff, delivery option, pricing, create_order) is unchanged — it
-// already only cares about draft.pickup*/senderName/senderPhone values,
-// never how they got set.
-//
-// Also the entry point for "Receive a package" (Home) — same screen, same
-// fields, same downstream order shape. draft.orderMode only swaps the copy
-// below; a receive order and a send-from-elsewhere order are structurally
-// identical (pickup node + pickup contact + dropoff + receiver), the only
-// difference is which flow the customer picked on Home and what dropoff.js
-// pre-fills as a result.
 const COPY = {
   send: {
     title: 'Send from elsewhere',
-    hint: 'Pick the service node where the package already is, and who the rider should ask for when they get there.',
-    contactHint: 'Who should the rider ask for at the node?',
+    hint: 'Pick the service node where the package is located, and who the rider should meet.',
+    contactHint: 'Who should the rider ask for at the pickup node?',
   },
   receive: {
     title: 'Receive a package',
-    hint: 'Pick the service node where your package is waiting, and who the rider should ask for when they get there.',
-    contactHint: "Who's dropping off your package?",
+    hint: 'Pick the service node where your package is waiting, and who is handing it over.',
+    contactHint: "Who is handing over the package at the node?",
   },
 };
 
@@ -65,9 +47,6 @@ export default function SendElsewhereScreen() {
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const debounceRef = useRef(null);
 
-  // Only one state today — pre-select it so the customer isn't forced to
-  // tap a list with a single row. Still rendered below so it's visible,
-  // and this still works unmodified once AVAILABLE_STATES has more than one.
   useEffect(() => {
     if (AVAILABLE_STATES.length === 1) {
       handleStateSelect(AVAILABLE_STATES[0]);
@@ -122,80 +101,129 @@ export default function SendElsewhereScreen() {
     <View style={styles.wrap}>
       <Stack.Screen options={{ title: copy.title }} />
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>{copy.title}</Text>
-        <Text style={styles.hint}>{copy.hint}</Text>
+        <View style={styles.header}>
+          <Text style={styles.title}>{copy.title}</Text>
+          <Text style={styles.hint}>{copy.hint}</Text>
+        </View>
 
-        <Text style={styles.label}>State</Text>
-        <View style={styles.stateList}>
-          {AVAILABLE_STATES.map((state) => (
-            <Pressable
-              key={state.name}
-              style={[styles.stateRow, selectedState?.name === state.name && styles.stateRowActive]}
-              onPress={() => handleStateSelect(state)}
-            >
-              <Text style={styles.stateRowText}>{state.name}</Text>
-            </Pressable>
-          ))}
+        {/* State Selector */}
+        <Text style={styles.sectionLabel}>STATE</Text>
+        <View style={styles.stateRow}>
+          {AVAILABLE_STATES.map((state) => {
+            const isSelected = selectedState?.name === state.name;
+            return (
+              <Pressable
+                key={state.name}
+                style={[styles.statePill, isSelected && styles.statePillActive]}
+                onPress={() => handleStateSelect(state)}
+              >
+                <Ionicons
+                  name="location"
+                  size={15}
+                  color={isSelected ? colors.green : colors.muted}
+                />
+                <Text style={[styles.statePillText, isSelected && styles.statePillTextActive]}>
+                  {state.name}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
         {selectedState ? (
           <>
-            <Text style={[styles.label, styles.sectionSpacing]}>Service node</Text>
+            <Text style={[styles.sectionLabel, styles.spacingTop]}>SELECT SERVICE NODE</Text>
             <Field
-              placeholder="Search by node name or address (optional)"
+              placeholder="Search by node name or address"
               value={query}
               onChangeText={handleQueryChange}
             />
+
             {searching ? (
-              <ActivityIndicator style={{ marginTop: 8 }} size="small" color={colors.blue} />
+              <ActivityIndicator style={{ marginTop: 12 }} size="small" color={colors.green} />
             ) : searchError ? (
               <Text style={styles.error}>{searchError}</Text>
             ) : nodes.length === 0 ? (
-              <Text style={styles.hint}>No service nodes found in {selectedState.name}.</Text>
+              <View style={styles.emptyCard}>
+                <Ionicons name="business-outline" size={24} color={colors.muted} />
+                <Text style={styles.emptyText}>No service nodes found in {selectedState.name}.</Text>
+              </View>
             ) : (
               <View style={styles.nodeList}>
-                {nodes.map((node) => (
-                  <Pressable
-                    key={node.id}
-                    style={[styles.nodeRow, selectedNodeId === node.id && styles.nodeRowActive]}
-                    onPress={() => handleNodeSelect(node)}
-                  >
-                    <View style={styles.nodeInfo}>
-                      <Text style={styles.nodeName}>{node.name}</Text>
-                      {node.address ? <Text style={styles.nodeAddress}>{node.address}</Text> : null}
-                    </View>
-                    <Text style={node.rider_count > 0 ? styles.nodeRidersOn : styles.nodeRidersOff}>
-                      {ridersBadgeText(node.rider_count)}
-                    </Text>
-                  </Pressable>
-                ))}
+                {nodes.map((node) => {
+                  const isSelected = selectedNodeId === node.id;
+                  const hasRiders = node.rider_count > 0;
+                  return (
+                    <Pressable
+                      key={node.id}
+                      style={[styles.nodeCard, isSelected && styles.nodeCardActive]}
+                      onPress={() => handleNodeSelect(node)}
+                    >
+                      <View style={styles.nodeLeft}>
+                        <View style={[styles.nodeIconWrap, isSelected && styles.nodeIconWrapActive]}>
+                          <Ionicons
+                            name="business"
+                            size={18}
+                            color={isSelected ? colors.green : colors.charcoal}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.nodeName, isSelected && styles.nodeNameActive]}>
+                            {node.name}
+                          </Text>
+                          {node.address ? (
+                            <Text style={styles.nodeAddress} numberOfLines={1}>
+                              {node.address}
+                            </Text>
+                          ) : null}
+                          <View style={styles.badgeRow}>
+                            <View style={[styles.riderBadge, hasRiders ? styles.riderBadgeOn : styles.riderBadgeOff]}>
+                              <View style={[styles.dot, hasRiders ? styles.dotOn : styles.dotOff]} />
+                              <Text style={[styles.riderText, hasRiders ? styles.riderTextOn : styles.riderTextOff]}>
+                                {ridersBadgeText(node.rider_count)}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+                      </View>
+                      {isSelected ? (
+                        <Ionicons name="checkmark-circle" size={22} color={colors.green} />
+                      ) : (
+                        <View style={styles.radioEmpty} />
+                      )}
+                    </Pressable>
+                  );
+                })}
               </View>
             )}
           </>
         ) : null}
 
         {selectedNodeId ? (
-          <>
-            <Text style={[styles.label, styles.sectionSpacing]}>Pickup contact</Text>
+          <View style={styles.contactSection}>
+            <Text style={styles.sectionLabel}>PICKUP CONTACT</Text>
             <Text style={styles.hint}>{copy.contactHint}</Text>
+
             <Field
-              label="Name"
+              label="Contact Name"
               placeholder="e.g. Chidi Okafor"
               value={draft.senderName}
               onChangeText={(senderName) => patch({ senderName })}
               autoCapitalize="words"
             />
             <Field
-              label="Phone"
+              label="Phone Number"
               placeholder="0802 000 0000"
               keyboardType="phone-pad"
               value={draft.senderPhone}
               onChangeText={(senderPhone) => patch({ senderPhone })}
             />
-          </>
+          </View>
         ) : null}
 
-        <Button label="Continue" disabled={!ready} onPress={() => setOptionSheetOpen(true)} />
+        <View style={{ marginTop: 12 }}>
+          <Button label="Continue to delivery options" disabled={!ready} onPress={() => setOptionSheetOpen(true)} />
+        </View>
       </ScrollView>
 
       <DeliveryOptionSheet
@@ -213,42 +241,111 @@ export default function SendElsewhereScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.canvas },
-  scroll: { padding: 24, paddingBottom: 48, gap: 8 },
-  title: { fontSize: 24, fontWeight: '700', color: colors.charcoal },
-  hint: { color: colors.muted, fontSize: 13, marginTop: 4, marginBottom: 12 },
-  label: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
-  sectionSpacing: { marginTop: 20 },
-  error: { color: colors.orange, fontSize: 13, marginTop: 8 },
-  stateList: {
-    borderRadius: radius.md,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.border,
-    maxHeight: 240,
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  scroll: { padding: 20, paddingBottom: 48, gap: 10 },
+  header: { marginBottom: 6 },
+  title: { fontSize: 24, fontWeight: '800', color: colors.charcoal, letterSpacing: -0.3 },
+  hint: { color: colors.muted, fontSize: 13, marginTop: 4, lineHeight: 18 },
+  sectionLabel: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
   },
-  stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
-  stateRowActive: { backgroundColor: 'rgba(0,135,81,0.08)' },
-  stateRowText: { color: colors.charcoal, fontSize: 15, fontWeight: '500' },
-  nodeList: {
-    marginTop: 8,
-    borderRadius: radius.md,
-    overflow: 'hidden',
-    backgroundColor: colors.white,
-  },
-  nodeRow: {
+  spacingTop: { marginTop: 16 },
+  stateRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  statePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
+    gap: 6,
     paddingHorizontal: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    gap: 10,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: colors.border,
   },
-  nodeRowActive: { backgroundColor: 'rgba(0,135,81,0.08)' },
-  nodeInfo: { flex: 1 },
-  nodeName: { color: colors.charcoal, fontSize: 15, fontWeight: '600' },
-  nodeAddress: { color: colors.muted, fontSize: 13, marginTop: 2 },
-  nodeRidersOn: { color: colors.green, fontSize: 12, fontWeight: '600' },
-  nodeRidersOff: { color: colors.muted, fontSize: 12, fontWeight: '500' },
+  statePillActive: {
+    borderColor: colors.green,
+    backgroundColor: colors.softGreen,
+  },
+  statePillText: { color: colors.charcoal, fontSize: 13, fontWeight: '600' },
+  statePillTextActive: { color: colors.green, fontWeight: '700' },
+  emptyCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  emptyText: { color: colors.muted, fontSize: 13 },
+  nodeList: { gap: 10, marginTop: 8 },
+  nodeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  nodeCardActive: {
+    borderColor: colors.green,
+    backgroundColor: colors.softGreen,
+  },
+  nodeLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  nodeIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nodeIconWrapActive: {
+    backgroundColor: colors.surface,
+  },
+  nodeName: { color: colors.charcoal, fontSize: 15, fontWeight: '700' },
+  nodeNameActive: { color: colors.charcoal },
+  nodeAddress: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  badgeRow: { flexDirection: 'row', marginTop: 6 },
+  riderBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.full,
+  },
+  riderBadgeOn: { backgroundColor: colors.softGreen },
+  riderBadgeOff: { backgroundColor: colors.bg },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  dotOn: { backgroundColor: colors.green },
+  dotOff: { backgroundColor: colors.muted },
+  riderText: { fontSize: 11, fontWeight: '700' },
+  riderTextOn: { color: colors.green },
+  riderTextOff: { color: colors.muted },
+  radioEmpty: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+  },
+  contactSection: {
+    marginTop: 10,
+    gap: 8,
+  },
+  error: { color: colors.orange, fontSize: 13, marginTop: 4 },
 });

@@ -10,7 +10,9 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { colors, radius, looksLikePhoneNumber, toE164Ng } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { looksLikePhoneNumber, toE164Ng } from '@nodelink/shared';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp } from '../../lib/otpAuth';
@@ -23,10 +25,6 @@ export default function SignUpScreen() {
   const e164 = toE164Ng(phone);
   const validPhone = looksLikePhoneNumber(e164);
 
-  // No privacy/policy checkbox here anymore — app/(auth)/policy.js's
-  // full-read gate (between OTP verification and Home) covers policy
-  // acceptance now, so this screen doesn't need its own separate consent
-  // step before sending the OTP.
   async function handleSendOtp() {
     if (!validPhone || sending) return;
     setSending(true);
@@ -52,16 +50,20 @@ export default function SignUpScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <Image
-            source={require('../../assets/logo-horizontal.png')}
-            style={styles.logo}
-            resizeMode="contain"
-          />
+          <View style={styles.logoWrap}>
+            <Image
+              source={require('../../assets/logo-horizontal.png')}
+              style={styles.logo}
+              resizeMode="contain"
+            />
+          </View>
 
-          <Text style={styles.title}>Send a package</Text>
-          <Text style={styles.sub}>
-            Sign in with your Nigerian phone number. We'll text a 6-digit code.
-          </Text>
+          <View style={styles.heroSection}>
+            <Text style={styles.title}>Send a package</Text>
+            <Text style={styles.sub}>
+              Sign in with your Nigerian mobile number. We'll text a 6-digit verification code.
+            </Text>
+          </View>
 
           <View style={styles.card}>
             <Field
@@ -69,18 +71,37 @@ export default function SignUpScreen() {
               placeholder="0803 000 0000"
               keyboardType="phone-pad"
               value={phone}
-              onChangeText={setPhone}
+              onChangeText={(t) => {
+                setPhone(t);
+                if (error) setError(null);
+              }}
               editable={!sending}
             />
-            <Text style={styles.hint}>{e164 || '+234 …'}</Text>
-            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <View style={styles.hintRow}>
+              <Ionicons name="information-circle-outline" size={14} color={colors.muted} />
+              <Text style={styles.hint}>{e164 || '+234 …'}</Text>
+            </View>
 
-            <Button label="Send OTP" disabled={!validPhone} loading={sending} onPress={handleSendOtp} />
+            {error ? (
+              <View style={styles.errorBox}>
+                <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                <Text style={styles.error}>{error}</Text>
+              </View>
+            ) : null}
+
+            <View style={{ marginTop: 8 }}>
+              <Button
+                label="Send Verification Code"
+                disabled={!validPhone}
+                loading={sending}
+                onPress={handleSendOtp}
+              />
+            </View>
           </View>
         </ScrollView>
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Product by NodeLink Global Service</Text>
+          <Text style={styles.footerText}>Secured by NodeLink Global Service</Text>
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -88,19 +109,40 @@ export default function SignUpScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.canvas },
+  safe: { flex: 1, backgroundColor: colors.bg },
   flex: { flex: 1 },
   scroll: { padding: 24, paddingBottom: 36 },
-  logo: { width: '100%', height: 64, marginTop: 12, marginBottom: 24 },
-  title: { color: colors.charcoal, fontSize: 34, fontWeight: '700' },
-  sub: { color: colors.muted, fontSize: 15, lineHeight: 21, marginTop: 10, marginBottom: 24 },
+  logoWrap: { alignItems: 'flex-start', marginTop: 12, marginBottom: 28 },
+  logo: { width: 150, height: 48 },
+  heroSection: { marginBottom: 24 },
+  title: { color: colors.charcoal, fontSize: 32, fontWeight: '800', letterSpacing: -0.5 },
+  sub: { color: colors.muted, fontSize: 14, lineHeight: 21, marginTop: 8 },
   card: {
-    backgroundColor: colors.white,
-    borderRadius: radius.lg,
-    padding: 20,
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
   },
-  hint: { color: colors.blue, marginTop: 6, marginBottom: 16, fontSize: 13 },
-  error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
+  hintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 6,
+    marginBottom: 16,
+  },
+  hint: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 107, 0, 0.08)',
+    padding: 10,
+    borderRadius: radius.md,
+    marginBottom: 14,
+  },
+  error: { color: colors.orange, fontSize: 13, fontWeight: '600', flex: 1 },
   footer: { paddingVertical: 16, paddingHorizontal: 24 },
-  footerText: { color: colors.muted, fontSize: 12, textAlign: 'center' },
+  footerText: { color: colors.muted, fontSize: 11, textAlign: 'center', fontWeight: '500' },
 });

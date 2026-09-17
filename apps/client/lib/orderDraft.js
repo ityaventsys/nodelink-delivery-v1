@@ -39,6 +39,7 @@ const empty = {
   declaredValueNaira: '',
   quoteKobo: null,
   deliveryOption: 'INSTANT', // 'INSTANT' | 'SCHEDULED' | 'SAME_DAY' | 'STANDARD'
+  vehicleType: 'BIKE', // 'BIKE' | 'NODESEND'
   // Frozen snapshot from quote_scheduled_price() — only set/used when
   // deliveryOption === 'SCHEDULED'. Passed back verbatim into create_order()
   // on confirm, never recomputed (see confirm-price.js).

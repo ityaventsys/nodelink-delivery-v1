@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
@@ -21,23 +22,8 @@ const DELIVERY_LABELS = {
   STANDARD: 'Standard',
 };
 
-// Every quote/create RPC rejects a chargeable weight over 25kg (2026-09-13
-// doc §4) — shared between friendlyError() below (which just needs the
-// friendly copy) and handleConfirm() (which also needs to know whether to
-// show the "Contact node agent" link, since a plain string can't carry
-// that). Dropoff's own weight-field gate should already redirect to /cargo
-// before this can normally fire here; this is defense-in-depth for a
-// re-quote-at-confirm race, same as before.
 const OVER_WEIGHT_ERROR_RE = /over 25\s*kg|not eligible for automated retail pricing|chargeable_kg over/i;
 
-// Adapted from NodeLink_Customer_Risk_Policy.pdf v1.0 §8 ("Short in-app
-// checkbox text") — the per-order re-affirmation, separate from the
-// one-time full-policy read gate (app/(auth)/policy.js). The cap figure is
-// built from lib/packageValue.js's constants, not the PDF's own wording,
-// since the PDF's "the delivery fee" (1×) was disregarded in favor of the
-// already-decided 5× figure — see that file's comment and DEVELOPMENT.md.
-// Not persisted to create_order() — no portal column/param for it, same
-// story as declared value (see PORTAL_REQUEST_declared_value_and_git_cover.md).
 const POLICY_CHECKBOX_TEXT =
   'I confirm this parcel is lawful, sealed, and within NodeLink rules. I will not send cash, ' +
   'weapons, drugs, or stolen goods. I understand payout without optional cover is capped at ' +
@@ -49,16 +35,13 @@ export default function ConfirmPriceScreen() {
   const { draft, reset } = useOrderDraft();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
-  // Set alongside `error` whenever a quote/create RPC rejects for being over
-  // the 25kg auto-pricing cap — see OVER_WEIGHT_ERROR_RE. Drives the
-  // "Contact node agent" link below the error text, scoped to draft.nodeId
-  // (the actual pickup node this order is at) rather than sending the
-  // customer to look up their nearest node themselves.
   const [manualQuoteBlocked, setManualQuoteBlocked] = useState(false);
   const [policyChecked, setPolicyChecked] = useState(false);
 
+  const isNodesend = draft.vehicleType === 'NODESEND';
+
   async function handleConfirm() {
-    if (!policyChecked) return; // button is disabled too — belt and suspenders
+    if (!policyChecked) return;
     setCreating(true);
     setError(null);
     setManualQuoteBlocked(false);
@@ -66,17 +49,10 @@ export default function ConfirmPriceScreen() {
     const weightKg = parseFloat(draft.packageWeightKg);
     const isScheduled = draft.deliveryOption === 'SCHEDULED';
     const isFlatRate = draft.deliveryOption === 'SAME_DAY' || draft.deliveryOption === 'STANDARD';
+    const vehicleType = draft.vehicleType || 'BIKE';
     let freshPriceKobo;
 
     if (isScheduled) {
-      // Scheduled is a frozen quote, not a re-quote: quote_scheduled_price()
-      // is a preview the customer already saw on Dropoff, and create_order()
-      // checks p_price_kobo against rbt_base + cargo server-side rather than
-      // trusting it — so we pass back exactly what was quoted, unrounded,
-      // even if time has passed since. Re-quoting here would risk a mismatch
-      // against what the customer actually saw and agreed to.
-      // See portal spec "Client app — delivery options, Scheduled/RBT
-      // pricing, dropoff zones" §2, and the 2026-09-13 cargo-pricing doc §0.
       if (!draft.scheduledQuote) {
         setCreating(false);
         setError('Missing the Scheduled quote. Go back to Dropoff and try again.');
@@ -84,22 +60,13 @@ export default function ConfirmPriceScreen() {
       }
       freshPriceKobo = draft.scheduledQuote.price_kobo;
     } else if (isFlatRate) {
-      // Unlike Scheduled, nothing here is time-sensitive or rider-availability-
-      // dependent (flat option base + cargo, purely a function of weight) —
-      // re-quoting at confirm is safe and matches Instant's existing pattern,
-      // rather than needing a frozen-snapshot rule like Scheduled's.
       const rpcName = draft.deliveryOption === 'SAME_DAY' ? 'quote_same_day_price' : 'quote_standard_price';
       const { data, error: quoteError } = await supabase.rpc(rpcName, {
         p_package_weight_kg: weightKg,
-        // Explicit nulls, not an omission: the portal has both a pre- and
-        // post-dimensions overload of every quote RPC live at once, and
-        // omitting p_length_cm/p_width_cm/p_height_cm leaves Postgres
-        // unable to pick between them ("Could not choose the best
-        // candidate function"). See dropoff.js's quote effect for the
-        // fuller version of this comment.
         p_length_cm: null,
         p_width_cm: null,
         p_height_cm: null,
+        p_vehicle_type: vehicleType,
       });
 
       if (quoteError) {
@@ -111,10 +78,6 @@ export default function ConfirmPriceScreen() {
       const quote = Array.isArray(data) ? data[0] : data;
       freshPriceKobo = quote?.price_kobo;
     } else {
-      // Re-quote right before creating the order — quote_price is explicitly
-      // ephemeral (rider check-ins and staff pricing changes can shift it
-      // between screens), so the value shown on Dropoff isn't reused as-is.
-      // See the portal's "Quote & Order RPCs" integration guide, step 7.
       const durationSeconds = await estimateDurationSeconds(
         draft.pickupLat,
         draft.pickupLng,
@@ -128,10 +91,10 @@ export default function ConfirmPriceScreen() {
         p_package_weight_kg: weightKg,
         p_duration_seconds: durationSeconds,
         p_dropoff_city: draft.dropoffCity || null,
-        // See the flat-rate branch above — same overload-ambiguity fix.
         p_length_cm: null,
         p_width_cm: null,
         p_height_cm: null,
+        p_vehicle_type: vehicleType,
       });
 
       if (quoteError) {
@@ -143,9 +106,6 @@ export default function ConfirmPriceScreen() {
       freshPriceKobo = data;
     }
 
-    // clients.phone (not auth.users.phone — format isn't guaranteed there,
-    // see lib/otpAuth.js) — sent every time per the integration guide
-    // ("safe to always send"), not just on a customer's first order.
     const { data: authData } = await supabase.auth.getUser();
     const userId = authData?.user?.id;
     let customerPhone = null;
@@ -156,10 +116,6 @@ export default function ConfirmPriceScreen() {
 
     const { data, error: rpcError } = await supabase.rpc('create_order', {
       p_pickup_node_id: draft.nodeId,
-      // The customer's saved business address (or whatever they picked on
-      // the Pickup screen this order) — not the service node's own address.
-      // p_pickup_node_id above still drives which node's riders can be
-      // matched; it's unrelated to what's shown/sent as the pickup point.
       p_pickup_label: draft.pickupLabel,
       p_pickup_lat: draft.pickupLat,
       p_pickup_lng: draft.pickupLng,
@@ -171,27 +127,16 @@ export default function ConfirmPriceScreen() {
       p_package_weight_kg: weightKg,
       p_package_type: draft.packageType,
       p_package_description: draft.packageDescription || null,
-      p_package_photo_url: null, // no upload UI/storage path yet
+      p_package_photo_url: null,
       p_customer_phone: customerPhone,
-      // Same overload-ambiguity fix as the quote RPCs above — create_order()
-      // has the same pre-/post-dimensions overload pair on the portal side.
       p_length_cm: null,
       p_width_cm: null,
       p_height_cm: null,
-      // Third-party pickup only (send-elsewhere.js) — empty on the normal
-      // self-pickup flow, so these are omitted and create_order treats the
-      // customer as the pickup contact, unchanged (portal migration 0051).
+      p_vehicle_type: vehicleType,
       ...(draft.senderName
         ? { p_sender_name: draft.senderName, p_sender_phone: draft.senderPhone || null }
         : {}),
-      // dropoff_zone is optional/nullable everywhere — only sent when the
-      // best-effort reverse-geocode on Dropoff actually resolved one.
       ...(draft.dropoffZone ? { p_dropoff_zone: draft.dropoffZone } : {}),
-      // The four RBT fields are required together, and only for SCHEDULED —
-      // frozen forever on the order once created (see handleConfirm above).
-      // Same-day/Standard need just the option name, no extra fields
-      // (2026-09-13 doc §1). Instant is the one left untouched: omitting
-      // p_delivery_option defaults it to 'INSTANT' server-side.
       ...(isScheduled
         ? {
             p_delivery_option: 'SCHEDULED',
@@ -213,10 +158,6 @@ export default function ConfirmPriceScreen() {
       return;
     }
 
-    // create_order returns a single `orders` row (RETURNS orders, not a
-    // SETOF/table). Unwrapping defensively anyway — PostgREST's exact
-    // wrapping behavior for a composite-returning function wasn't worth
-    // gambling on, same lesson as nearby_service_node's response shape.
     let order = Array.isArray(data) ? data[0] : data;
 
     if (!order?.id) {
@@ -224,17 +165,6 @@ export default function ConfirmPriceScreen() {
       return;
     }
 
-    // Matching is best-effort here — if no rider is currently checked in
-    // at the node, the order still exists (status stays 'created'), it
-    // just isn't assigned yet. Not treated as a failure of order
-    // creation itself.
-    //
-    // match_rider_to_order is PORTAL-owned as of portal migration 0027
-    // (see DEVELOPMENT.md → "Rider matching"). New semantics: it no longer
-    // raises on "no rider available" — it just returns the order unchanged
-    // — and it no longer checks the matched rider out (they stay on-site,
-    // able to reject from the rider app). The matchError branch below now
-    // only fires on a real failure (network / RLS), not on an empty node.
     const { data: matchData, error: matchError } = await supabase.rpc('match_rider_to_order', {
       p_order_id: order.id,
     });
@@ -254,57 +184,129 @@ export default function ConfirmPriceScreen() {
 
   return (
     <View style={styles.wrap}>
-      <Stack.Screen options={{ title: 'Confirm' }} />
+      <Stack.Screen options={{ title: 'Review & Confirm' }} />
       <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {/* Route Card */}
         <View style={styles.card}>
-          <Row k="Pickup" v={draft.pickupLabel || draft.nodeName || '—'} />
-          {draft.senderName ? (
-            <Row
-              k="Pickup contact"
-              v={draft.senderPhone ? `${draft.senderName} · ${draft.senderPhone}` : draft.senderName}
-            />
-          ) : null}
-          <Row k="Dropoff" v={draft.dropoffAddress || '—'} />
-          <Row k="Delivery" v={DELIVERY_LABELS[draft.deliveryOption] || 'Instant'} />
-          <Row k="Package" v={draft.packageType || '—'} />
-          <Row k="Weight" v={draft.packageWeightKg ? `${draft.packageWeightKg} kg` : '—'} />
-          <Row k="Receiver" v={draft.receiverPhone || '—'} />
+          <Text style={styles.cardTitle}>DELIVERY ROUTE</Text>
+          
+          <View style={styles.routeItem}>
+            <View style={styles.pickupDot} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.routeLabel}>PICKUP</Text>
+              <Text style={styles.routeAddress} numberOfLines={2}>
+                {draft.pickupLabel || draft.nodeName || '—'}
+              </Text>
+              {draft.senderName ? (
+                <Text style={styles.contactMeta}>
+                  Contact: {draft.senderPhone ? `${draft.senderName} (${draft.senderPhone})` : draft.senderName}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          <View style={styles.routeConnector} />
+
+          <View style={styles.routeItem}>
+            <View style={styles.dropoffDot} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.routeLabel}>DROPOFF</Text>
+              <Text style={styles.routeAddress} numberOfLines={2}>
+                {draft.dropoffAddress || '—'}
+              </Text>
+              <Text style={styles.contactMeta}>Receiver: {draft.receiverPhone || '—'}</Text>
+            </View>
+          </View>
         </View>
-        <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
-        {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
-          <>
-            <Text style={styles.arrival}>
-              Latest arrival in {formatRbtDuration(draft.scheduledQuote.rbt_mins)}
-              {' '}(by {formatLagosClockTime(draft.scheduledQuote.latest_arrival_at)})
-            </Text>
-            <Text style={styles.note}>
-              This is the price for the promised window, frozen from your quote — it won't
-              change even if the rider finishes early. A rider will be matched automatically
-              if one's currently checked in at the pickup node.
-            </Text>
-          </>
-        ) : promiseTextFor(draft.deliveryOption) ? (
-          <>
-            <Text style={styles.arrival}>{promiseTextFor(draft.deliveryOption)}</Text>
-            <Text style={styles.note}>
-              Price is re-checked when you confirm, in case it's changed. A rider will be matched
-              automatically if one's currently checked in at the pickup node.
-            </Text>
-          </>
-        ) : (
+
+        {/* Specs Grid */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>ORDER DETAILS</Text>
+          
+          <View style={styles.gridRow}>
+            <View style={styles.gridCol}>
+              <Text style={styles.k}>Fleet</Text>
+              <View style={styles.badgePill}>
+                <Ionicons
+                  name={isNodesend ? 'bus' : 'bicycle'}
+                  size={14}
+                  color={colors.green}
+                />
+                <Text style={styles.badgePillText}>{isNodesend ? 'Nodesend' : 'Bike'}</Text>
+              </View>
+            </View>
+
+            <View style={styles.gridCol}>
+              <Text style={styles.k}>Speed</Text>
+              <Text style={styles.v}>{DELIVERY_LABELS[draft.deliveryOption] || 'Instant'}</Text>
+            </View>
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.gridRow}>
+            <View style={styles.gridCol}>
+              <Text style={styles.k}>Package Type</Text>
+              <Text style={[styles.v, { textTransform: 'capitalize' }]}>
+                {draft.packageType || 'General'}
+              </Text>
+            </View>
+
+            <View style={styles.gridCol}>
+              <Text style={styles.k}>Weight</Text>
+              <Text style={styles.v}>
+                {draft.packageWeightKg ? `${draft.packageWeightKg} kg` : '—'}
+              </Text>
+            </View>
+          </View>
+
+          {draft.packageDescription ? (
+            <>
+              <View style={styles.divider} />
+              <Text style={styles.k}>Description / Note</Text>
+              <Text style={styles.descText}>{draft.packageDescription}</Text>
+            </>
+          ) : null}
+        </View>
+
+        {/* Price Hero Card */}
+        <View style={styles.priceCard}>
+          <Text style={styles.priceLabel}>TOTAL AMOUNT</Text>
+          <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
+          
+          {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
+            <View style={styles.arrivalBox}>
+              <Ionicons name="time-outline" size={15} color={colors.green} />
+              <Text style={styles.arrival}>
+                Latest arrival in {formatRbtDuration(draft.scheduledQuote.rbt_mins)}
+                {' '}(by {formatLagosClockTime(draft.scheduledQuote.latest_arrival_at)})
+              </Text>
+            </View>
+          ) : promiseTextFor(draft.deliveryOption) ? (
+            <View style={styles.arrivalBox}>
+              <Ionicons name="flash-outline" size={15} color={colors.green} />
+              <Text style={styles.arrival}>{promiseTextFor(draft.deliveryOption)}</Text>
+            </View>
+          ) : null}
+          
           <Text style={styles.note}>
-            Price is re-checked when you confirm, in case it's changed. A rider will be matched
-            automatically if one's currently checked in at the pickup node.
+            A rider will be automatically matched upon confirmation.
           </Text>
-        )}
-        <Pressable style={styles.agreeRow} onPress={() => setPolicyChecked((v) => !v)}>
+        </View>
+
+        {/* Policy Checkbox */}
+        <Pressable
+          style={[styles.agreeCard, policyChecked && styles.agreeCardActive]}
+          onPress={() => setPolicyChecked((v) => !v)}
+        >
           <View style={[styles.checkbox, policyChecked && styles.checkboxOn]}>
-            {policyChecked ? <View style={styles.checkboxDot} /> : null}
+            {policyChecked ? <Ionicons name="checkmark" size={14} color={colors.white} /> : null}
           </View>
           <Text style={styles.agreeText}>{POLICY_CHECKBOX_TEXT}</Text>
         </Pressable>
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
+
         {manualQuoteBlocked && draft.nodeId ? (
           <Pressable
             style={styles.contactAgentLink}
@@ -321,6 +323,7 @@ export default function ConfirmPriceScreen() {
             </Text>
           </Pressable>
         ) : null}
+
         <Button
           label="Confirm and create order"
           variant="accent"
@@ -328,8 +331,8 @@ export default function ConfirmPriceScreen() {
           loading={creating}
           onPress={handleConfirm}
         />
-        <View style={{ height: 12 }} />
-        <Button label="Cancel" variant="ghost" disabled={creating} onPress={() => router.back()} />
+        <View style={{ height: 10 }} />
+        <Button label="Edit order" variant="ghost" disabled={creating} onPress={() => router.back()} />
       </ScrollView>
     </View>
   );
@@ -353,7 +356,6 @@ function friendlyError(error) {
     return 'Could not get a price. Try again.';
   }
   if (/package_type must be wet/i.test(msg)) {
-    // portal error text is "package_type must be wet, dry or fragile"
     return 'Choose a package type. Go back to Dropoff and try again.';
   }
   if (/pricing_config is not set up/i.test(msg)) {
@@ -371,46 +373,181 @@ function friendlyError(error) {
   return msg || 'Could not create the order. Try again.';
 }
 
-function Row({ k, v }) {
-  return (
-    <View style={styles.row}>
-      <Text style={styles.k}>{k}</Text>
-      <Text style={styles.v}>{v}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.canvas },
+  wrap: { flex: 1, backgroundColor: colors.bg },
   sheet: { flex: 1 },
-  scroll: { padding: 24, paddingBottom: 48 },
+  scroll: { padding: 20, paddingBottom: 48, gap: 14 },
   card: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: radius.lg,
-    padding: 16,
-    marginBottom: 24,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
   },
-  row: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
+  cardTitle: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 14,
+  },
+  routeItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  pickupDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.green,
+    marginTop: 4,
+  },
+  dropoffDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.orange,
+    marginTop: 4,
+  },
+  routeConnector: {
+    width: 2,
+    height: 18,
+    backgroundColor: colors.border,
+    marginLeft: 5,
+    marginVertical: 4,
+  },
+  routeLabel: {
+    color: colors.subtle,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  routeAddress: {
+    color: colors.charcoal,
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  contactMeta: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 3,
+  },
+  gridRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  gridCol: {
+    flex: 1,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: colors.borderLight,
+    marginVertical: 12,
+  },
   k: { color: colors.muted, fontSize: 12, fontWeight: '600' },
-  v: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
-  price: { color: colors.charcoal, fontSize: 40, fontWeight: '700' },
-  arrival: { color: colors.green, fontSize: 15, fontWeight: '600', marginTop: 6 },
-  note: { color: colors.muted, marginTop: 8, marginBottom: 16, lineHeight: 20 },
-  error: { color: colors.orange, marginBottom: 12, fontSize: 14 },
-  contactAgentLink: { marginTop: -4, marginBottom: 16 },
-  contactAgentLinkText: { color: colors.blue, fontSize: 14, fontWeight: '700' },
-  agreeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 16 },
+  v: { color: colors.charcoal, fontSize: 15, fontWeight: '700', marginTop: 3 },
+  descText: {
+    color: colors.charcoal,
+    fontSize: 13,
+    marginTop: 4,
+    fontStyle: 'italic',
+  },
+  badgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.softGreen,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.full,
+    marginTop: 4,
+  },
+  badgePillText: {
+    color: colors.green,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  priceCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 20,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  priceLabel: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  price: {
+    color: colors.charcoal,
+    fontSize: 38,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    marginTop: 4,
+  },
+  arrivalBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.softGreen,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+    marginTop: 8,
+  },
+  arrival: { color: colors.green, fontSize: 13, fontWeight: '700' },
+  note: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 10,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  error: { color: colors.orange, fontSize: 13, fontWeight: '600', textAlign: 'center' },
+  contactAgentLink: { alignSelf: 'center', marginVertical: 4 },
+  contactAgentLinkText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
+  agreeCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+  },
+  agreeCardActive: {
+    borderColor: colors.green,
+    backgroundColor: colors.softGreen,
+  },
   checkbox: {
     width: 22,
     height: 22,
     borderRadius: 6,
     borderWidth: 1.5,
-    borderColor: colors.green,
+    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
+    backgroundColor: colors.surface,
   },
-  checkboxOn: { backgroundColor: colors.green },
-  checkboxDot: { width: 10, height: 10, borderRadius: 2, backgroundColor: colors.white },
-  agreeText: { color: colors.charcoal, fontSize: 13, lineHeight: 18, flex: 1 },
+  checkboxOn: {
+    backgroundColor: colors.green,
+    borderColor: colors.green,
+  },
+  agreeText: {
+    color: colors.charcoal,
+    fontSize: 12,
+    lineHeight: 17,
+    flex: 1,
+  },
 });

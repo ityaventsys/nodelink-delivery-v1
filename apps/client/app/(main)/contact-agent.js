@@ -1,32 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Linking, Pressable } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Linking, Pressable, ScrollView } from 'react-native';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import * as Location from 'expo-location';
-import { colors, radius } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { supabase } from '../../lib/supabaseClient';
 
-// "Contact node agent" — two modes:
-// - No params: nearest node to the customer's current GPS, via
-//   nearby_service_node() (portal RPC, migration 0026 added `city` +
-//   `contact_phone` to the existing return — same RPC pickup.js already
-//   uses). The Home-screen entry point uses this.
-// - nodeId/nodeName params: a *specific*, already-known node — e.g. the
-//   pickup node an order is actually at, when it's over the 25kg
-//   auto-pricing cap (cargo.js, confirm-price.js). Skips GPS entirely: the
-//   whole point is reaching that node's agent, not whichever one happens to
-//   be nearest to the customer right now, which could easily be a different
-//   one. contact_phone isn't fetchable by node id yet — no by-id RPC returns
-//   it (get_service_node_geofence doesn't; this was flagged as a follow-up
-//   when nearby_service_node got it, see
-//   supabase/PORTAL_REQUEST_node_agent_contact.md §1 "Not extended", now
-//   actually needed) — so this mode renders with contact_phone always null
-//   (falls into the existing "no contact number on file" state, Call hidden)
-//   until the portal adds it. Message still works fully today: it only
-//   needs nodeId/nodeName, both already known here.
-//
-// There is no per-person agent field in the schema either way, so the UI
-// labels it generically ("your service node" / the node's own name).
 function formatDistance(meters) {
   if (meters == null) return null;
   if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km away`;
@@ -59,8 +39,6 @@ export default function ContactAgentScreen() {
     }
 
     try {
-      // Requested once up front on Home (lib/permissions.js) — just check
-      // the current status here, never re-prompt mid-flow.
       const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
         setError('Location permission is needed to find your nearest service node.');
@@ -69,8 +47,6 @@ export default function ContactAgentScreen() {
 
       const position = await Location.getCurrentPositionAsync({});
 
-      // PostgREST returns an array for a `returns table(...)` function, even a
-      // single-row one — unwrap defensively, same caution as pickup.js.
       const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
         p_lat: position.coords.latitude,
         p_lng: position.coords.longitude,
@@ -103,113 +79,191 @@ export default function ContactAgentScreen() {
 
   return (
     <View style={styles.safe}>
-      <Stack.Screen options={{ title: 'Contact node agent' }} />
-      <Text style={styles.title}>Contact node agent</Text>
-      <Text style={styles.sub}>
-        {targetingSpecificNode
-          ? 'Reach an agent at this service node'
-          : 'Reach an agent at your nearest service node'}
-      </Text>
-
-      {loading ? (
-        <View style={styles.centre}>
-          <ActivityIndicator color={colors.green} />
-          <Text style={styles.centreText}>Finding your service node…</Text>
+      <Stack.Screen options={{ title: 'Contact Node Agent' }} />
+      <ScrollView contentContainerStyle={styles.scroll}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Contact Node Agent</Text>
+          <Text style={styles.sub}>
+            {targetingSpecificNode
+              ? 'Reach a dedicated agent stationed at this service node'
+              : 'Connect directly with an agent at your nearest service node'}
+          </Text>
         </View>
-      ) : error ? (
-        <View style={styles.card}>
-          <Text style={styles.errorText}>{error}</Text>
-          <View style={{ height: 12 }} />
-          <Button label="Try again" variant="ghost" onPress={load} />
-        </View>
-      ) : node ? (
-        <>
-          <View style={styles.card}>
-            <Text style={styles.kicker}>
-              {targetingSpecificNode ? 'SERVICE NODE' : 'YOUR SERVICE NODE'}
-            </Text>
-            <Text style={styles.nodeName}>{node.node_name}</Text>
-            {node.city ? <Text style={styles.nodeMeta}>{node.city}</Text> : null}
-            {distance ? <Text style={styles.nodeMeta}>{distance}</Text> : null}
 
-            <View style={styles.divider} />
-
-            {phone ? (
-              <>
-                <Text style={styles.phoneLabel}>Node agent</Text>
-                <Text style={styles.phone}>{phone}</Text>
-              </>
-            ) : (
-              <Text style={styles.noPhone}>
-                No contact number on file for this node yet — send a message instead.
-              </Text>
-            )}
+        {loading ? (
+          <View style={styles.centre}>
+            <ActivityIndicator size="large" color={colors.green} />
+            <Text style={styles.centreText}>Locating your service node…</Text>
           </View>
+        ) : error ? (
+          <View style={styles.errorCard}>
+            <Ionicons name="alert-circle-outline" size={32} color={colors.orange} />
+            <Text style={styles.errorText}>{error}</Text>
+            <View style={{ width: '100%', marginTop: 8 }}>
+              <Button label="Try again" variant="ghost" onPress={load} />
+            </View>
+          </View>
+        ) : node ? (
+          <>
+            <View style={styles.card}>
+              <View style={styles.nodeBadge}>
+                <Ionicons name="business" size={16} color={colors.green} />
+                <Text style={styles.kicker}>
+                  {targetingSpecificNode ? 'SERVICE NODE' : 'NEAREST SERVICE NODE'}
+                </Text>
+              </View>
 
-          <View style={styles.actions}>
-            <View style={styles.action}>
-              <Button
-                label="Message"
-                icon="chat"
-                onPress={() =>
-                  router.push({
-                    pathname: '/(main)/node-chat',
-                    params: { nodeId: node.node_id, nodeName: node.node_name },
-                  })
-                }
-              />
+              <Text style={styles.nodeName}>{node.node_name}</Text>
+              
+              <View style={styles.metaRow}>
+                {node.city ? (
+                  <View style={styles.metaPill}>
+                    <Ionicons name="location-outline" size={13} color={colors.muted} />
+                    <Text style={styles.nodeMeta}>{node.city}</Text>
+                  </View>
+                ) : null}
+                {distance ? (
+                  <View style={styles.metaPill}>
+                    <Ionicons name="navigate-outline" size={13} color={colors.muted} />
+                    <Text style={styles.nodeMeta}>{distance}</Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={styles.divider} />
+
+              {phone ? (
+                <View style={styles.phoneSection}>
+                  <Text style={styles.phoneLabel}>Direct Phone</Text>
+                  <Text style={styles.phone}>{phone}</Text>
+                </View>
+              ) : (
+                <View style={styles.infoRow}>
+                  <Ionicons name="information-circle-outline" size={16} color={colors.muted} />
+                  <Text style={styles.noPhone}>
+                    No phone number registered yet — chat directly with the node agent below.
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {phone ? (
+            <View style={styles.actions}>
               <View style={styles.action}>
                 <Button
-                  label="Call"
-                  icon="phone"
-                  variant="ghost"
-                  onPress={() => Linking.openURL(`tel:${phone}`)}
+                  label="Message Agent"
+                  icon="chat"
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(main)/node-chat',
+                      params: { nodeId: node.node_id, nodeName: node.node_name },
+                    })
+                  }
                 />
               </View>
-            ) : null}
-          </View>
 
-          {targetingSpecificNode ? null : (
-            <Pressable onPress={load} hitSlop={8} style={styles.refreshLink}>
-              <Text style={styles.refreshLinkText}>Not your node? Refresh location</Text>
-            </Pressable>
-          )}
-        </>
-      ) : null}
+              {phone ? (
+                <View style={styles.action}>
+                  <Button
+                    label="Call Agent"
+                    icon="phone"
+                    variant="secondary"
+                    onPress={() => Linking.openURL(`tel:${phone}`)}
+                  />
+                </View>
+              ) : null}
+            </View>
+
+            {targetingSpecificNode ? null : (
+              <Pressable onPress={load} hitSlop={8} style={styles.refreshLink}>
+                <Ionicons name="refresh-outline" size={15} color={colors.blue} />
+                <Text style={styles.refreshLinkText}>Refresh nearest location</Text>
+              </Pressable>
+            )}
+          </>
+        ) : null}
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.canvas, padding: 24 },
-  title: { color: colors.charcoal, fontSize: 24, fontWeight: '700', marginTop: 12 },
-  sub: { color: colors.muted, fontSize: 15, marginTop: 8, marginBottom: 24 },
-  centre: { alignItems: 'center', marginTop: 48, gap: 12 },
+  safe: { flex: 1, backgroundColor: colors.bg },
+  scroll: { padding: 20, paddingBottom: 48, gap: 14 },
+  header: { marginBottom: 6 },
+  title: { color: colors.charcoal, fontSize: 24, fontWeight: '800', letterSpacing: -0.3 },
+  sub: { color: colors.muted, fontSize: 14, marginTop: 4, lineHeight: 20 },
+  centre: { alignItems: 'center', marginTop: 56, gap: 12 },
   centreText: { color: colors.muted, fontSize: 14 },
   card: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: radius.lg,
     padding: 20,
-    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  nodeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: colors.softGreen,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+    marginBottom: 10,
   },
   kicker: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1,
+    color: colors.green,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
   },
-  nodeName: { color: colors.charcoal, fontSize: 20, fontWeight: '700', marginTop: 6 },
-  nodeMeta: { color: colors.muted, fontSize: 14, marginTop: 4 },
-  divider: { height: 1, backgroundColor: colors.border, marginVertical: 16 },
+  nodeName: { color: colors.charcoal, fontSize: 20, fontWeight: '800' },
+  metaRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  metaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.bg,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+  },
+  nodeMeta: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  divider: { height: 1, backgroundColor: colors.borderLight, marginVertical: 16 },
+  phoneSection: { marginTop: 4 },
+  phoneLabel: { color: colors.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.4 },
+  phone: { color: colors.charcoal, fontSize: 22, fontWeight: '800', marginTop: 4 },
+  infoRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: colors.bg,
+    padding: 10,
+    borderRadius: radius.sm,
+  },
+  noPhone: { color: colors.muted, fontSize: 13, lineHeight: 18, flex: 1 },
   actions: { flexDirection: 'row', gap: 12 },
   action: { flex: 1 },
-  phoneLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
-  phone: { color: colors.charcoal, fontSize: 22, fontWeight: '700', marginTop: 4 },
-  noPhone: { color: colors.muted, fontSize: 14, lineHeight: 20 },
-  errorText: { color: colors.orange, fontSize: 14, lineHeight: 20 },
-  refreshLink: { alignSelf: 'center', marginTop: 20 },
-  refreshLinkText: { color: colors.blue, fontSize: 13, fontWeight: '600' },
+  refreshLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    alignSelf: 'center',
+    marginTop: 10,
+  },
+  refreshLinkText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
+  errorCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 24,
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
+  },
+  errorText: { color: colors.charcoal, fontSize: 14, textAlign: 'center', lineHeight: 20 },
 });
