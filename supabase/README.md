@@ -111,3 +111,30 @@ Client calls it via `apps/client/lib/placesProxy.js`
 Google from the client. `reverseGeocodeZone()` (action `reverse-geocode`,
 classic Geocoding API) is best-effort/optional — used for `orders.dropoff_zone`,
 see `DEVELOPMENT.md` → "Delivery options, Scheduled pricing, dropoff zones".
+
+## Delivery-PIN SMS (`send-delivery-pin`, reuses the Termii setup above)
+
+The portal's `generate_delivery_pin(p_order_id)` RPC (migration `0048`,
+their side) only generates the 6-digit code and hands it back once,
+plaintext — by their own design, they never send SMS. This function is
+the client's own delivery half, and deliberately reuses the *same*
+Termii secrets `send-sms-hook` already has rather than needing new ones.
+
+```bash
+npx supabase functions deploy send-delivery-pin
+```
+
+No new secrets — `TERMII_API_KEY`/`TERMII_SENDER_ID` from the OTP setup
+above already cover this. Deployed **with** default JWT verification, same
+reasoning as `places-proxy`: the app calls it directly with a real
+customer session.
+
+Client flow lives in `apps/client/lib/deliveryPin.js`
+(`sendDeliveryPin(orderId)`): call `generate_delivery_pin` first, then
+`supabase.functions.invoke('send-delivery-pin', { body: { order_id, pin } })`
+with the plaintext PIN it just got back. This function independently
+re-checks order ownership (`orders.customer_id` against the caller's own
+verified session) before sending anything — it doesn't trust the
+`order_id` blindly just because the caller is authenticated. See
+`DEVELOPMENT.md` → "Delivery PIN verification" for the auto-send-once /
+manual-resend UI this feeds (`track-order.js`).
