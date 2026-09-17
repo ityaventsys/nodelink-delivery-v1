@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import { supabase } from './supabaseClient';
 
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB bucket limit
@@ -33,48 +34,53 @@ function getMimeType(ext) {
 /**
  * Launches the device camera directly to photograph the parcel at pickup.
  * Requests camera permission if not granted.
- * Dynamically imports expo-image-picker so older development binaries lacking
- * native ExponentImagePicker fallback gracefully to DocumentPicker without crashing Hermes.
+ * Dynamically checks for native ExponentImagePicker via requireOptionalNativeModule
+ * so development binaries lacking native ExponentImagePicker fallback silently
+ * to DocumentPicker without logging errors or crashing Hermes.
  *
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
 export async function capturePickupPhoto() {
-  try {
-    const ImagePicker = await import('expo-image-picker');
-    if (ImagePicker && typeof ImagePicker.requestCameraPermissionsAsync === 'function') {
-      const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm.granted) {
-        throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
+  const nativePicker = typeof requireOptionalNativeModule === 'function'
+    ? requireOptionalNativeModule('ExponentImagePicker')
+    : null;
+
+  if (nativePicker) {
+    try {
+      const ImagePicker = await import('expo-image-picker');
+      if (ImagePicker && typeof ImagePicker.requestCameraPermissionsAsync === 'function') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
+        }
+
+        const result = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          allowsEditing: false,
+          quality: 0.8,
+        });
+
+        if (result.canceled || !result.assets?.length) {
+          return null;
+        }
+
+        const file = result.assets[0];
+        const ext = getFileExtension(file.uri);
+        const mimeType = file.mimeType || getMimeType(ext);
+
+        return {
+          uri: file.uri,
+          width: file.width,
+          height: file.height,
+          mimeType,
+        };
       }
-
-      const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ['images'],
-        allowsEditing: false,
-        quality: 0.8,
-      });
-
-      if (result.canceled || !result.assets?.length) {
-        return null;
+    } catch (err) {
+      if (err?.message?.includes('permission')) {
+        throw err;
       }
-
-      const file = result.assets[0];
-      const ext = getFileExtension(file.uri);
-      const mimeType = file.mimeType || getMimeType(ext);
-
-      return {
-        uri: file.uri,
-        width: file.width,
-        height: file.height,
-        mimeType,
-      };
+      return selectPickupPhotoFromLibrary();
     }
-  } catch (err) {
-    console.warn('[PickupPhoto] ImagePicker camera failed or native module missing:', err?.message || err);
-    if (err?.message?.includes('permission')) {
-      throw err;
-    }
-    // Fallback to document picker if native camera module is not compiled into running binary
-    return selectPickupPhotoFromLibrary();
   }
 
   return selectPickupPhotoFromLibrary();
