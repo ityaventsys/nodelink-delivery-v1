@@ -74,40 +74,50 @@ export default function RootLayout() {
     SplashScreen.hideAsync().catch(() => {});
   }, []);
 
-  if (showBrandedSplash) {
-    const glowScale = glow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.06] });
-    const glowOpacity = glow.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
+  const glowScale = glow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.06] });
+  const glowOpacity = glow.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
 
-    return (
-      <View style={styles.splash} onLayout={onBrandedSplashLayout}>
-        <Animated.Image
-          source={require('../assets/splash-logo.png')}
-          style={[
-            styles.splashImage,
-            {
-              opacity: Animated.multiply(opacity, glowOpacity),
-              transform: [{ scale: Animated.multiply(scale, glowScale) }],
-            },
-          ]}
-          resizeMode="contain"
-        />
-      </View>
-    );
-  }
-
+  // CallProvider (and the full-screen <CallOverlay> it renders) is mounted
+  // unconditionally here, wrapping the branded splash below rather than
+  // sitting behind an `if (showBrandedSplash) return <splash-only>` — a
+  // "tap Answer on the incoming-call notification while the app is cold"
+  // launches this same RootLayout from scratch, and the call needs to be
+  // able to paint over *this* splash screen immediately, before the router
+  // has even resolved its first real route (auth check → policy gate →
+  // Home). CallOverlay is already a proper absoluteFill/zIndex:1000 overlay
+  // (see components/CallOverlay.js) — it only needs to be mounted this
+  // early to actually behave like one.
   return (
     <OrderDraftProvider>
       <ToastProvider>
         <CallProvider>
-          <StatusBar style="dark" />
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: colors.canvas },
-              animation: 'slide_from_right',
-            }}
-          />
-          <NetworkStatusBar />
+          {showBrandedSplash ? (
+            <View style={styles.splash} onLayout={onBrandedSplashLayout}>
+              <Animated.Image
+                source={require('../assets/splash-logo.png')}
+                style={[
+                  styles.splashImage,
+                  {
+                    opacity: Animated.multiply(opacity, glowOpacity),
+                    transform: [{ scale: Animated.multiply(scale, glowScale) }],
+                  },
+                ]}
+                resizeMode="contain"
+              />
+            </View>
+          ) : (
+            <>
+              <StatusBar style="dark" />
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: colors.canvas },
+                  animation: 'slide_from_right',
+                }}
+              />
+              <NetworkStatusBar />
+            </>
+          )}
         </CallProvider>
       </ToastProvider>
     </OrderDraftProvider>
