@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -36,7 +36,13 @@ function formatElapsed(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function Bubble({ msg, incomingLabel }) {
+// Memoized: without this, every bubble re-rendered on every ChatThread
+// re-render — every keystroke in the composer, and every ~200ms tick of the
+// voice-recording timer (see MessageList's comment below) — including the
+// async signed-URL work inside VoiceBubble/FileBubble. React.memo's shallow
+// prop comparison means a given message's row only re-renders when its own
+// `msg`/`incomingLabel` actually change (e.g. a read receipt arriving).
+const Bubble = memo(function Bubble({ msg, incomingLabel }) {
   const mine = msg.sender_role === 'customer';
   const isVoice = msg.kind === 'voice';
   const isFile = msg.kind === 'file';
@@ -58,7 +64,33 @@ function Bubble({ msg, incomingLabel }) {
       </View>
     </View>
   );
-}
+});
+
+// Split out from ChatThread's main render, and memoized, for the same
+// reason Bubble is: ChatThread itself re-renders on every keystroke and on
+// every ~200ms tick of useVoiceRecorder's polled elapsedMs (expo-audio's
+// useAudioRecorderState) — both live in ChatThread because the composer and
+// the record button need them. Without this split, that meant the entire
+// FlatList (and every mounted Bubble under it) re-rendering 5×/second while
+// recording, and once per keystroke while typing. Since `messages` and
+// `incomingLabel` are referentially stable across those re-renders,
+// React.memo lets this whole subtree bail out — only re-rendering when a
+// message actually arrives/changes.
+const MessageList = memo(function MessageList({ listRef, messages, incomingLabel, emptyText }) {
+  return (
+    <FlatList
+      ref={listRef}
+      data={messages}
+      keyExtractor={(m) => String(m.id)}
+      contentContainerStyle={styles.listContent}
+      keyboardShouldPersistTaps="handled"
+      renderItem={({ item }) => <Bubble msg={item} incomingLabel={incomingLabel} />}
+      onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+      onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
+      ListEmptyComponent={emptyText ? <Text style={styles.empty}>{emptyText}</Text> : null}
+    />
+  );
+});
 
 /**
  * Presentational chat view — the list, the composer, keyboard handling.
@@ -201,16 +233,11 @@ export default function ChatThread({
           <ActivityIndicator color={colors.green} />
         </View>
       ) : (
-        <FlatList
-          ref={listRef}
-          data={messages}
-          keyExtractor={(m) => String(m.id)}
-          contentContainerStyle={styles.listContent}
-          keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => <Bubble msg={item} incomingLabel={incomingLabel} />}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
-          onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
-          ListEmptyComponent={emptyText ? <Text style={styles.empty}>{emptyText}</Text> : null}
+        <MessageList
+          listRef={listRef}
+          messages={messages}
+          incomingLabel={incomingLabel}
+          emptyText={emptyText}
         />
       )}
 

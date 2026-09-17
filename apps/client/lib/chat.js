@@ -137,15 +137,28 @@ export async function openRiderThread(orderId, { closed = false } = {}) {
 // Shared: history / send / read / realtime
 // ---------------------------------------------------------------------------
 
-export async function fetchHistory(threadId) {
-  // Direct select — RLS scopes it to the caller's own threads.
+// Most-recent-N only, not the whole thread — an unbounded select was the
+// biggest single cause of chat getting slower the longer a conversation
+// (especially one with photos/voice notes) ran, since every message and its
+// attachments ended up mounted at once. `useChatThread` only ever calls this
+// once per thread open, so there's no "load earlier messages" affordance yet
+// — a real gap for a very long-running thread, but the common case (a
+// delivery's chat, or a node conversation) is well under this cap.
+export const HISTORY_PAGE_SIZE = 50;
+
+export async function fetchHistory(threadId, { limit = HISTORY_PAGE_SIZE } = {}) {
+  // Direct select — RLS scopes it to the caller's own threads. Descending +
+  // limit to actually get the *most recent* N (ascending + limit would give
+  // the oldest N instead), then reversed back to chronological order for
+  // display/upsertMessage's own ascending sort.
   const { data, error } = await supabase
     .from('chat_messages')
     .select('*')
     .eq('thread_id', threadId)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: false })
+    .limit(limit);
   if (error) return { messages: [], error: error.message ?? 'Could not load messages.' };
-  return { messages: data ?? [], error: null };
+  return { messages: (data ?? []).slice().reverse(), error: null };
 }
 
 export async function sendMessage(threadId, body) {
