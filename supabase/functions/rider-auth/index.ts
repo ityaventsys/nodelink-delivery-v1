@@ -884,6 +884,10 @@ Deno.serve(async (req) => {
         .select("*")
         .eq("assigned_rider_id", riderId)
         .in("status", ["assigned", "picked_up", "in_transit"])
+        // 'assigned' covers both "offered, awaiting rider" and "accepted" —
+        // only confirmed_by_rider_at tells them apart. An unconfirmed offer
+        // is not an active job yet.
+        .or("status.neq.assigned,confirmed_by_rider_at.not.is.null")
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -1087,7 +1091,7 @@ Deno.serve(async (req) => {
         .update({
           status: "created",
           assigned_rider_id: null,
-          accepted_by_rider_at: null,
+          confirmed_by_rider_at: null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", orderId);

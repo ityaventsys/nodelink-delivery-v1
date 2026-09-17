@@ -1,9 +1,45 @@
 import * as Crypto from 'expo-crypto';
-import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { supabase } from './supabaseClient';
 
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB bucket limit
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+const BASE64_LOOKUP = (() => {
+  const table = new Uint8Array(256);
+  for (let i = 0; i < BASE64_ALPHABET.length; i++) {
+    table[BASE64_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+// React Native's fetch()/Blob implementation does not reliably serialize
+// Blob request bodies for Supabase Storage uploads — on Android this fails
+// every single time with "Network request failed" regardless of actual
+// connectivity. Reading the file as base64 and uploading a raw ArrayBuffer
+// sidesteps RN's Blob handling entirely and is the fix Supabase recommends
+// for React Native clients.
+function base64ToArrayBuffer(base64) {
+  const len = base64.length;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  const outLength = (len / 4) * 3 - padding;
+  const bytes = new Uint8Array(outLength);
+
+  let p = 0;
+  for (let i = 0; i < len; i += 4) {
+    const enc1 = BASE64_LOOKUP[base64.charCodeAt(i)];
+    const enc2 = BASE64_LOOKUP[base64.charCodeAt(i + 1)];
+    const enc3 = BASE64_LOOKUP[base64.charCodeAt(i + 2)];
+    const enc4 = BASE64_LOOKUP[base64.charCodeAt(i + 3)];
+
+    bytes[p++] = (enc1 << 2) | (enc2 >> 4);
+    if (p < outLength) bytes[p++] = ((enc2 & 15) << 4) | (enc3 >> 2);
+    if (p < outLength) bytes[p++] = ((enc3 & 3) << 6) | enc4;
+  }
+
+  return bytes.buffer;
+}
 
 function getFileExtension(uri) {
   if (!uri) return 'jpg';
@@ -32,11 +68,23 @@ function getMimeType(ext) {
 }
 
 /**
- * Launches the device camera directly to photograph the parcel at pickup.
- * Requests camera permission if not granted.
- * Dynamically checks for native ExponentImagePicker via requireOptionalNativeModule
- * so development binaries lacking native ExponentImagePicker fallback silently
- * to DocumentPicker without logging errors or crashing Hermes.
+ * Launches the device camera directly to photograph the parcel at pickup —
+ * no file-picker/gallery fallback. This is a mandatory verification photo
+ * (see the "Photo Required to Confirm Pickup" gate in active-job.js /
+ * (main)/index.js); letting a rider pick an existing image instead of
+ * taking a live one would defeat the entire point of proving the parcel's
+ * actual condition at pickup time. An earlier version of this function
+ * silently substituted expo-document-picker's file browser whenever the
+ * native camera module wasn't linked into the installed build — which is
+ * exactly why "the rider takes a picture" could never actually be tested
+ * without anyone noticing: every capture attempt was quietly a file pick.
+ *
+ * Still checks for the native module first via requireOptionalNativeModule
+ * (calling into expo-image-picker when its native module genuinely isn't
+ * linked can crash Hermes outright, not just throw a catchable JS error) —
+ * but now throws a clear, visible error instead of downgrading to a
+ * different feature. PickupPhotoModal already surfaces whatever this
+ * throws as an inline validation message.
  *
  * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
  */
@@ -45,75 +93,38 @@ export async function capturePickupPhoto() {
     ? requireOptionalNativeModule('ExponentImagePicker')
     : null;
 
-  if (nativePicker) {
-    try {
-      const ImagePicker = await import('expo-image-picker');
-      if (ImagePicker && typeof ImagePicker.requestCameraPermissionsAsync === 'function') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) {
-          throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
-        }
-
-        const result = await ImagePicker.launchCameraAsync({
-          mediaTypes: ['images'],
-          allowsEditing: false,
-          quality: 0.8,
-        });
-
-        if (result.canceled || !result.assets?.length) {
-          return null;
-        }
-
-        const file = result.assets[0];
-        const ext = getFileExtension(file.uri);
-        const mimeType = file.mimeType || getMimeType(ext);
-
-        return {
-          uri: file.uri,
-          width: file.width,
-          height: file.height,
-          mimeType,
-        };
-      }
-    } catch (err) {
-      if (err?.message?.includes('permission')) {
-        throw err;
-      }
-      return selectPickupPhotoFromLibrary();
-    }
+  if (!nativePicker) {
+    throw new Error(
+      'Camera isn’t available in this build yet — reinstall the latest app build and try again.'
+    );
   }
 
-  return selectPickupPhotoFromLibrary();
-}
+  const ImagePicker = await import('expo-image-picker');
+  const perm = await ImagePicker.requestCameraPermissionsAsync();
+  if (!perm.granted) {
+    throw new Error('Camera permission is required to photograph items at pickup. Please allow camera access in Settings.');
+  }
 
+  const result = await ImagePicker.launchCameraAsync({
+    mediaTypes: ['images'],
+    allowsEditing: false,
+    quality: 0.8,
+  });
 
-/**
- * Launches the system picker so rider can select or capture a photo of the parcel.
- * @returns {Promise<{ uri: string, width?: number, height?: number, mimeType: string } | null>}
- */
-export async function selectPickupPhotoFromLibrary() {
-  try {
-    const res = await DocumentPicker.getDocumentAsync({
-      type: ['image/*'],
-      copyToCacheDirectory: true,
-    });
-
-    if (res.canceled || !res.assets?.length) {
-      return null;
-    }
-
-    const file = res.assets[0];
-    const ext = getFileExtension(file.name || file.uri);
-    const mimeType = file.mimeType || getMimeType(ext);
-
-    return {
-      uri: file.uri,
-      mimeType,
-    };
-  } catch (err) {
-    console.warn('[PickupPhoto] DocumentPicker error:', err);
+  if (result.canceled || !result.assets?.length) {
     return null;
   }
+
+  const file = result.assets[0];
+  const ext = getFileExtension(file.uri);
+  const mimeType = file.mimeType || getMimeType(ext);
+
+  return {
+    uri: file.uri,
+    width: file.width,
+    height: file.height,
+    mimeType,
+  };
 }
 
 /**
@@ -133,11 +144,21 @@ export async function uploadPickupPhoto(orderId, localUri, customMime) {
     throw new Error('A photo of the item is required before marking as picked up.');
   }
 
-  // 1. Fetch file content as blob
-  const response = await fetch(localUri);
-  const blob = await response.blob();
+  // 1. Read file content as base64, then convert to an ArrayBuffer.
+  // (Do NOT use fetch(localUri).blob() here — RN's Blob body isn't
+  // serialized correctly by Supabase Storage's upload and fails every
+  // time on Android with "Network request failed".)
+  const fileInfo = await FileSystem.getInfoAsync(localUri, { size: true });
+  if (fileInfo.exists && fileInfo.size > MAX_PHOTO_BYTES) {
+    throw new Error('Photo exceeds maximum allowed size (8 MB). Please select a standard photo.');
+  }
 
-  if (blob.size > MAX_PHOTO_BYTES) {
+  const base64 = await FileSystem.readAsStringAsync(localUri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  const arrayBuffer = base64ToArrayBuffer(base64);
+
+  if (arrayBuffer.byteLength > MAX_PHOTO_BYTES) {
     throw new Error('Photo exceeds maximum allowed size (8 MB). Please select a standard photo.');
   }
 
@@ -149,7 +170,7 @@ export async function uploadPickupPhoto(orderId, localUri, customMime) {
   // 2. Upload to Supabase Storage private bucket 'pickup-photos'
   const { error: uploadError } = await supabase.storage
     .from('pickup-photos')
-    .upload(storagePath, blob, {
+    .upload(storagePath, arrayBuffer, {
       contentType: mimeType,
       upsert: false,
     });

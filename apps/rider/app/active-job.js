@@ -203,7 +203,7 @@ export default function ActiveJobScreen() {
           if (!isMounted) return;
           if (sess?.riderId) {
             fetchActiveOrderForRider(sess.riderId).then((active) => {
-              if (active && isMounted) {
+              if (active && active.id === targetOrderId && isMounted) {
                 setLocalOrder(active);
                 setActiveOrder(active);
               }
@@ -718,7 +718,7 @@ export default function ActiveJobScreen() {
         ...order,
         ...(updated || {}),
         status: 'assigned',
-        accepted_by_rider_at: updated?.accepted_by_rider_at || new Date().toISOString(),
+        confirmed_by_rider_at: updated?.confirmed_by_rider_at || new Date().toISOString(),
       };
       setLocalOrder(nextOrder);
       setActiveOrder(nextOrder);
