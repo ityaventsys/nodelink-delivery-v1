@@ -13,8 +13,6 @@ npm-debug.*
 .env
 .env.local
 .env*.local
-google-services.json
-GoogleService-Info.plist
 *.log
 .idea/
 .vscode/
