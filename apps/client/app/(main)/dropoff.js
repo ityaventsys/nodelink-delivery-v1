@@ -6,6 +6,7 @@ import { looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
@@ -33,9 +34,9 @@ const DEBOUNCE_MS = 350;
 const QUOTE_DEBOUNCE_MS = 400;
 
 const PACKAGE_TYPES = [
-  { value: 'dry', label: 'Dry', hint: 'Documents, electronics, general items' },
-  { value: 'wet', label: 'Wet', hint: 'Food, liquids, perishables' },
-  { value: 'fragile', label: 'Fragile', hint: 'Glass, ceramics, anything breakable' },
+  { value: 'dry', label: 'Dry Goods', tag: 'General', icon: 'document-text-outline', desc: 'Suitable for documents, electronics, clothes & general boxed goods.' },
+  { value: 'wet', label: 'Wet / Food', tag: 'Perishable', icon: 'water-outline', desc: 'Suitable for food deliveries, groceries, beverages & perishables.' },
+  { value: 'fragile', label: 'Fragile', tag: 'Breakable', icon: 'wine-outline', desc: 'Extra care for glassware, ceramics, artwork & delicate items.' },
 ];
 
 function naira(kobo) {
@@ -395,23 +396,34 @@ export default function DropoffScreen() {
 
   const selectedOption = DELIVERY_OPTIONS.find((o) => o.value === draft.deliveryOption);
   const isReceive = draft.orderMode === 'receive';
+  const isReceiverPhoneValid = looksLikePhoneNumber(draft.receiverPhone);
+  const isDeclaredValueValid =
+    !declaringValue || (hasValidDeclaredValue && declaredValueNum > DECLARED_VALUE_THRESHOLD_NAIRA);
 
-  // "See price" stays pressable regardless of form state — a toast on tap
-  // explains what's missing instead of a silently-disabled button, same
-  // call the removed sign-up privacy-checkbox gate made (see DEVELOPMENT.md
-  // → "OTP auth": "a silently-disabled button is worse UX than a live one
-  // that explains what's missing when tapped"). Checked in the same
-  // dependency order the price-quote effect above uses, so the message
-  // always matches whichever condition is actually blocking a quote.
+  // Strictly gate navigation to confirm-price: all essential fields must be
+  // filled and valid. When invalid, button is disabled.
+  const canProceed = Boolean(
+    draft.nodeId &&
+    hasDropoffPoint &&
+    hasValidWeight &&
+    !overBikeLimit &&
+    draft.packageType &&
+    isReceiverPhoneValid &&
+    isDeclaredValueValid &&
+    draft.quoteKobo &&
+    !quoting
+  );
+
   function validationMessage() {
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (!hasValidWeight) return 'Enter the package weight.';
+    if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use Nodesend.`;
     if (!draft.packageType) return 'Select a package type.';
-    if (!looksLikePhoneNumber(draft.receiverPhone)) {
+    if (!isReceiverPhoneValid) {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
     }
     if (!selectedOption?.enabled) return 'This delivery option isn’t available yet — choose another.';
-    if (quoting) return null; // in-flight, not a real block — button just waits
+    if (quoting) return null;
     if (!draft.quoteKobo) return quoteError || 'Could not get a price yet — check the fields above.';
     return null;
   }
@@ -510,16 +522,21 @@ export default function DropoffScreen() {
               >
                 <Ionicons
                   name="bicycle"
-                  size={20}
+                  size={22}
                   color={!draft.vehicleType || draft.vehicleType === 'BIKE' ? colors.green : colors.muted}
                 />
               </View>
-              {(!draft.vehicleType || draft.vehicleType === 'BIKE') ? (
-                <Ionicons name="checkmark-circle" size={18} color={colors.green} />
-              ) : null}
+              {!draft.vehicleType || draft.vehicleType === 'BIKE' ? (
+                <View style={styles.radioActive}>
+                  <Ionicons name="checkmark" size={12} color={colors.white} />
+                </View>
+              ) : (
+                <View style={styles.radioInactive} />
+              )}
             </View>
             <Text style={styles.fleetTitle}>Bike</Text>
-            <Text style={styles.fleetSub}>Max 25kg · Courier bike</Text>
+            <Text style={styles.fleetCap}>Max 25kg</Text>
+            <Text style={styles.fleetSub}>Courier motorcycle</Text>
           </Pressable>
 
           <Pressable
@@ -538,16 +555,21 @@ export default function DropoffScreen() {
               >
                 <Ionicons
                   name="bus"
-                  size={20}
+                  size={22}
                   color={draft.vehicleType === 'NODESEND' ? colors.green : colors.muted}
                 />
               </View>
               {draft.vehicleType === 'NODESEND' ? (
-                <Ionicons name="checkmark-circle" size={18} color={colors.green} />
-              ) : null}
+                <View style={styles.radioActive}>
+                  <Ionicons name="checkmark" size={12} color={colors.white} />
+                </View>
+              ) : (
+                <View style={styles.radioInactive} />
+              )}
             </View>
             <Text style={styles.fleetTitle}>Nodesend</Text>
-            <Text style={styles.fleetSub}>Van & Truck · Heavy cargo</Text>
+            <Text style={styles.fleetCap}>Cargo fleet</Text>
+            <Text style={styles.fleetSub}>Heavy cargo (25kg+)</Text>
           </Pressable>
         </View>
 
@@ -563,7 +585,7 @@ export default function DropoffScreen() {
         />
         {overBikeLimit ? (
           <Text style={styles.error}>
-            Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg require Nodesend (Van/Truck) — leave this field or tap Nodesend above.
+            Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg exceed motorcycle capacity. Please switch fleet to Nodesend above.
           </Text>
         ) : null}
 
@@ -571,26 +593,38 @@ export default function DropoffScreen() {
         <View style={styles.chipsRow}>
           {PACKAGE_TYPES.map((type) => {
             const active = draft.packageType === type.value;
-            const iconName = type.value === 'dry' ? 'document-text-outline' : type.value === 'wet' ? 'water-outline' : 'wine-outline';
             return (
               <Pressable
                 key={type.value}
                 style={[styles.chip, active && styles.chipActive]}
                 onPress={() => patch({ packageType: type.value })}
               >
-                <Ionicons name={iconName} size={18} color={active ? colors.green : colors.muted} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {type.label}
-                  </Text>
-                  <Text style={[styles.chipHint, active && styles.chipHintActive]}>
-                    {type.hint}
-                  </Text>
+                <View style={[styles.chipIconWrap, active && styles.chipIconWrapActive]}>
+                  <Ionicons
+                    name={type.icon}
+                    size={20}
+                    color={active ? colors.green : colors.muted}
+                  />
                 </View>
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                  {type.label}
+                </Text>
+                <Text style={[styles.chipTag, active && styles.chipTagActive]}>
+                  {type.tag}
+                </Text>
               </Pressable>
             );
           })}
         </View>
+
+        {draft.packageType ? (
+          <View style={styles.packageHintCard}>
+            <Ionicons name="information-circle-outline" size={16} color={colors.green} />
+            <Text style={styles.packageHintText}>
+              {PACKAGE_TYPES.find((t) => t.value === draft.packageType)?.desc}
+            </Text>
+          </View>
+        ) : null}
 
         <Text style={[styles.label, styles.sectionSpacing]}>Package value</Text>
         <Text style={styles.hint}>
@@ -713,11 +747,8 @@ export default function DropoffScreen() {
 
         <Button
           label="See price and confirm"
-          disabled={quoting}
+          disabled={!canProceed || quoting}
           onPress={() => {
-            // Checked ahead of validationMessage(): overBikeLimit means the
-            // quote effect above never sets draft.quoteKobo for Bike, so
-            // prompt with the Nodesend switch modal instead of a generic toast.
             if (overBikeLimit) {
               setCargoModalVisible(true);
               return;
@@ -751,20 +782,34 @@ export default function DropoffScreen() {
         onRequestClose={() => setGitModalVisible(false)}
       >
         <Pressable style={styles.sheetBackdrop} onPress={() => setGitModalVisible(false)}>
-          <Pressable style={styles.gitCard} onPress={() => {}}>
-            <Text style={styles.gitTitle}>Goods-in-Transit cover</Text>
-            <Text style={styles.gitBody}>
-              Packages worth more than {formatNaira(GIT_COVER_THRESHOLD_NAIRA)} qualify for
-              optional Goods-in-Transit (GIT) cover, protecting your package's declared value
-              against loss or damage in transit.
+          <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.modalTopRow}>
+              <View style={[styles.modalIconWrap, { backgroundColor: '#EFF6FF' }]}>
+                <Ionicons name="shield-checkmark" size={26} color="#2563EB" />
+              </View>
+              <StatusPill label="POLICY ADVISORY" variant="blue" size="sm" />
+            </View>
+
+            <Text style={styles.modalTitle}>Goods-in-Transit Cover</Text>
+            <Text style={styles.modalSub}>
+              Protecting high-value items during transit across the NodeLink network.
             </Text>
-            <Text style={styles.gitBody}>
-              This isn't available to purchase yet — it's coming soon. Without cover, NodeLink's
-              liability for loss or damage is capped at whichever is higher:{' '}
-              {formatNaira(LIABILITY_CAP_FLOOR_NAIRA)}, or {LIABILITY_CAP_FEE_MULTIPLIER}× your
-              delivery fee{capNaira != null ? ` — ${formatNaira(capNaira)} for this order` : ''}.
-            </Text>
-            <Button label="Got it" variant="accent" onPress={() => setGitModalVisible(false)} />
+
+            <View style={styles.modalCallout}>
+              <Ionicons name="information-circle" size={18} color="#2563EB" style={{ marginTop: 1 }} />
+              <Text style={styles.modalCalloutText}>
+                Parcels declared above {formatNaira(GIT_COVER_THRESHOLD_NAIRA)} qualify for optional cover. This feature is coming soon.
+              </Text>
+            </View>
+
+            <View style={styles.modalCalloutWarning}>
+              <Ionicons name="shield-outline" size={18} color="#EA580C" style={{ marginTop: 1 }} />
+              <Text style={styles.modalCalloutWarningText}>
+                Without optional cover, default liability is capped at {formatNaira(LIABILITY_CAP_FLOOR_NAIRA)} or {LIABILITY_CAP_FEE_MULTIPLIER}× your delivery fee{capNaira != null ? ` (${formatNaira(capNaira)} for this order)` : ''}.
+              </Text>
+            </View>
+
+            <Button label="I understand" variant="primary" onPress={() => setGitModalVisible(false)} />
           </Pressable>
         </Pressable>
       </Modal>
@@ -776,20 +821,51 @@ export default function DropoffScreen() {
         onRequestClose={() => setCargoModalVisible(false)}
       >
         <Pressable style={styles.sheetBackdrop} onPress={() => setCargoModalVisible(false)}>
-          <Pressable style={styles.gitCard} onPress={() => {}}>
-            <View style={styles.cargoModalIcon}>
-              <Ionicons name="cube" size={28} color={colors.green} />
+          <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.modalTopRow}>
+              <View style={[styles.modalIconWrap, { backgroundColor: '#FFF7ED' }]}>
+                <Ionicons name="cube" size={24} color="#EA580C" />
+              </View>
+              <StatusPill label="LIMIT REACHED" variant="orange" size="sm" />
             </View>
-            <Text style={styles.gitTitle}>Package exceeds Bike limit (25kg)</Text>
-            <Text style={styles.gitBody}>
-              Standard motorcycle delivery is limited to {CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to
-              Nodesend (our Van & Truck fleet) for automated pricing and heavy cargo delivery, or adjust
-              your package weight.
+
+            <Text style={styles.modalTitle}>Package Exceeds Bike Limit</Text>
+            <Text style={styles.modalSub}>
+              Motorcycle deliveries are restricted to packages up to {CARGO_WEIGHT_THRESHOLD_KG}kg for courier safety.
             </Text>
-            <View style={{ gap: 10, marginTop: 6 }}>
+
+            <View style={styles.fleetComparisonCard}>
+              <View style={styles.fleetCompareItem}>
+                <View style={styles.fleetCompareTop}>
+                  <View style={styles.fleetBadgeRow}>
+                    <Ionicons name="bicycle" size={15} color={colors.muted} />
+                    <Text style={styles.fleetCompareName}>Bike Delivery</Text>
+                  </View>
+                  <Text style={styles.fleetCompareLimitMuted}>Max 25kg</Text>
+                </View>
+                <Text style={styles.fleetCompareDesc}>Weight limit exceeded for motorcycles</Text>
+              </View>
+
+              <View style={styles.fleetCompareDivider} />
+
+              <View style={styles.fleetCompareItem}>
+                <View style={styles.fleetCompareTop}>
+                  <View style={styles.fleetBadgeRow}>
+                    <Ionicons name="car" size={15} color="#16A34A" />
+                    <Text style={[styles.fleetCompareName, { color: '#16A34A' }]}>Nodesend</Text>
+                  </View>
+                  <View style={styles.nodesendPill}>
+                    <Text style={styles.nodesendPillText}>Eligible</Text>
+                  </View>
+                </View>
+                <Text style={styles.fleetCompareDescActive}>Heavy cargo with automated pricing</Text>
+              </View>
+            </View>
+
+            <View style={{ gap: 10, marginTop: 4 }}>
               <Button
-                label="Switch to Nodesend (Van/Truck)"
-                variant="accent"
+                label="Switch to Nodesend"
+                variant="primary"
                 onPress={() => {
                   patch({ vehicleType: 'NODESEND' });
                   setCargoModalVisible(false);
@@ -851,61 +927,106 @@ const styles = StyleSheet.create({
   chosenText: { color: colors.green, fontSize: 13, fontWeight: '600', flex: 1 },
   estimateCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: 18,
+    borderRadius: radius.xl,
+    padding: 20,
     marginTop: 14,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   estimateHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  estimateLabel: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+  estimateLabel: { color: colors.muted, fontSize: 13, fontWeight: '700' },
   estimateBadge: {
-    backgroundColor: colors.softGreen,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.full,
   },
   estimateBadgeText: {
-    color: colors.green,
+    color: '#16A34A',
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.4,
+    letterSpacing: 0.5,
   },
-  estimateValue: { color: colors.charcoal, fontSize: 32, fontWeight: '800', marginTop: 4 },
+  estimateValue: { color: colors.charcoal, fontSize: 34, fontWeight: '800', marginTop: 4, letterSpacing: -0.5 },
   arrivalBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 8,
+    alignSelf: 'flex-start',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+    marginTop: 10,
   },
-  estimateArrival: { color: colors.green, fontSize: 13, fontWeight: '700' },
-  estimateNote: { color: colors.muted, fontSize: 12, marginTop: 6, lineHeight: 16 },
+  estimateArrival: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
+  estimateNote: { color: colors.muted, fontSize: 12, marginTop: 8, lineHeight: 17 },
   estimatingText: { color: colors.muted, fontSize: 13, marginTop: 6, textAlign: 'center' },
   chipsLabel: { color: colors.charcoal, fontSize: 13, fontWeight: '700', marginBottom: 8 },
-  chipsRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  chipsRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
   chip: {
     flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
+    justifyContent: 'center',
     paddingVertical: 12,
+    paddingHorizontal: 4,
     borderRadius: radius.md,
     backgroundColor: colors.surface,
     borderWidth: 1.5,
     borderColor: colors.border,
   },
-  chipActive: { backgroundColor: colors.softGreen, borderColor: colors.green },
-  chipText: { color: colors.charcoal, fontSize: 13, fontWeight: '700' },
+  chipActive: {
+    backgroundColor: colors.mintLight,
+    borderColor: colors.green,
+  },
+  chipIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  chipIconWrapActive: {
+    backgroundColor: colors.surface,
+  },
+  chipText: { color: colors.charcoal, fontSize: 13, fontWeight: '700', textAlign: 'center' },
   chipTextActive: { color: colors.green },
-  chipHint: { color: colors.muted, fontSize: 10, marginTop: 2 },
-  chipHintActive: { color: colors.green },
+  chipTag: { color: colors.muted, fontSize: 10, fontWeight: '600', marginTop: 2, textAlign: 'center' },
+  chipTagActive: { color: colors.green },
+  packageHintCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.mintLight,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.mintBorder,
+  },
+  packageHintText: {
+    color: colors.charcoal,
+    fontSize: 12,
+    lineHeight: 17,
+    flex: 1,
+  },
   valueRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   valuePill: {
     flex: 1,
@@ -919,7 +1040,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   valuePillActive: {
-    backgroundColor: colors.softGreen,
+    backgroundColor: colors.mintLight,
     borderColor: colors.green,
   },
   valuePillText: {
@@ -968,29 +1089,152 @@ const styles = StyleSheet.create({
   changeLink: { color: colors.blue, fontSize: 12, fontWeight: '700' },
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: colors.scrim,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     justifyContent: 'center',
-    padding: 24,
+    padding: 16,
   },
-  gitCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    padding: 24,
-    gap: 12,
-    ...elevation.lg,
-  },
-  gitTitle: { color: colors.charcoal, fontSize: 18, fontWeight: '700' },
-  gitBody: { color: colors.muted, fontSize: 14, lineHeight: 20 },
-  cargoModalLink: { marginTop: -4 },
-  cargoModalLinkText: { color: colors.blue, fontSize: 14, fontWeight: '700' },
-  cargoModalIcon: {
-    width: 48,
-    height: 48,
+  modalCard: {
+    width: '100%',
+    maxWidth: 380,
+    alignSelf: 'center',
+    backgroundColor: '#FFFFFF',
     borderRadius: 24,
-    backgroundColor: colors.softGreen,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.8)',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.16,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 6,
+  },
+  modalTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 4,
+  },
+  modalTitle: {
+    color: colors.charcoal,
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    marginBottom: 6,
+  },
+  modalSub: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 14,
+    fontWeight: '500',
+  },
+  modalCallout: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: radius.md,
+    padding: 12,
+    marginBottom: 12,
+  },
+  modalCalloutText: {
+    color: '#1E40AF',
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '500',
+    flex: 1,
+  },
+  modalCalloutWarning: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: radius.md,
+    padding: 12,
+    marginBottom: 18,
+  },
+  modalCalloutWarningText: {
+    color: '#9A3412',
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '500',
+    flex: 1,
+  },
+  fleetComparisonCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    marginBottom: 18,
+    gap: 4,
+  },
+  fleetCompareItem: {
+    gap: 4,
+  },
+  fleetCompareTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  fleetBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  fleetCompareName: {
+    color: colors.charcoal,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  fleetCompareLimitMuted: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 0,
+  },
+  nodesendPill: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.full,
+    flexShrink: 0,
+  },
+  nodesendPillText: {
+    color: '#16A34A',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  fleetCompareDesc: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  fleetCompareDescActive: {
+    color: '#166534',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '500',
+  },
+  fleetCompareDivider: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginVertical: 8,
   },
   fleetRow: {
     flexDirection: 'row',
@@ -1001,26 +1245,25 @@ const styles = StyleSheet.create({
   fleetCard: {
     flex: 1,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    padding: 12,
+    borderRadius: radius.lg,
+    padding: 14,
     borderWidth: 1.5,
     borderColor: colors.border,
-    ...elevation.sm,
   },
   fleetCardActive: {
     borderColor: colors.green,
-    backgroundColor: colors.softGreen,
+    backgroundColor: colors.mintLight,
   },
   fleetCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    marginBottom: 6,
   },
   fleetIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: colors.bg,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1028,14 +1271,36 @@ const styles = StyleSheet.create({
   fleetIconWrapActive: {
     backgroundColor: colors.surface,
   },
+  radioActive: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioInactive: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
+  },
   fleetTitle: {
     color: colors.charcoal,
-    fontSize: 14,
+    fontSize: 15,
+    fontWeight: '800',
+    marginTop: 4,
+  },
+  fleetCap: {
+    color: colors.green,
+    fontSize: 11,
     fontWeight: '700',
+    marginTop: 2,
   },
   fleetSub: {
     color: colors.muted,
     fontSize: 11,
-    marginTop: 2,
+    marginTop: 1,
   },
 });

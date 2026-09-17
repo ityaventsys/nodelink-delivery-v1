@@ -6,6 +6,8 @@ import { NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import StatusPill from '../../components/StatusPill';
+import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { searchServiceNodes } from '../../lib/serviceNodeSearch';
@@ -140,7 +142,7 @@ export default function SendElsewhereScreen() {
             />
 
             {searching ? (
-              <ActivityIndicator style={{ marginTop: 12 }} size="small" color={colors.green} />
+              <DotLoader color={colors.green} size={8} style={{ marginTop: 16, marginBottom: 8 }} />
             ) : searchError ? (
               <Text style={styles.error}>{searchError}</Text>
             ) : nodes.length === 0 ? (
@@ -167,7 +169,7 @@ export default function SendElsewhereScreen() {
                             color={isSelected ? colors.green : colors.charcoal}
                           />
                         </View>
-                        <View style={{ flex: 1 }}>
+                        <View style={{ flex: 1, gap: 2 }}>
                           <Text style={[styles.nodeName, isSelected && styles.nodeNameActive]}>
                             {node.name}
                           </Text>
@@ -177,12 +179,12 @@ export default function SendElsewhereScreen() {
                             </Text>
                           ) : null}
                           <View style={styles.badgeRow}>
-                            <View style={[styles.riderBadge, hasRiders ? styles.riderBadgeOn : styles.riderBadgeOff]}>
-                              <View style={[styles.dot, hasRiders ? styles.dotOn : styles.dotOff]} />
-                              <Text style={[styles.riderText, hasRiders ? styles.riderTextOn : styles.riderTextOff]}>
-                                {ridersBadgeText(node.rider_count)}
-                              </Text>
-                            </View>
+                            <StatusPill
+                              label={ridersBadgeText(node.rider_count) || (hasRiders ? 'Riders online' : 'No riders')}
+                              variant={hasRiders ? 'green' : 'muted'}
+                              pulse={hasRiders}
+                              size="sm"
+                            />
                           </View>
                         </View>
                       </View>
@@ -242,110 +244,98 @@ export default function SendElsewhereScreen() {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.bg },
-  scroll: { padding: 20, paddingBottom: 48, gap: 10 },
-  header: { marginBottom: 6 },
-  title: { fontSize: 24, fontWeight: '800', color: colors.charcoal, letterSpacing: -0.3 },
-  hint: { color: colors.muted, fontSize: 13, marginTop: 4, lineHeight: 18 },
+  scroll: { padding: 16, paddingBottom: 40, gap: 8 },
+  header: { marginBottom: 2 },
+  title: { fontSize: 19, fontWeight: '800', color: colors.charcoal, letterSpacing: -0.3 },
+  hint: { color: colors.muted, fontSize: 12.5, marginTop: 2, lineHeight: 17 },
   sectionLabel: {
     color: colors.muted,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.6,
   },
-  spacingTop: { marginTop: 16 },
-  stateRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  spacingTop: { marginTop: 10 },
+  stateRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
   statePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: radius.md,
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.full,
     backgroundColor: colors.surface,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: colors.border,
   },
   statePillActive: {
     borderColor: colors.green,
-    backgroundColor: colors.softGreen,
+    backgroundColor: '#F0FDF4',
   },
-  statePillText: { color: colors.charcoal, fontSize: 13, fontWeight: '600' },
+  statePillText: { color: colors.charcoal, fontSize: 12, fontWeight: '600' },
   statePillTextActive: { color: colors.green, fontWeight: '700' },
   emptyCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    padding: 24,
+    borderRadius: 14,
+    padding: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    marginTop: 8,
+    gap: 6,
+    marginTop: 6,
     borderWidth: 1,
-    borderColor: colors.borderLight,
+    borderColor: colors.border,
   },
-  emptyText: { color: colors.muted, fontSize: 13 },
-  nodeList: { gap: 10, marginTop: 8 },
+  emptyText: { color: colors.muted, fontSize: 12 },
+  nodeList: { gap: 8, marginTop: 6 },
   nodeCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
   },
   nodeCardActive: {
     borderColor: colors.green,
-    backgroundColor: colors.softGreen,
+    backgroundColor: '#F0FDF4',
   },
   nodeLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     flex: 1,
   },
   nodeIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: colors.bg,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F8FAFC',
     alignItems: 'center',
     justifyContent: 'center',
   },
   nodeIconWrapActive: {
-    backgroundColor: colors.surface,
+    backgroundColor: '#DCFCE7',
   },
-  nodeName: { color: colors.charcoal, fontSize: 15, fontWeight: '700' },
+  nodeName: { color: colors.charcoal, fontSize: 13.5, fontWeight: '700' },
   nodeNameActive: { color: colors.charcoal },
-  nodeAddress: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  badgeRow: { flexDirection: 'row', marginTop: 6 },
-  riderBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.full,
-  },
-  riderBadgeOn: { backgroundColor: colors.softGreen },
-  riderBadgeOff: { backgroundColor: colors.bg },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  dotOn: { backgroundColor: colors.green },
-  dotOff: { backgroundColor: colors.muted },
-  riderText: { fontSize: 11, fontWeight: '700' },
-  riderTextOn: { color: colors.green },
-  riderTextOff: { color: colors.muted },
+  nodeAddress: { color: colors.muted, fontSize: 11, marginTop: 1 },
+  badgeRow: { flexDirection: 'row', marginTop: 4 },
   radioEmpty: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     borderWidth: 1.5,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
   },
   contactSection: {
-    marginTop: 10,
-    gap: 8,
+    marginTop: 8,
+    gap: 6,
   },
-  error: { color: colors.orange, fontSize: 13, marginTop: 4 },
+  error: { color: colors.orange, fontSize: 12, marginTop: 4 },
 });

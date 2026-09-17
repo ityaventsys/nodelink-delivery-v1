@@ -22,6 +22,8 @@ import { useToast } from '../../lib/toast';
 import Field from '../../components/Field';
 import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
+import StatusPill from '../../components/StatusPill';
+import DotLoader from '../../components/DotLoader';
 
 // How often to retry match_rider_to_order for an unassigned order while this
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
@@ -46,6 +48,34 @@ const NIGERIA_WIDE_REGION = {
 // shown in place of the masked UUID.
 const ORDER_COLUMNS =
   'id, reference, status, assigned_rider_id, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, receiver_phone, created_at';
+
+const MILESTONE_META = {
+  created: {
+    icon: 'document-text',
+    label: 'Order Placed',
+    detail: 'Order received and matching with nearest node courier',
+  },
+  assigned: {
+    icon: 'person',
+    label: 'Rider Assigned',
+    detail: 'Courier accepted and heading to pickup location',
+  },
+  picked_up: {
+    icon: 'cube',
+    label: 'Package Picked Up',
+    detail: 'Package verified and secured in transit bag',
+  },
+  in_transit: {
+    icon: 'bicycle',
+    label: 'In Transit',
+    detail: 'Courier en route to recipient destination',
+  },
+  delivered: {
+    icon: 'checkmark-circle',
+    label: 'Delivered',
+    detail: 'Package handed over and recipient verified',
+  },
+};
 
 export default function TrackOrderScreen() {
   const { orderId: initialOrderId } = useLocalSearchParams();
@@ -398,12 +428,22 @@ export default function TrackOrderScreen() {
               pinColor={colors.green}
             />
             {routeCoords.length >= 2 ? (
-              <Polyline
-                coordinates={routeCoords}
-                strokeColor={colors.green}
-                strokeWidth={4}
-                {...(routeIsFallback ? { lineDashPattern: [8, 8] } : {})}
-              />
+              <>
+                <Polyline
+                  coordinates={routeCoords}
+                  strokeColor="rgba(16, 185, 129, 0.35)"
+                  strokeWidth={8}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+                <Polyline
+                  coordinates={routeCoords}
+                  strokeColor="#10B981"
+                  strokeWidth={4.5}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              </>
             ) : null}
             {riderLocation ? (
               <Marker
@@ -431,20 +471,18 @@ export default function TrackOrderScreen() {
         ) : null}
 
         <View style={styles.banner}>
-          <View style={[styles.liveIndicator, isTerminal ? styles.liveTerminal : styles.liveActive]}>
-            <View style={[styles.livePulse, isTerminal ? styles.pulseTerminal : styles.pulseActive]} />
-          </View>
           <View style={styles.bannerCol}>
             <View style={styles.bannerRefRow}>
               <Text style={styles.liveText} numberOfLines={1}>
                 {selected ? orderLabel(selected) : 'No order selected'}
               </Text>
               {selected ? (
-                <View style={[styles.statusPill, isTerminal ? styles.statusPillTerminal : styles.statusPillActive]}>
-                  <Text style={[styles.statusPillText, isTerminal ? styles.statusPillTextTerminal : styles.statusPillTextActive]}>
-                    {ORDER_STATUS_LABELS[status] || status}
-                  </Text>
-                </View>
+                <StatusPill
+                  label={ORDER_STATUS_LABELS[status] || status}
+                  variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
+                  pulse={!isTerminal && status !== 'delivered'}
+                  size="sm"
+                />
               ) : null}
             </View>
             {selected?.created_at ? (
@@ -453,7 +491,7 @@ export default function TrackOrderScreen() {
           </View>
         </View>
 
-        {loadingOrders ? <ActivityIndicator style={{ marginBottom: 16 }} color={colors.green} /> : null}
+        {loadingOrders ? <DotLoader color={colors.green} size={8} style={{ marginBottom: 16 }} /> : null}
         {ordersError ? <Text style={styles.errorText}>{ordersError}</Text> : null}
         {!loadingOrders && !ordersError && orders.length === 0 ? (
           <Text style={styles.emptyText}>
@@ -469,7 +507,11 @@ export default function TrackOrderScreen() {
               onPress={() =>
                 router.push({
                   pathname: '/(main)/rider-chat',
-                  params: { orderId: selected.id },
+                  params: {
+                    orderId: selected.id,
+                    orderStatus: selected.status,
+                    closed: (selected.status === 'delivered' || !isActiveDelivery(selected.status)) ? '1' : '0',
+                  },
                 })
               }
             >
@@ -603,49 +645,81 @@ export default function TrackOrderScreen() {
           </View>
         ) : selected ? (
           <View style={styles.timelineCard}>
-            <Text style={styles.timelineTitle}>TRIP STATUS</Text>
-            {ORDER_STATUSES.map((s, i) => {
-              const done = currentIndex >= 0 && i < currentIndex;
-              const on = s === status;
-              return (
-                <View key={s} style={styles.step}>
-                  {i < ORDER_STATUSES.length - 1 ? (
-                    <View style={[styles.rail, (done || on) && styles.railOn]} />
-                  ) : null}
-                  <View style={styles.dotSlot}>
-                    {done ? (
-                      <View style={styles.dotDone}>
-                        <Ionicons name="checkmark" size={11} color={colors.white} />
+            <View style={styles.timelineHeader}>
+              <Text style={styles.timelineTitle}>TRIP PROGRESS</Text>
+              <StatusPill
+                label={ORDER_STATUS_LABELS[status] || status}
+                variant={status === 'delivered' ? 'green' : 'orange'}
+                pulse={status !== 'delivered'}
+                size="sm"
+              />
+            </View>
+
+            {/* Clean horizontal milestone stepper matching rider OrderStepper */}
+            <View style={styles.stepperRow}>
+              {['assigned', 'picked_up', 'in_transit', 'delivered'].map((stepKey, idx, arr) => {
+                const stepOrder = ['created', 'assigned', 'picked_up', 'in_transit', 'delivered'];
+                const stepIdx = stepOrder.indexOf(stepKey);
+                const isDelivered = status === 'delivered';
+                const done = isDelivered ? true : currentIndex > stepIdx;
+                const isCurrent = !isDelivered && currentIndex === stepIdx;
+                const isLast = idx === arr.length - 1;
+                const labels = {
+                  assigned: 'Accepted',
+                  picked_up: 'Picked Up',
+                  in_transit: 'In Transit',
+                  delivered: 'Delivered',
+                };
+                return (
+                  <View key={stepKey} style={styles.stepperStep}>
+                    <View style={styles.stepperCol}>
+                      <View
+                        style={[
+                          styles.stepperCircle,
+                          done && styles.stepperCircleDone,
+                          isCurrent && styles.stepperCircleCurrent,
+                        ]}
+                      >
+                        {done ? (
+                          <Ionicons name="checkmark" size={11} color="#FFFFFF" />
+                        ) : isCurrent ? (
+                          <View style={styles.stepperDot} />
+                        ) : null}
                       </View>
-                    ) : on ? (
-                      <View style={styles.dotCurrentOuter}>
-                        <View style={styles.dotCurrentInner} />
-                      </View>
-                    ) : (
-                      <View style={styles.dotPending} />
+                      <Text
+                        style={[
+                          styles.stepperLabel,
+                          (done || isCurrent) && styles.stepperLabelActive,
+                          isCurrent && styles.stepperLabelCurrent,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {labels[stepKey]}
+                      </Text>
+                    </View>
+                    {!isLast && (
+                      <View
+                        style={[styles.stepperLine, (done || isCurrent) && styles.stepperLineDone]}
+                      />
                     )}
                   </View>
-                  <View style={styles.stepInfo}>
-                    <Text style={[styles.label, on && styles.labelOn, done && styles.labelDone]}>
-                      {ORDER_STATUS_LABELS[s]}
-                    </Text>
-                    {on ? (
-                      <Text style={styles.stepDetail}>
-                        {s === 'created'
-                          ? 'Locating nearest available rider at node'
-                          : s === 'assigned'
-                          ? 'Rider assigned to pickup node'
-                          : s === 'picked_up'
-                          ? 'Package collected from sender'
-                          : s === 'in_transit'
-                          ? 'Rider is on the way to destination'
-                          : ''}
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-              );
-            })}
+                );
+              })}
+            </View>
+
+            {/* Active milestone callout */}
+            {MILESTONE_META[status]?.detail ? (
+              <View style={styles.activeMilestoneBox}>
+                <Ionicons
+                  name={MILESTONE_META[status]?.icon || 'information-circle'}
+                  size={15}
+                  color={colors.green}
+                />
+                <Text style={styles.activeMilestoneText}>
+                  {MILESTONE_META[status].detail}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -655,7 +729,11 @@ export default function TrackOrderScreen() {
             onPress={() =>
               router.push({
                 pathname: '/(main)/rider-chat',
-                params: { orderId: selected.id, closed: '1' },
+                params: {
+                  orderId: selected.id,
+                  orderStatus: selected.status,
+                  closed: '1',
+                },
               })
             }
           >
@@ -733,16 +811,17 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   banner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   bannerCol: { flex: 1 },
   bannerRefRow: {
@@ -751,30 +830,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  liveIndicator: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  liveActive: { backgroundColor: colors.softGreen },
-  liveTerminal: { backgroundColor: colors.softOrange },
-  livePulse: { width: 10, height: 10, borderRadius: 5 },
-  pulseActive: { backgroundColor: colors.green },
-  pulseTerminal: { backgroundColor: colors.orange },
-  liveText: { color: colors.charcoal, fontSize: 16, fontWeight: '700', flex: 1 },
-  statusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.full,
-  },
-  statusPillActive: { backgroundColor: colors.softGreen },
-  statusPillTerminal: { backgroundColor: colors.softOrange },
-  statusPillText: { fontSize: 11, fontWeight: '700' },
-  statusPillTextActive: { color: colors.green },
-  statusPillTextTerminal: { color: colors.orange },
-  bannerSub: { color: colors.muted, fontSize: 12, marginTop: 4 },
+  liveText: { color: colors.charcoal, fontSize: 16, fontWeight: '800', flex: 1 },
+  bannerSub: { color: colors.muted, fontSize: 12, marginTop: 4, fontWeight: '500' },
   contactRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
   contactBtnMessage: {
     flex: 1,
@@ -782,34 +839,40 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: colors.softGreen,
-    borderRadius: radius.md,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
     paddingVertical: 13,
     borderWidth: 1,
-    borderColor: 'transparent',
+    borderColor: '#86EFAC',
   },
-  contactBtnTextMessage: { color: colors.green, fontSize: 14, fontWeight: '700' },
+  contactBtnTextMessage: { color: '#16A34A', fontSize: 14, fontWeight: '700' },
   contactBtnCall: {
     flex: 1,
-    backgroundColor: colors.softBlue,
-    borderRadius: radius.md,
+    backgroundColor: '#EFF6FF',
+    borderRadius: radius.full,
     paddingVertical: 13,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
   cancelBtn: {
     alignItems: 'center',
-    backgroundColor: colors.softDanger,
+    backgroundColor: '#FEECEC',
     borderRadius: radius.md,
     paddingVertical: 12,
   },
   cancelBtnText: { color: colors.danger, fontSize: 13, fontWeight: '700' },
   phoneCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   cardHeaderLeft: {
     flexDirection: 'row',
@@ -821,11 +884,13 @@ const styles = StyleSheet.create({
   phoneValue: { color: colors.charcoal, fontSize: 15, fontWeight: '700', marginTop: 6 },
   editBtn: {
     paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radius.xs,
-    backgroundColor: colors.softBlue,
+    paddingVertical: 3,
+    borderRadius: radius.full,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
-  editBtnText: { color: colors.blue, fontSize: 12, fontWeight: '700' },
+  editBtnText: { color: colors.blue, fontSize: 11, fontWeight: '700' },
   phoneActions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -842,13 +907,12 @@ const styles = StyleSheet.create({
   },
   saveBtnText: { color: colors.white, fontSize: 13, fontWeight: '700' },
   pinCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: 16,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.xl,
+    padding: 18,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: '#86EFAC',
   },
   pinHeader: {
     flexDirection: 'row',
@@ -857,17 +921,17 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   pinShieldBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: colors.softGreen,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#DCFCE7',
     alignItems: 'center',
     justifyContent: 'center',
   },
   pinHeaderTitle: {
-    color: colors.charcoal,
+    color: '#166534',
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pinText: { color: colors.charcoal, fontSize: 13, lineHeight: 19 },
@@ -875,14 +939,14 @@ const styles = StyleSheet.create({
   pinTextError: { color: colors.orange, fontSize: 13, lineHeight: 19, marginTop: 4 },
   pinActionBtn: {
     alignSelf: 'flex-start',
-    backgroundColor: colors.softGreen,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radius.sm,
+    backgroundColor: colors.green,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radius.md,
     marginTop: 10,
   },
   pinActionBtnText: {
-    color: colors.green,
+    color: colors.white,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -908,27 +972,143 @@ const styles = StyleSheet.create({
   terminalText: { color: colors.orange, fontSize: 16, fontWeight: '700' },
   timelineCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: 18,
+    borderRadius: radius.xl,
+    padding: 20,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  timelineHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
   },
   timelineTitle: {
     color: colors.muted,
     ...typography.label,
     fontSize: 11,
     letterSpacing: 0.8,
-    marginBottom: 16,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  stepperStep: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    position: 'relative',
+  },
+  stepperCol: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  stepperCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperCircleDone: {
+    backgroundColor: '#10B981',
+    borderColor: '#10B981',
+  },
+  stepperCircleCurrent: {
+    borderColor: colors.orange,
+    backgroundColor: '#FFFFFF',
+  },
+  stepperDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.orange,
+  },
+  stepperLabel: {
+    marginTop: 4,
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#94A3B8',
+    textAlign: 'center',
+  },
+  stepperLabelActive: {
+    color: colors.charcoal,
+    fontWeight: '700',
+  },
+  stepperLabelCurrent: {
+    color: colors.orange,
+    fontWeight: '700',
+  },
+  stepperLine: {
+    position: 'absolute',
+    top: 10,
+    left: '52%',
+    right: -4,
+    height: 2,
+    backgroundColor: '#E2E8F0',
+  },
+  stepperLineDone: {
+    backgroundColor: '#10B981',
+  },
+  activeMilestoneBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 12,
+  },
+  activeMilestoneText: {
+    color: '#166534',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    flex: 1,
   },
   step: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', marginBottom: 20 },
+  stepActive: {
+    backgroundColor: 'transparent',
+  },
+  stepTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  activePill: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.full,
+  },
+  activePillText: {
+    color: '#EA580C',
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
   rail: {
     position: 'absolute',
     left: 10,
     top: 22,
     width: 2,
     bottom: -16,
-    backgroundColor: colors.borderLight,
+    backgroundColor: colors.border,
   },
   railOn: { backgroundColor: colors.green },
   dotSlot: {
@@ -950,7 +1130,9 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: colors.softGreen,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 2,
+    borderColor: '#86EFAC',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -965,35 +1147,42 @@ const styles = StyleSheet.create({
     height: 12,
     borderRadius: 6,
     borderWidth: 2,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     backgroundColor: colors.surface,
   },
   stepInfo: {
     flex: 1,
     paddingTop: 1,
   },
-  label: { color: colors.muted, fontSize: 15, fontWeight: '500' },
-  labelOn: { color: colors.charcoal, fontWeight: '700' },
-  labelDone: { color: colors.charcoal, fontWeight: '600' },
+  label: { color: colors.muted, fontSize: 15, fontWeight: '600' },
+  labelOn: { color: colors.charcoal, fontWeight: '800' },
+  labelDone: { color: colors.charcoal, fontWeight: '700' },
   stepDetail: {
     color: colors.muted,
     fontSize: 12,
     marginTop: 2,
     lineHeight: 16,
+    fontWeight: '500',
+  },
+  stepDetailDone: {
+    color: '#64748B',
   },
   riderChatBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 12,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    marginTop: 12,
+    borderRadius: radius.xl,
+    padding: 16,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    gap: 10,
-    ...elevation.sm,
+    borderColor: colors.border,
+    marginTop: 8,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
-  riderChatText: { flex: 1, color: colors.charcoal, fontSize: 14, fontWeight: '600' },
+  riderChatText: { flex: 1, color: colors.charcoal, fontSize: 14, fontWeight: '700' },
   riderChatTextMuted: { color: colors.muted },
 });

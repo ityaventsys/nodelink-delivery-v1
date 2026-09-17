@@ -1,108 +1,203 @@
-import { useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet, Text, Easing } from 'react-native';
-import NetInfo from '@react-native-community/netinfo';
-import { colors } from '@nodelink/shared';
-
-// Moniepoint-style connectivity bar, pinned to the very bottom of the
-// screen, mounted once in app/_layout.js so it's visible over whichever
-// screen is on top. Red and persistent while offline; on reconnect it
-// flips to green for a beat, then slides away on its own. Never shown at
-// all if the connection never actually drops during the session.
-const RED = '#E12D39';
-const RECONNECTED_VISIBLE_MS = 2000;
-const ANIM_MS = 250;
-const HIDDEN_OFFSET = 48;
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, Animated, Pressable } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNetworkStatus } from '../lib/network';
 
 export default function NetworkStatusBar() {
-  const [mounted, setMounted] = useState(false);
-  const [status, setStatus] = useState('offline'); // 'offline' | 'online'
-  const translateY = useRef(new Animated.Value(HIDDEN_OFFSET)).current;
-  const wasOfflineRef = useRef(false);
+  const { isOnline, checkNow } = useNetworkStatus();
+  const insets = useSafeAreaInsets();
+
+  // Status can be: 'hidden' | 'offline' | 'restored'
+  const [status, setStatus] = useState('hidden');
+  const prevOnlineRef = useRef(isOnline);
   const hideTimerRef = useRef(null);
+  const slideAnim = useRef(new Animated.Value(140)).current; // 140 is below screen
 
   useEffect(() => {
-    function slideIn() {
-      Animated.timing(translateY, {
+    const wasOnline = prevOnlineRef.current;
+    prevOnlineRef.current = isOnline;
+
+    if (!isOnline) {
+      // 1. Connection dropped: show red offline banner with striked-out wifi
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      setStatus('offline');
+
+      Animated.spring(slideAnim, {
         toValue: 0,
-        duration: ANIM_MS,
-        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
+        bounciness: 4,
+        speed: 12,
       }).start();
-    }
+    } else if (wasOnline === false && isOnline === true) {
+      // 2. Connection restored: show green banner with active wifi
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+      }
+      setStatus('restored');
 
-    function slideOut() {
-      Animated.timing(translateY, {
-        toValue: HIDDEN_OFFSET,
-        duration: ANIM_MS,
-        easing: Easing.in(Easing.ease),
+      Animated.spring(slideAnim, {
+        toValue: 0,
         useNativeDriver: true,
-      }).start(() => setMounted(false));
+        bounciness: 4,
+        speed: 12,
+      }).start();
+
+      // Keep green banner visible for 3 seconds, then smoothly slide down and unmount
+      hideTimerRef.current = setTimeout(() => {
+        Animated.timing(slideAnim, {
+          toValue: 140,
+          duration: 350,
+          useNativeDriver: true,
+        }).start(() => {
+          setStatus('hidden');
+        });
+      }, 3000);
     }
+  }, [isOnline, slideAnim]);
 
-    function handle(state) {
-      const online = state.isConnected && state.isInternetReachable !== false;
-
-      if (!online) {
-        wasOfflineRef.current = true;
-        if (hideTimerRef.current) {
-          clearTimeout(hideTimerRef.current);
-          hideTimerRef.current = null;
-        }
-        setStatus('offline');
-        setMounted(true);
-        slideIn();
-        return;
-      }
-
-      // Back online — only show anything if we were actually offline first;
-      // a normal launch with a healthy connection stays silent.
-      if (wasOfflineRef.current) {
-        wasOfflineRef.current = false;
-        setStatus('online');
-        setMounted(true);
-        slideIn();
-        hideTimerRef.current = setTimeout(slideOut, RECONNECTED_VISIBLE_MS);
-      }
-    }
-
-    NetInfo.fetch().then(handle);
-    const unsubscribe = NetInfo.addEventListener(handle);
+  useEffect(() => {
     return () => {
-      unsubscribe();
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!mounted) return null;
+  if (status === 'hidden') return null;
+
+  const isOffline = status === 'offline';
+  const bottomOffset = Math.max(insets.bottom, 10) + 12;
 
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[
-        styles.bar,
-        { backgroundColor: status === 'offline' ? RED : colors.green },
-        { transform: [{ translateY }] },
-      ]}
-    >
-      <Text style={styles.text}>
-        {status === 'offline' ? 'No internet connection' : 'Back online'}
-      </Text>
-    </Animated.View>
+    <View pointerEvents="box-none" style={[styles.container, { bottom: bottomOffset }]}>
+      <Animated.View
+        style={[
+          styles.banner,
+          isOffline ? styles.bannerOffline : styles.bannerRestored,
+          { transform: [{ translateY: slideAnim }] },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            if (isOffline) {
+              checkNow();
+            }
+          }}
+          style={({ pressed }) => [styles.bannerInner, pressed && styles.bannerPressed]}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
+          accessibilityLabel={isOffline ? 'No internet connection' : 'Internet restored'}
+        >
+          {/* Left Icon: striked wifi for offline, normal wifi for restored */}
+          <View style={[styles.iconCircle, isOffline ? styles.iconCircleOffline : styles.iconCircleRestored]}>
+            <Feather
+              name={isOffline ? 'wifi-off' : 'wifi'}
+              size={16}
+              color="#FFFFFF"
+            />
+          </View>
+
+          {/* Text Information */}
+          <View style={styles.textCol}>
+            <Text style={styles.titleText}>
+              {isOffline ? 'No internet connection' : 'Internet restored'}
+            </Text>
+            {isOffline ? (
+              <Text style={styles.subText}>Reconnecting automatically…</Text>
+            ) : null}
+          </View>
+
+          {/* Right Status Dot or Tap Hint */}
+          {isOffline ? (
+            <View style={styles.pulseDotWrap}>
+              <View style={styles.pulseDot} />
+            </View>
+          ) : (
+            <Feather name="check" size={16} color="#FFFFFF" style={{ opacity: 0.9 }} />
+          )}
+        </Pressable>
+      </Animated.View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  bar: {
+  container: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 99999,
+  },
+  banner: {
+    width: '100%',
+    maxWidth: 380,
+    borderRadius: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 12,
+  },
+  bannerOffline: {
+    backgroundColor: '#DC2626', // Vibrant Red
+  },
+  bannerRestored: {
+    backgroundColor: '#10B981', // Vibrant Green
+  },
+  bannerInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingVertical: 10,
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  bannerPressed: {
+    opacity: 0.88,
+  },
+  iconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 999,
-    elevation: 999,
   },
-  text: { color: colors.white, fontSize: 13, fontWeight: '600' },
+  iconCircleOffline: {
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+  },
+  iconCircleRestored: {
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+  },
+  textCol: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  titleText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
+  },
+  subText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.88)',
+    marginTop: 1,
+  },
+  pulseDotWrap: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pulseDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#FFFFFF',
+  },
 });

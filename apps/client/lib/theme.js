@@ -31,6 +31,8 @@ export const colors = {
   muted: '#64748B',
   subtle: '#94A3B8',
   softGreen: '#00875114',
+  mintLight: '#F0FDF4',
+  mintBorder: '#86EFAC',
   softBlue: '#0066FF14',
   softOrange: '#FF6B0014',
   softDanger: '#FEECEC',

@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable } from '
 import { Stack, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
+import StatusPill from '../../components/StatusPill';
 import { supabase } from '../../lib/supabaseClient';
 import { orderLabel, formatCreated } from '../../lib/orderFormatting';
 import { formatRbtDuration } from '../../lib/deliveryOptions';
@@ -10,25 +11,10 @@ import { formatRbtDuration } from '../../lib/deliveryOptions';
 const HISTORY_STATUSES = ['delivered', 'cancelled', 'failed'];
 const ORDER_COLUMNS = 'id, reference, status, dropoff_label, created_at, updated_at';
 
-const STATUS_CONFIG = {
-  delivered: {
-    label: 'Delivered',
-    color: colors.green,
-    bg: colors.softGreen,
-    icon: 'checkmark-circle',
-  },
-  failed: {
-    label: 'Failed',
-    color: colors.orange,
-    bg: colors.softOrange,
-    icon: 'alert-circle',
-  },
-  cancelled: {
-    label: 'Cancelled',
-    color: colors.orange,
-    bg: colors.softOrange,
-    icon: 'close-circle',
-  },
+const STATUS_VARIANT = {
+  delivered: 'green',
+  failed: 'orange',
+  cancelled: 'orange',
 };
 
 function durationBetween(startIso, endIso) {
@@ -97,12 +83,7 @@ export default function OrderHistoryScreen() {
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
           renderItem={({ item }) => {
-            const config = STATUS_CONFIG[item.status] || {
-              label: item.status,
-              color: colors.muted,
-              bg: colors.softGray,
-              icon: 'time-outline',
-            };
+            const variant = STATUS_VARIANT[item.status] || 'muted';
             const duration = durationBetween(item.created_at, item.updated_at);
 
             return (
@@ -121,12 +102,11 @@ export default function OrderHistoryScreen() {
                       {formatCreated(item.created_at)}
                     </Text>
                   </View>
-                  <View style={[styles.statusBadge, { backgroundColor: config.bg }]}>
-                    <Ionicons name={config.icon} size={14} color={config.color} />
-                    <Text style={[styles.statusText, { color: config.color }]}>
-                      {config.label}
-                    </Text>
-                  </View>
+                  <StatusPill
+                    label={item.status.toUpperCase()}
+                    variant={variant}
+                    size="sm"
+                  />
                 </View>
 
                 {item.dropoff_label ? (
@@ -201,14 +181,18 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: 16,
     borderWidth: 1,
-    borderColor: colors.borderLight,
-    ...elevation.sm,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   cardPressed: {
-    opacity: 0.9,
+    backgroundColor: '#F8FAFC',
     transform: [{ scale: 0.99 }],
   },
   cardHeader: {
@@ -223,24 +207,13 @@ const styles = StyleSheet.create({
   orderRef: {
     color: colors.charcoal,
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   orderDate: {
     color: colors.muted,
     fontSize: 12,
     marginTop: 3,
-  },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.full,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   routeRow: {
     flexDirection: 'row',
@@ -255,6 +228,7 @@ const styles = StyleSheet.create({
     color: colors.charcoal,
     fontSize: 13,
     lineHeight: 18,
+    fontWeight: '500',
     flex: 1,
   },
   cardFooter: {
@@ -267,20 +241,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.softGray,
-    paddingHorizontal: 8,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: radius.xs,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   durationText: {
     color: colors.muted,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   viewDetailRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
   },
   viewDetailText: {
     color: colors.blue,

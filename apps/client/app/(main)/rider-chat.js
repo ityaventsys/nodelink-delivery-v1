@@ -3,6 +3,9 @@ import { useLocalSearchParams } from 'expo-router';
 import ChatThread from '../../components/ChatThread';
 import { openRiderThread, useChatThread } from '../../lib/chat';
 import { fetchAssignedRider } from '../../lib/calls';
+import { supabase } from '../../lib/supabaseClient';
+import { useCall } from '../../lib/callContext';
+import { canCallOnOrder } from '../../components/CallButton';
 
 const STARTERS = [
   "Hi, I'm the sender for this order.",
@@ -11,24 +14,50 @@ const STARTERS = [
   'The package is ready for pickup.',
 ];
 
-// Customer ↔ rider chat for one order (portal migration 0036). Same engine as
-// the node-agent chat — `openRiderThread` → `chat_open_rider_thread`, then
-// `useChatThread` handles history / realtime / send.
-//
-// Reached from Track two ways:
-//   - active delivery → "Message your rider" (full read/write)
-//   - finished delivery, ≤ 7 days → "View conversation" with `closed=1` (the
-//     transcript is still readable but every write RPC rejects it, so the
-//     composer is hidden). After the 7-day purge (0037) the RPC raises
-//     "no longer available" and ChatThread shows that as an error.
+// Customer ↔ rider chat for one order (portal migration 0036).
+// Automatically enforces view-only mode when delivery is delivered, cancelled,
+// or marked closed.
 export default function RiderChatScreen() {
-  const { orderId, closed: closedParam, riderName: riderNameParam } = useLocalSearchParams();
-  const closed = closedParam === '1';
+  const {
+    orderId,
+    closed: closedParam,
+    orderStatus: orderStatusParam,
+    riderName: riderNameParam,
+  } = useLocalSearchParams();
+  const [order, setOrder] = useState(null);
   const [riderName, setRiderName] = useState(riderNameParam || null);
+  const { startCall } = useCall();
+
+  const currentStatus = order?.status || orderStatusParam;
+  const isDeliveryDone =
+    currentStatus === 'delivered' ||
+    currentStatus === 'cancelled' ||
+    currentStatus === 'failed';
+  const isClosed =
+    closedParam === '1' ||
+    closedParam === 'true' ||
+    Boolean(isDeliveryDone);
+
+  // Load order status to enforce view-only lock for delivered/terminal orders
+  useEffect(() => {
+    if (!orderId) return;
+    let cancelled = false;
+    supabase
+      .from('orders')
+      .select('id, status, assigned_rider_id')
+      .eq('id', orderId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled && data) {
+          setOrder(data);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId]);
 
   // Real rider name for the incoming bubbles (Track doesn't pass one).
-  // `order_assigned_rider` only returns a row while the order is active, so
-  // this fills in for live deliveries and silently no-ops for closed ones.
   useEffect(() => {
     if (!orderId || riderNameParam) return;
     let cancelled = false;
@@ -43,25 +72,34 @@ export default function RiderChatScreen() {
   const open = useCallback(
     () =>
       orderId
-        ? openRiderThread(orderId, { closed })
+        ? openRiderThread(orderId, { closed: isClosed })
         : Promise.resolve({ thread: null, error: 'No order selected.' }),
-    [orderId, closed]
+    [orderId, isClosed]
   );
 
   const chat = useChatThread(open);
 
+  const handleCall =
+    !isClosed && order && canCallOnOrder(order)
+      ? () => startCall(order)
+      : undefined;
+
   return (
     <ChatThread
-      title={closed ? 'Conversation with rider' : 'Message your rider'}
-      incomingLabel={riderName || 'Rider'}
-      emptyText={
-        closed
-          ? 'No messages were exchanged on this delivery.'
-          : 'Say hello to your rider — messages appear here in real time.'
-      }
-      starters={STARTERS}
-      closedNote="This delivery is complete. You can read the conversation but can't send new messages."
       {...chat}
+      peerTitle={riderName || 'Your Courier'}
+      peerSubtitle={isClosed ? 'Delivery completed · View-only' : 'Live Delivery Chat · Active'}
+      peerRole="COURIER"
+      onCall={handleCall}
+      incomingLabel={riderName || 'Courier'}
+      emptyText={
+        isClosed
+          ? 'No messages were exchanged on this delivery.'
+          : 'Say hello to your courier — messages appear here in real time.'
+      }
+      starters={isClosed ? [] : STARTERS}
+      closed={isClosed || Boolean(chat.closed)}
+      closedNote="This delivery is complete. You can read the conversation but can't send new messages."
     />
   );
 }

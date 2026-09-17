@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import LogoMark from '../../components/LogoMark';
 import ProfileIcon from '../../components/ProfileIcon';
+import StatusPill from '../../components/StatusPill';
 import { requestAppPermissions } from '../../lib/permissions';
 import { initPush } from '../../lib/push';
 import { useOrderDraft } from '../../lib/orderDraft';
@@ -35,7 +36,7 @@ export default function HomeScreen() {
 
         <View style={styles.headerBlock}>
           <Text style={styles.hello}>Where should it go?</Text>
-          <Text style={styles.lead}>Reliable delivery from NodeLink service nodes.</Text>
+          <Text style={styles.lead}>Fast, tracked delivery from NodeLink service nodes.</Text>
         </View>
 
         {/* Primary Hero Card */}
@@ -48,12 +49,23 @@ export default function HomeScreen() {
         >
           <View style={styles.primaryRow}>
             <View style={styles.flex}>
-              <View style={styles.kickerPill}>
-                <Text style={styles.primaryKicker}>SEND PACKAGE</Text>
+              <View style={styles.kickerRow}>
+                <View style={styles.kickerPill}>
+                  <Text style={styles.primaryKicker}>SEND PACKAGE</Text>
+                </View>
+                <View style={styles.fleetTag}>
+                  <Ionicons name="bicycle" size={11} color="rgba(255,255,255,0.9)" />
+                  <Text style={styles.fleetTagText}>Bike</Text>
+                  <Text style={styles.fleetTagDot}>•</Text>
+                  <Ionicons name="car" size={11} color="rgba(255,255,255,0.9)" />
+                  <Text style={styles.fleetTagText}>Nodesend</Text>
+                </View>
               </View>
+
               <Text style={styles.primaryTitle}>Send a package</Text>
-              <Text style={styles.primarySub}>Dispatch bike or van from your nearest service node</Text>
+              <Text style={styles.primarySub}>Dispatch a bike or van from your nearest service node</Text>
             </View>
+
             <View style={styles.primaryArrow}>
               <Ionicons name="arrow-forward" size={20} color={colors.green} />
             </View>
@@ -71,7 +83,7 @@ export default function HomeScreen() {
               router.push('/(main)/send-elsewhere');
             }}
           >
-            <View style={[styles.iconBadge, { backgroundColor: colors.softOrange }]}>
+            <View style={[styles.iconBadge, { backgroundColor: '#FFF7ED' }]}>
               <Ionicons name="cube-outline" size={22} color={colors.orange} />
             </View>
             <View style={styles.flex}>
@@ -85,16 +97,13 @@ export default function HomeScreen() {
             style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
             onPress={() => router.push('/(main)/track-order')}
           >
-            <View style={[styles.iconBadge, { backgroundColor: colors.softBlue }]}>
+            <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
               <Ionicons name="navigate-outline" size={22} color={colors.blue} />
-              <View style={styles.liveDotBadge} />
             </View>
             <View style={styles.flex}>
               <View style={styles.titleWithTag}>
                 <Text style={styles.secondaryTitle}>Track an order</Text>
-                <View style={styles.liveTag}>
-                  <Text style={styles.liveTagText}>LIVE</Text>
-                </View>
+                <StatusPill label="LIVE" variant="blue" pulse size="sm" />
               </View>
               <Text style={styles.secondarySub}>Real-time GPS status and rider location</Text>
             </View>
@@ -105,7 +114,7 @@ export default function HomeScreen() {
             style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
             onPress={() => router.push('/(main)/contact-agent')}
           >
-            <View style={[styles.iconBadge, { backgroundColor: colors.softGreen }]}>
+            <View style={[styles.iconBadge, { backgroundColor: '#F0FDF4' }]}>
               <Ionicons name="chatbubbles-outline" size={22} color={colors.green} />
             </View>
             <View style={styles.flex}>
@@ -119,12 +128,12 @@ export default function HomeScreen() {
             style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
             onPress={() => router.push('/(main)/order-history')}
           >
-            <View style={[styles.iconBadge, { backgroundColor: colors.softGray }]}>
+            <View style={[styles.iconBadge, { backgroundColor: '#F1F5F9' }]}>
               <Ionicons name="receipt-outline" size={22} color={colors.charcoal} />
             </View>
             <View style={styles.flex}>
               <Text style={styles.secondaryTitle}>Order History</Text>
-              <Text style={styles.secondarySub}>Receipts, past trips, and records</Text>
+              <Text style={styles.secondarySub}>Receipts, past trips, and delivery records</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
           </Pressable>
@@ -174,24 +183,33 @@ const styles = StyleSheet.create({
   },
   primary: {
     backgroundColor: colors.green,
-    borderRadius: radius.xl,
+    borderRadius: radius.xxl,
     padding: 22,
     marginBottom: 24,
-    ...elevation.md,
+    shadowColor: '#008751',
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
   },
   primaryPressed: {
-    opacity: 0.92,
+    opacity: 0.94,
     transform: [{ scale: 0.985 }],
   },
   primaryRow: { flexDirection: 'row', alignItems: 'center' },
   flex: { flex: 1 },
+  kickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
   kickerPill: {
     alignSelf: 'flex-start',
     backgroundColor: 'rgba(255,255,255,0.22)',
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radius.xs,
-    marginBottom: 8,
+    borderRadius: radius.full,
   },
   primaryKicker: {
     color: colors.white,
@@ -199,13 +217,32 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.8,
   },
+  fleetTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.full,
+  },
+  fleetTagText: {
+    color: 'rgba(255,255,255,0.95)',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  fleetTagDot: {
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 8,
+  },
   primaryTitle: {
     color: colors.white,
     fontSize: 22,
-    fontWeight: '700',
+    fontWeight: '800',
+    letterSpacing: -0.3,
   },
   primarySub: {
-    color: 'rgba(255,255,255,0.9)',
+    color: 'rgba(255,255,255,0.92)',
     fontSize: 13,
     marginTop: 6,
     lineHeight: 18,
@@ -218,7 +255,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 14,
-    ...elevation.sm,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   sectionHeader: {
     ...typography.label,
@@ -232,37 +273,29 @@ const styles = StyleSheet.create({
   },
   secondary: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: colors.borderLight,
+    borderColor: colors.border,
     gap: 14,
-    ...elevation.sm,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   cardPressed: {
     backgroundColor: '#F8FAFC',
     transform: [{ scale: 0.985 }],
   },
   iconBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.md,
+    width: 46,
+    height: 46,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-  },
-  liveDotBadge: {
-    position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.blue,
-    borderWidth: 1.5,
-    borderColor: colors.surface,
   },
   secondaryTitle: {
     color: colors.charcoal,
@@ -279,17 +312,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  liveTag: {
-    backgroundColor: colors.softBlue,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  liveTagText: {
-    color: colors.blue,
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.4,
   },
 });

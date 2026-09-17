@@ -6,6 +6,7 @@ import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
+import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
@@ -237,7 +238,7 @@ export default function PickupScreen() {
         <View style={styles.dragHandle} />
         <View style={styles.sheetHeader}>
           <Text style={styles.title}>Pickup location</Text>
-          <Text style={styles.hint}>Tap the map or use your GPS location</Text>
+          <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
         </View>
 
         <View style={styles.actionsRow}>
@@ -318,16 +319,12 @@ export default function PickupScreen() {
         )}
 
         {nodeHasGeofence && riderCount != null ? (
-          <View style={[styles.riderBadge, riderCount > 0 ? styles.riderBadgeOn : styles.riderBadgeOff]}>
-            <Ionicons
-              name="bicycle"
-              size={14}
-              color={riderCount > 0 ? colors.green : colors.muted}
-            />
-            <Text style={riderCount > 0 ? styles.riderBadgeTextOn : styles.riderBadgeTextOff}>
-              {ridersLabel(riderCount)}
-            </Text>
-          </View>
+          <StatusPill
+            label={ridersLabel(riderCount)}
+            variant={riderCount > 0 ? 'green' : 'muted'}
+            pulse={riderCount > 0}
+            icon={<Ionicons name="bicycle" size={13} color={riderCount > 0 ? '#16A34A' : '#64748B'} />}
+          />
         ) : null}
 
         <Button
@@ -357,51 +354,62 @@ const styles = StyleSheet.create({
   map: { flex: 1 },
   sheet: {
     backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    padding: 20,
-    paddingBottom: 32,
-    gap: 10,
-    ...elevation.lg,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: 22,
+    paddingBottom: 36,
+    gap: 12,
+    borderTopWidth: 1,
+    borderColor: colors.borderLight,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: -4 },
+    elevation: 6,
   },
   dragHandle: {
-    width: 36,
+    width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: colors.border,
+    backgroundColor: colors.borderStrong,
     alignSelf: 'center',
     marginBottom: 4,
   },
   sheetHeader: {
     marginBottom: 2,
   },
-  title: { fontSize: 20, fontWeight: '700', color: colors.charcoal },
+  title: { fontSize: 20, fontWeight: '800', color: colors.charcoal, letterSpacing: -0.2 },
   hint: { color: colors.muted, fontSize: 13, marginTop: 2 },
   actionsRow: {
     flexDirection: 'row',
-    gap: 8,
-    marginVertical: 4,
+    gap: 10,
+    marginVertical: 2,
   },
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.softBlue,
+    backgroundColor: '#EFF6FF',
     borderRadius: radius.full,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
   pillBtnSecondary: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.softGray,
+    backgroundColor: '#F8FAFC',
     borderRadius: radius.full,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   pillBtnPressed: {
     opacity: 0.8,
+    transform: [{ scale: 0.98 }],
   },
   pillBtnText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
   pillBtnSecondaryText: { color: colors.charcoal, fontSize: 13, fontWeight: '600' },
@@ -409,50 +417,38 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: colors.bg,
-    borderRadius: radius.md,
+    backgroundColor: '#FFFFFF',
+    borderRadius: radius.lg,
     padding: 14,
     borderWidth: 1,
     borderColor: colors.border,
   },
   addressIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.softBlue,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
   },
   addressTextCol: { flex: 1 },
   addressLabel: { ...typography.micro, color: colors.muted, letterSpacing: 0.6 },
-  addr: { color: colors.charcoal, fontSize: 14, fontWeight: '600', marginTop: 2 },
+  addr: { color: colors.charcoal, fontSize: 14, fontWeight: '700', marginTop: 2 },
   error: { color: colors.orange, fontSize: 13 },
   statusBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radius.sm,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    borderWidth: 1,
   },
-  statusBoxLoading: { backgroundColor: colors.softGray },
-  statusBoxSuccess: { backgroundColor: colors.softGreen },
-  statusBoxWarning: { backgroundColor: colors.softOrange },
-  statusBoxText: { color: colors.muted, fontSize: 13 },
-  statusBoxSuccessText: { color: colors.green, fontSize: 13, fontWeight: '600' },
-  statusBoxWarningText: { color: colors.orange, fontSize: 13, fontWeight: '600' },
-  riderBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    borderRadius: radius.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  riderBadgeOn: { backgroundColor: colors.softGreen },
-  riderBadgeOff: { backgroundColor: colors.softGray },
-  riderBadgeTextOn: { color: colors.green, fontWeight: '600', fontSize: 12 },
-  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 12 },
+  statusBoxLoading: { backgroundColor: '#F8FAFC', borderColor: colors.border },
+  statusBoxSuccess: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
+  statusBoxWarning: { backgroundColor: '#FFF7ED', borderColor: '#FDBA74' },
+  statusBoxText: { color: colors.muted, fontSize: 13, fontWeight: '500' },
+  statusBoxSuccessText: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
+  statusBoxWarningText: { color: '#EA580C', fontSize: 13, fontWeight: '700' },
   confirmBtn: { marginTop: 4 },
 });

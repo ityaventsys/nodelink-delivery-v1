@@ -31,6 +31,7 @@ import {
   mungeOpus,
 } from './rtc/peer';
 import { openCallChannels } from './rtc/signaling';
+import { callSoundManager } from './callSoundManager';
 
 // Orchestrates one voice call for the client app: the @nodelink/shared state
 // machine + the RTCPeerConnection + the two Realtime channels + the 45s ring
@@ -94,6 +95,7 @@ export function useCallController() {
     clearTimers();
     teardownPeer(pcRef.current, localStreamRef.current);
     channelsRef.current?.close();
+    callSoundManager.stopAll().catch(() => {});
     ic(() => InCallManager.stopRingtone());
     ic(() => InCallManager.stopRingback());
     ic(() => InCallManager.setKeepScreenOn(false));
@@ -238,6 +240,7 @@ export function useCallController() {
       if (!pc || tornDownRef.current) return;
 
       if (connState === 'connected') {
+        callSoundManager.stopAll().catch(() => {});
         ic(() => InCallManager.stopRingback());
         ic(() => InCallManager.stopRingtone());
         ic(() => InCallManager.setKeepScreenOn(true));
@@ -328,10 +331,12 @@ export function useCallController() {
       // '_DEFAULT_' plays through a real looping MediaPlayer instead — same
       // stable-volume mechanism already used for the callee's incoming
       // startRingtone('_DEFAULT_') below, which has no such issue.
-      ic(() => InCallManager.start({ media: 'audio', ringback: '_DEFAULT_' }));
+      ic(() => InCallManager.start({ media: 'audio' }));
+      callSoundManager.playDialing().catch(() => {});
 
       const { data: call, error } = await callRing(order.id);
       if (error || !call?.id) {
+        callSoundManager.stopAll().catch(() => {});
         ic(() => InCallManager.stop());
         isCallerRef.current = false;
         return { ok: false, error: error || 'Could not start the call.' };
@@ -382,6 +387,7 @@ export function useCallController() {
       dispatch({ type: 'INCOMING', call, role: 'customer' });
       loadRiderInfo(call.order_id);
 
+      callSoundManager.playRingtone().catch(() => {});
       ic(() => InCallManager.startRingtone('_DEFAULT_'));
 
       channelsRef.current = await openCallChannels(call.id, 'customer', {
