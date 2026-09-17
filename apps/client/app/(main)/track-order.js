@@ -9,14 +9,24 @@ import {
   TERMINAL_ORDER_STATUSES,
   ORDER_STATUS_LABELS,
   isActiveDelivery,
+  looksLikePhoneNumber,
 } from '@nodelink/shared';
 import { supabase } from '../../lib/supabaseClient';
 import { getRoutePolyline } from '../../lib/placesProxy';
 import { sendDeliveryPin, hasSentDeliveryPin } from '../../lib/deliveryPin';
 import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
+import { updateReceiverPhone } from '../../lib/orderReceiverPhone';
+import { orderLabel, formatCreated } from '../../lib/orderFormatting';
+import { useToast } from '../../lib/toast';
+import Field from '../../components/Field';
 import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
+
+// How often to retry match_rider_to_order for an unassigned order while this
+// screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
+// from the portal for this either.
+const ORDER_MATCH_POLL_MS = 20000;
 
 // Nigeria-wide first paint, same rationale as pickup.js — never a specific
 // city, replaced the moment an order is selected and the camera fits its route.
@@ -37,49 +47,10 @@ const NIGERIA_WIDE_REGION = {
 const ORDER_COLUMNS =
   'id, reference, status, assigned_rider_id, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, receiver_phone, created_at';
 
-// Fallback only — `reference` is not-null on the live schema, but a row read
-// before 0035's backfill (or a schema hiccup) shouldn't render blank. First
-// UUID group, upper-cased: "37D91B16" out of "37d91b16-8f52-…".
-function maskOrderId(id) {
-  const str = String(id ?? '');
-  return `Order ${(str.split('-')[0] || str.slice(0, 8)).toUpperCase()}`;
-}
-
-// The first one or two comma-separated parts of the dropoff address —
-// "92 Bimbo Akintola, Utako" out of the full geocoded string — so the row
-// stays one line and the recognisable bit is what shows.
-function maskDropoff(label) {
-  if (!label) return null;
-  const parts = String(label)
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return parts.slice(0, 2).join(', ') || null;
-}
-
-function orderLabel(order) {
-  const id = order.reference || maskOrderId(order.id);
-  const where = maskDropoff(order.dropoff_label);
-  return where ? `${id} · ${where}` : id;
-}
-
-// "9 Sep 2026" — the day the order was placed.
-function formatCreated(iso) {
-  if (!iso) return null;
-  try {
-    return new Date(iso).toLocaleDateString(undefined, {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-  } catch {
-    return null;
-  }
-}
-
 export default function TrackOrderScreen() {
   const { orderId: initialOrderId } = useLocalSearchParams();
   const router = useRouter();
+  const { showToast } = useToast();
   const mapRef = useRef(null);
 
   const [orders, setOrders] = useState([]);
@@ -208,6 +179,35 @@ export default function TrackOrderScreen() {
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
 
+  // Retry rider matching while the order sits unassigned. match_rider_to_order
+  // is otherwise only ever called once, right after create_order succeeds
+  // (confirm-price.js) — if no rider was checked in at that exact moment,
+  // nothing calls it again on its own, so an order can stay `created` forever
+  // even after a rider checks in at the pickup node later. Safe to poll: the
+  // RPC no-raises/no-ops when nobody's available (portal 0027, see
+  // DEVELOPMENT.md → "Rider matching").
+  useEffect(() => {
+    if (!selected || selected.status !== 'created') return;
+
+    let cancelled = false;
+    async function retryMatch() {
+      const { data, error } = await supabase.rpc('match_rider_to_order', {
+        p_order_id: selected.id,
+      });
+      if (cancelled || error) return;
+      const matched = Array.isArray(data) ? data[0] : data;
+      if (matched?.assigned_rider_id) {
+        setOrders((prev) => prev.map((o) => (o.id === matched.id ? { ...o, ...matched } : o)));
+      }
+    }
+
+    const interval = setInterval(retryMatch, ORDER_MATCH_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [selected?.id, selected?.status]);
+
   // Delivery verification PIN (portal migration 0048) — sent manually by
   // the customer once the rider is `in_transit`, per product decision
   // (2026-09-14). Was auto-sent on screen visit until 2026-09-15; dropped
@@ -286,6 +286,39 @@ export default function TrackOrderScreen() {
         },
       ]
     );
+  }
+
+  // Receiver phone — editable any time before the order finishes (portal
+  // migration 0054, customer_update_receiver_phone). Uses TERMINAL_ORDER_STATUSES
+  // (same as isTerminal below) rather than CANCELLABLE_ORDER_STATUSES — this
+  // stays editable through picked_up/in_transit too, unlike cancellation.
+  // Reissuing the PIN and pushing the rider on an actual change is entirely
+  // server-side; nothing extra to do here beyond calling the RPC.
+  const [editingPhoneId, setEditingPhoneId] = useState(null);
+  const [phoneDraft, setPhoneDraft] = useState('');
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [phoneError, setPhoneError] = useState(null);
+
+  function startEditPhone(order) {
+    setEditingPhoneId(order.id);
+    setPhoneDraft(order.receiver_phone || '');
+    setPhoneError(null);
+  }
+
+  async function saveReceiverPhone(orderId) {
+    setSavingPhone(true);
+    setPhoneError(null);
+    const { ok, error } = await updateReceiverPhone(orderId, phoneDraft);
+    setSavingPhone(false);
+    if (!ok) {
+      setPhoneError(error);
+      return;
+    }
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, receiver_phone: phoneDraft } : o))
+    );
+    setEditingPhoneId(null);
+    showToast('Receiver phone updated');
   }
 
   return (
@@ -451,6 +484,52 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {/* Receiver phone — editable through the whole active lifecycle
+            (see the comment above startEditPhone), not just before pickup
+            like cancellation. */}
+        {selected && !isTerminal ? (
+          <View style={styles.phoneCard}>
+            <View style={styles.phoneRow}>
+              <Text style={styles.phoneLabel}>Receiver phone</Text>
+              {editingPhoneId !== selected.id ? (
+                <Pressable onPress={() => startEditPhone(selected)} hitSlop={8}>
+                  <Text style={styles.pinLink}>Edit</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {editingPhoneId === selected.id ? (
+              <>
+                <Field
+                  placeholder="0802 000 0000"
+                  keyboardType="phone-pad"
+                  value={phoneDraft}
+                  onChangeText={setPhoneDraft}
+                  editable={!savingPhone}
+                />
+                {phoneError ? <Text style={styles.pinTextError}>{phoneError}</Text> : null}
+                <View style={styles.phoneActions}>
+                  <Pressable onPress={() => setEditingPhoneId(null)} disabled={savingPhone} hitSlop={8}>
+                    <Text style={styles.phoneCancelText}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => saveReceiverPhone(selected.id)}
+                    disabled={savingPhone || !looksLikePhoneNumber(phoneDraft)}
+                    hitSlop={8}
+                  >
+                    {savingPhone ? (
+                      <ActivityIndicator size="small" color={colors.blue} />
+                    ) : (
+                      <Text style={styles.pinLink}>Save</Text>
+                    )}
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <Text style={styles.phoneValue}>{selected.receiver_phone || '—'}</Text>
+            )}
+          </View>
+        ) : null}
+
         {/* Delivery verification PIN — only relevant once the rider is
             actually en route with the package (2026-09-14 product decision).
             Manual send/resend only — see the comment above the pin state
@@ -605,6 +684,23 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   cancelBtnText: { color: colors.orange, fontSize: 15, fontWeight: '700' },
+  phoneCard: {
+    backgroundColor: colors.white,
+    borderRadius: radius.md,
+    padding: 16,
+    marginBottom: 20,
+  },
+  phoneRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  phoneLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  phoneValue: { color: colors.charcoal, fontSize: 15, fontWeight: '600', marginTop: 4 },
+  phoneActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 20,
+    marginTop: 4,
+  },
+  phoneCancelText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
   pinCard: {
     backgroundColor: colors.white,
     borderRadius: radius.md,

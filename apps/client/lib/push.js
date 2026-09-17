@@ -3,6 +3,9 @@ import messaging from '@react-native-firebase/messaging';
 import { registerDeviceToken } from './calls';
 import RNCallKeep, { setupCallKeep } from './callKeep';
 import { showIncomingCallNotification, showMissedCallNotification } from './incomingCallNotification';
+import { showOrderStatusNotification } from './orderStatusNotification';
+
+const ORDER_STATUS_TYPES = ['order_delivered', 'order_failed'];
 
 // Android only for now (2026-09-14 product decision — iOS needs PushKit/
 // APNs, a separate build, not started). Gets a real FCM registration token
@@ -47,9 +50,26 @@ export async function initPush() {
   // here for `incoming_call` — the existing Realtime `calls` INSERT
   // subscription (callContext.js) already handles the foreground case
   // correctly, and double-handling would mean a second ring path racing
-  // the first. Logged only, for debugging delivery.
+  // the first.
+  //
+  // order_delivered/order_failed are the opposite case: order-notify sends
+  // a real `notification` payload so background/killed delivery is fully
+  // automatic (registerBackgroundHandler below does nothing for these, by
+  // design), but Android suppresses that auto-display while the app is
+  // foregrounded — remoteMessage.notification still carries the title/body
+  // order-notify built server-side, so it's shown as-is, not reconstructed
+  // from remoteMessage.data (which only has type/order_id/reference).
   messaging().onMessage(async (remoteMessage) => {
-    console.log('[push] foreground message:', remoteMessage?.data?.type);
+    const type = remoteMessage?.data?.type;
+    if (ORDER_STATUS_TYPES.includes(type) && remoteMessage?.notification) {
+      await showOrderStatusNotification(
+        remoteMessage.data,
+        remoteMessage.notification.title,
+        remoteMessage.notification.body
+      );
+      return;
+    }
+    console.log('[push] foreground message:', type);
   });
 }
 
@@ -62,6 +82,12 @@ export async function initPush() {
 export function registerBackgroundHandler() {
   messaging().setBackgroundMessageHandler(async (remoteMessage) => {
     const payload = remoteMessage?.data;
+    // Also correctly no-ops for order_delivered/order_failed: those are a
+    // real `notification` payload (order-notify), which the Android FCM
+    // SDK auto-displays in the system tray while backgrounded/killed
+    // before this handler even runs — nothing for us to do here for them.
+    // See onMessage() above for the one state that needs custom handling
+    // (foregrounded).
     if (!payload?.call_id) return;
 
     if (payload.type === 'incoming_call') {
