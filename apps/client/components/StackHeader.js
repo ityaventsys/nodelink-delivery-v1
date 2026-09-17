@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, typography } from '../lib/theme';
 import ConfirmModal from './ConfirmModal';
 
@@ -27,7 +28,7 @@ export default function StackHeader({ navigation, options, back, route }) {
       <View style={styles.row}>
         {back ? (
           <Pressable onPress={navigation.goBack} hitSlop={10} style={styles.backBtn}>
-            <Text style={styles.backChevron}>‹</Text>
+            <Ionicons name="chevron-back" size={20} color={colors.charcoal} />
           </Pressable>
         ) : null}
 
@@ -37,7 +38,7 @@ export default function StackHeader({ navigation, options, back, route }) {
 
         {showClose ? (
           <Pressable onPress={() => setConfirmHome(true)} hitSlop={10} style={styles.closeBtn}>
-            <Text style={styles.closeIcon}>✕</Text>
+            <Ionicons name="close" size={16} color={colors.muted} />
           </Pressable>
         ) : null}
       </View>
@@ -57,7 +58,7 @@ export default function StackHeader({ navigation, options, back, route }) {
 
 const styles = StyleSheet.create({
   wrap: {
-    backgroundColor: colors.canvas,
+    backgroundColor: colors.bg,
     paddingBottom: 12,
     paddingHorizontal: 20,
     borderBottomWidth: 1,
