@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "469658164463",
+    "project_id": "nodelink-f0680",
+    "storage_bucket": "nodelink-f0680.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:469658164463:android:f6b64303bddeb356f88f1a",
+        "android_client_info": {
+          "package_name": "ng.nodelink.rider"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDUNWtwPHjqwvmXy6zeV8XQKo_rxLpDJAE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

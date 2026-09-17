@@ -1,0 +1,422 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  RefreshControl,
+  Alert,
+  Pressable,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { colors, spacing, radius, typography } from '../../lib/theme';
+import { JobCard } from '../../components/JobCard';
+import { ActiveZoneModal } from '../../components/ActiveZoneModal';
+import { getActiveZone, subscribeActiveZone } from '../../lib/zones';
+import { Card } from '../../components/Card';
+import { EmptyState } from '../../components/EmptyState';
+import { JobCardSkeleton } from '../../components/Skeleton';
+import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import {
+  getState,
+  subscribe,
+  claimOrder as claimOrderState,
+  setOpenOrders,
+  setActiveOrder,
+} from '../../lib/riderState';
+import {
+  fetchAvailableOrders,
+  fetchActiveOrderForRider,
+  acceptOrder,
+  subscribeToNodeOrders,
+} from '../../lib/orders';
+import { session } from '../../lib/session';
+import { getRiderDebtStatus } from '../../lib/payments';
+import { onNetworkRestored } from '../../lib/network';
+
+export default function JobsScreen() {
+  const [state, setState] = useState(getState());
+  const [riderSession, setRiderSession] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [claimingId, setClaimingId] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const [activeZone, setActiveZoneState] = useState(null);
+  const [zoneModalVisible, setZoneModalVisible] = useState(false);
+
+  const currentNode = state.currentNode;
+  const activeOrder = state.activeOrder;
+  const openOrders = state.openOrders;
+
+  useEffect(() => {
+    session.get().then(setRiderSession);
+    getActiveZone().then(setActiveZoneState);
+    const unsubZone = subscribeActiveZone(setActiveZoneState);
+    const unsubState = subscribe(setState);
+    return () => {
+      unsubZone();
+      unsubState();
+    };
+  }, []);
+
+  // Auto-reload jobs when internet is restored
+  useEffect(() => {
+    const unsub = onNetworkRestored(() => {
+      loadJobs();
+    });
+    return unsub;
+  }, [loadJobs]);
+
+  const loadJobs = useCallback(async () => {
+    setErrorMsg('');
+    try {
+      // 1. Sync active order if session is present
+      const currentRiderSession = await session.get();
+      if (currentRiderSession?.riderId) {
+        const liveActive = await fetchActiveOrderForRider(currentRiderSession.riderId);
+        if (liveActive) {
+          setActiveOrder(liveActive);
+        } else {
+          const currentOrder = getState().activeOrder;
+          if (!currentOrder || !['assigned', 'picked_up', 'in_transit'].includes(currentOrder.status)) {
+            setActiveOrder(null);
+          }
+        }
+      }
+
+      // 2. Fetch available orders via rider_available_orders RPC
+      const orders = await fetchAvailableOrders(currentNode?.id);
+      const availableUnclaimed = orders.filter(
+        (o) => o.status === 'created' || (o.status === 'assigned' && !o.accepted_by_rider_at)
+      );
+      setOpenOrders(availableUnclaimed);
+    } catch (err) {
+      const msg = (err?.message || '').toLowerCase();
+      if (!msg.includes('permission denied') && !msg.includes('riders')) {
+        setErrorMsg(err?.message || 'Could not load jobs from server.');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [currentNode?.id]);
+
+  useEffect(() => {
+    setLoading(true);
+    loadJobs();
+  }, [loadJobs]);
+
+  // Periodic polling of available orders (every 10s)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      loadJobs();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [loadJobs]);
+
+  // Real-time subscription to orders at the checked-in node
+  useEffect(() => {
+    if (!currentNode?.id) return;
+    const unsubscribe = subscribeToNodeOrders(currentNode.id, () => {
+      loadJobs();
+    });
+    return unsubscribe;
+  }, [currentNode?.id, loadJobs]);
+
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    loadJobs();
+  }, [loadJobs]);
+
+  const handleClaim = async (orderId) => {
+    if (!riderSession?.riderId) {
+      Alert.alert('Session error', 'Please sign in to claim delivery orders.');
+      return;
+    }
+
+    setClaimingId(orderId);
+    try {
+      const debtCap = await getRiderDebtStatus();
+      if (debtCap.isBlocked) {
+        Alert.alert(
+          'Job Dispatch Blocked',
+          'Your outstanding COD commission debt has reached ₦10,000. Please remit your commission in Earnings & Settlements to continue claiming cash delivery jobs.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'View Remittance', onPress: () => router.push('/trips') },
+          ]
+        );
+        return;
+      }
+
+      const order = await acceptOrder(orderId, riderSession.riderId);
+      claimOrderState(order);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      router.push({ pathname: '/active-job', params: { orderId: order.id } });
+    } catch (err) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      Alert.alert('Unable to claim job', err?.message || 'This job is no longer available.');
+      loadJobs();
+    } finally {
+      setClaimingId(null);
+    }
+  };
+
+  const handleOpenActiveJob = (orderToOpen) => {
+    const targetId = orderToOpen?.id || activeOrder?.id;
+    if (!targetId) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({ pathname: '/active-job', params: { orderId: targetId } });
+  };
+
+  return (
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.green} />
+        }
+      >
+        {/* Header */}
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.title}>Jobs</Text>
+            <Text style={styles.subtitle}>
+              {activeOrder
+                ? 'Delivery assigned to you'
+                : currentNode
+                  ? currentNode.name
+                  : 'Check in to see deliveries'}
+            </Text>
+          </View>
+          {currentNode && !activeOrder ? (
+            <View style={styles.countBadge}>
+              <Text style={styles.countText}>{openOrders.length} open</Text>
+            </View>
+          ) : null}
+        </View>
+
+        {errorMsg ? (
+          <View style={styles.errorBanner}>
+            <Ionicons name="alert-circle-outline" size={18} color={colors.danger} />
+            <Text style={styles.errorText}>{errorMsg}</Text>
+          </View>
+        ) : null}
+
+        {/* Preferred Dropoff Zone Bar */}
+        <View style={styles.zonePrefContainer}>
+          <View style={styles.zonePrefLabelRow}>
+            <Ionicons name="compass-outline" size={15} color="#059669" />
+            <Text style={styles.zonePrefTitle}>Preferred Dropoff Zone</Text>
+          </View>
+
+          <Pressable
+            onPress={() => setZoneModalVisible(true)}
+            style={({ pressed }) => [
+              styles.zoneDropdownPill,
+              activeZone ? styles.zoneDropdownPillActive : styles.zoneDropdownPillInactive,
+              pressed && styles.btnPressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Select preferred dropoff zone"
+          >
+            <Text
+              style={[
+                styles.zoneDropdownPillText,
+                activeZone ? styles.zoneDropdownPillTextActive : styles.zoneDropdownPillTextInactive,
+              ]}
+              numberOfLines={1}
+            >
+              {activeZone || 'All Zones'}
+            </Text>
+            <Ionicons
+              name="chevron-down"
+              size={13}
+              color={activeZone ? '#059669' : '#64748B'}
+            />
+          </Pressable>
+        </View>
+
+        {/* 1. If rider has an assigned / active order: show clean active notice & JobCard with 'Open job' */}
+        {activeOrder ? (
+          <View style={styles.activeSection}>
+            <View style={styles.activeNotice}>
+              <Ionicons
+                name={activeOrder.status === 'in_transit' ? 'navigate' : 'bicycle'}
+                size={18}
+                color={colors.orange}
+              />
+              <Text style={styles.activeNoticeText}>
+                {activeOrder.status === 'in_transit'
+                  ? 'Delivery in transit · Tap "Open job" to manage trip & routing'
+                  : 'Delivery assigned to you · Tap "Open job" to start trip'}
+              </Text>
+            </View>
+
+            <JobCard
+              order={activeOrder}
+              showClaim={false}
+              onOpen={handleOpenActiveJob}
+            />
+          </View>
+        ) : !currentNode ? (
+          <Card variant="elevated">
+            <EmptyState
+              icon="location-outline"
+              iconColor={colors.green}
+              title="Check in to see jobs"
+              body="Check in at a service node on Home to view real-time deliveries."
+              actionLabel="Go to Home"
+              onAction={() => router.push('/(main)')}
+            />
+          </Card>
+        ) : loading ? (
+          <View>
+            <JobCardSkeleton />
+            <JobCardSkeleton />
+          </View>
+        ) : openOrders.length === 0 ? (
+          <Card variant="elevated">
+            <EmptyState
+              icon="cube-outline"
+              iconColor={colors.muted}
+              title={`No open jobs at ${currentNode.name}`}
+              body="When customers place deliveries from this service node, they will appear here in real time."
+            />
+          </Card>
+        ) : (
+          openOrders.map((order) => (
+            <JobCard
+              key={order.id}
+              order={order}
+              onClaim={handleClaim}
+              claiming={claimingId === order.id}
+              showClaim
+            />
+          ))
+        )}
+      </ScrollView>
+      <ActiveZoneModal visible={zoneModalVisible} onClose={() => setZoneModalVisible(false)} />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.bg },
+  container: { flex: 1 },
+  content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.lg },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+  },
+  title: { color: colors.charcoal, ...typography.display, fontSize: 28 },
+  subtitle: { color: colors.muted, ...typography.caption, marginTop: spacing.xs },
+  countBadge: {
+    backgroundColor: colors.softGreen,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.full,
+  },
+  countText: { color: colors.green, fontSize: 13, fontWeight: '700' },
+  zonePrefContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 14,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  zonePrefLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    marginRight: 8,
+  },
+  zonePrefTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  zoneDropdownPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  zoneDropdownPillInactive: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#CBD5E1',
+  },
+  zoneDropdownPillActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  zoneDropdownPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    maxWidth: 110,
+  },
+  zoneDropdownPillTextInactive: {
+    color: '#475569',
+  },
+  zoneDropdownPillTextActive: {
+    color: '#059669',
+  },
+  btnPressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.98 }],
+  },
+  activeSection: { gap: spacing.sm, marginBottom: spacing.md },
+  activeNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.softOrange,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: `${colors.orange}33`,
+  },
+  activeNoticeText: {
+    ...typography.caption,
+    color: colors.charcoal,
+    fontWeight: '600',
+    flex: 1,
+    lineHeight: 18,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.softDanger,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  errorText: {
+    ...typography.caption,
+    color: colors.danger,
+    flex: 1,
+  },
+});

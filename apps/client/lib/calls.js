@@ -40,9 +40,16 @@ export async function callDecline(callId) {
   return wrap(await supabase.rpc('call_decline', { p_call_id: callId }), 'Could not decline the call.');
 }
 
-/** Caller: ringing → canceled. */
-export async function callCancel(callId) {
-  return wrap(await supabase.rpc('call_cancel', { p_call_id: callId }), 'Could not cancel the call.');
+/** Caller: ringing → canceled. Passes p_reason to resolve PostgREST overload */
+export async function callCancel(callId, reason = 'canceled') {
+  let res = await supabase.rpc('call_cancel', { p_call_id: callId, p_reason: reason });
+  if (res.error && res.error.message?.includes('Could not choose the best candidate')) {
+    res = await supabase.rpc('call_cancel', { p_call_id: callId });
+  }
+  if (res.error) {
+    res = await supabase.rpc('call_hangup', { p_call_id: callId, p_reason: reason });
+  }
+  return wrap(res, 'Could not cancel the call.');
 }
 
 /** Either side, on pc.connectionState === 'connected'. */

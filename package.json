@@ -14,6 +14,14 @@
     "rider:android": "npm run android --workspace=@nodelink/rider",
     "client:ios": "npm run ios --workspace=@nodelink/client",
     "rider:ios": "npm run ios --workspace=@nodelink/rider",
+    "supabase:version": "supabase --version",
+    "supabase:status": "supabase status",
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop",
+    "supabase:db:push": "supabase db push",
+    "supabase:db:pull": "supabase db pull",
+    "supabase:migration": "supabase migration new",
+    "supabase:types": "supabase gen types typescript --linked > supabase/database.types.ts",
     "android": "expo run:android",
     "ios": "expo run:ios"
   },
@@ -21,10 +29,13 @@
     "node": ">=18.18.0"
   },
   "dependencies": {
+    "@react-native/assets-registry": "^0.79.6",
     "@react-native/js-polyfills": "^0.79.6",
     "@react-native/normalize-colors": "^0.79.6",
     "@react-native/virtualized-lists": "^0.79.6",
     "expo": "~53.0.27",
+    "get-intrinsic": "^1.2.1",
+    "math-intrinsics": "^1.0.0",
     "react": "^19.0.0",
     "react-native": "^0.79.6"
   },

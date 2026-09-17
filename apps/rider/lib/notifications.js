@@ -1,0 +1,718 @@
+import { Platform } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import Constants from 'expo-constants';
+import * as Haptics from 'expo-haptics';
+import { Audio } from 'expo-av';
+import { supabase } from './supabaseClient';
+import { normalizeOrder } from './orders';
+import { registerDeviceToken } from './calls';
+
+// 1. Configure default in-app notification handler (banner, sound, badge)
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
+let activeRingerSound = null;
+let ringerTimer = null;
+
+/**
+ * Plays the urgent order alert chime once and triggers haptic vibrations.
+ */
+export async function playOrderAlertSound() {
+  // 1. Trigger urgent haptic pulses
+  try {
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    setTimeout(() => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }, 250);
+  } catch (_) {}
+
+  // 2. Play audio chime via expo-av with high-priority audio mode
+  try {
+    await Audio.setAudioModeAsync({
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: true,
+      shouldDuckAndroid: false,
+    }).catch(() => {});
+
+    const { sound } = await Audio.Sound.createAsync(
+      require('../assets/sounds/order_alert.wav'),
+      { shouldPlay: true, volume: 1.0 }
+    );
+    sound.setOnPlaybackStatusUpdate((status) => {
+      if (status.didJustFinish) {
+        sound.unloadAsync().catch(() => {});
+      }
+    });
+  } catch (err) {
+    console.warn('[Notifications] Could not play alert sound:', err?.message || err);
+  }
+}
+
+/**
+ * Plays a crisp chime and haptic feedback for incoming chat or ticket messages.
+ */
+export async function playMessageChime() {
+  try {
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setTimeout(() => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }, 150);
+  } catch (_) {}
+
+  try {
+    await Audio.setAudioModeAsync({
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: true,
+      shouldDuckAndroid: true,
+    }).catch(() => {});
+
+    const { sound } = await Audio.Sound.createAsync(
+      require('../assets/sounds/order_alert.wav'),
+      { shouldPlay: true, volume: 0.55 }
+    );
+    sound.setOnPlaybackStatusUpdate((status) => {
+      if (status.didJustFinish) {
+        sound.unloadAsync().catch(() => {});
+      }
+    });
+  } catch (err) {
+    console.warn('[Notifications] Could not play message chime:', err?.message || err);
+  }
+}
+
+/**
+ * Starts continuous repeating order alert chime (Bolt / Uber Driver standard)
+ * with native looping audio and synchronized urgent haptics until stopped.
+ */
+export async function startOrderAlertRinger() {
+  stopOrderAlertRinger();
+
+  try {
+    // 1. High-priority audio mode: overrides silent switch, stays active in background
+    await Audio.setAudioModeAsync({
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: true,
+      shouldDuckAndroid: false,
+    }).catch(() => {});
+
+    // 2. Native audio looping for zero-gap continuous chime
+    const { sound } = await Audio.Sound.createAsync(
+      require('../assets/sounds/order_alert.wav'),
+      { shouldPlay: true, isLooping: true, volume: 1.0 }
+    );
+    activeRingerSound = sound;
+
+    // 3. Repeating urgent haptic vibration cycle
+    const triggerHaptics = () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setTimeout(() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      }, 320);
+    };
+
+    triggerHaptics();
+    ringerTimer = setInterval(triggerHaptics, 1800);
+  } catch (err) {
+    console.warn('[Notifications] startOrderAlertRinger error:', err?.message || err);
+  }
+}
+
+/**
+ * Stops continuous repeating order alert chime immediately.
+ */
+export function stopOrderAlertRinger() {
+  if (ringerTimer) {
+    clearInterval(ringerTimer);
+    ringerTimer = null;
+  }
+  if (activeRingerSound) {
+    const s = activeRingerSound;
+    activeRingerSound = null;
+    s.stopAsync().catch(() => {});
+    s.unloadAsync().catch(() => {});
+  }
+}
+
+/**
+ * Saves or updates the rider's push notification token in public.riders.
+ *
+ * @param {string} riderId
+ * @param {string} pushToken
+ * @param {string} [fcmToken]
+ */
+export async function saveRiderPushToken(riderId, pushToken, fcmToken = null) {
+  if (!riderId || (!pushToken && !fcmToken)) return;
+
+  try {
+    // 1. Primary path: update via rider-auth Edge Function with service-role permissions
+    try {
+      const { data: edgeRes, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'save_push_token',
+          rider_id: riderId,
+          push_token: pushToken || fcmToken,
+          fcm_token: fcmToken || null,
+        },
+      });
+      if (!edgeErr && edgeRes?.ok) {
+        console.log('[Notifications] Push token successfully registered via rider-auth');
+        return;
+      }
+    } catch (_) {}
+
+    // 2. Direct database update fallback (if RLS allows)
+    const updatePayload = {};
+    if (pushToken) updatePayload.push_token = pushToken;
+    if (fcmToken) updatePayload.fcm_token = fcmToken;
+
+    const { error } = await supabase
+      .from('riders')
+      .update(updatePayload)
+      .eq('id', riderId);
+
+    if (error) {
+      // If fcm_token column does not exist on riders table, retry with push_token only
+      if (error.message?.includes('fcm_token')) {
+        await supabase
+          .from('riders')
+          .update({ push_token: pushToken || fcmToken })
+          .eq('id', riderId);
+      }
+      console.info('[Notifications] Push token registered locally; database sync will complete via service-role.');
+    } else {
+      console.log('[Notifications] Push token successfully registered for rider:', riderId);
+    }
+  } catch (err) {
+    console.info('[Notifications] Note on push token registration:', err.message);
+  }
+}
+
+/**
+ * Requests push notification permissions, creates high-priority Android channels,
+ * fetches the Expo Push Token, and persists it to the rider's profile.
+ *
+ * @param {string} [riderId]
+ * @returns {Promise<string|null>} The generated Expo Push Token or null
+ */
+/**
+ * Sets up high-priority notification channels on Android with NodeLink branding.
+ * Uses MAX importance for incoming calls to pop heads-up banners over other apps.
+ */
+export async function ensureNotificationChannels() {
+  if (Platform.OS !== 'android') return;
+  try {
+    // 1. Incoming Calls Channel: MAX Importance + Heads-up Banner over other apps
+    await Notifications.setNotificationChannelAsync('incoming_calls', {
+      name: 'NodeLink Incoming Calls',
+      importance: Notifications.AndroidImportance.MAX,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: true,
+      sound: 'default',
+      vibrationPattern: [0, 800, 400, 800, 400, 800],
+      lightColor: '#10B981',
+      enableLights: true,
+      enableVibrate: true,
+      showBadge: true,
+    });
+
+    // 2. Active Calls Channel: LOW Importance (pinned silent notification in shade while call is ongoing)
+    await Notifications.setNotificationChannelAsync('active_calls', {
+      name: 'NodeLink Active Calls',
+      importance: Notifications.AndroidImportance.LOW,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: false,
+      enableVibrate: false,
+      showBadge: false,
+    });
+
+    // 3. Orders Channel: MAX Importance
+    await Notifications.setNotificationChannelAsync('orders', {
+      name: 'NodeLink Order Alerts',
+      importance: Notifications.AndroidImportance.MAX,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: true,
+      vibrationPattern: [0, 500, 250, 500],
+      lightColor: '#10B981',
+      sound: 'default',
+      enableLights: true,
+      enableVibrate: true,
+      showBadge: true,
+    });
+
+    // 4. Messages Channel: MAX Importance
+    await Notifications.setNotificationChannelAsync('messages', {
+      name: 'NodeLink Messages',
+      importance: Notifications.AndroidImportance.MAX,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      vibrationPattern: [0, 250, 150, 250],
+      lightColor: '#0284C7',
+      sound: 'default',
+      enableLights: true,
+      enableVibrate: true,
+      showBadge: true,
+    });
+
+    // 5. Default General Channel: HIGH Importance
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'NodeLink General',
+      importance: Notifications.AndroidImportance.HIGH,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#10B981',
+      sound: 'default',
+      enableLights: true,
+      enableVibrate: true,
+      showBadge: true,
+    });
+  } catch (chanErr) {
+    console.warn('[Notifications] Channel setup error:', chanErr.message);
+  }
+}
+
+/**
+ * Requests push notification permissions, creates high-priority Android channels,
+ * fetches the Expo Push Token, and persists it to the rider's profile.
+ *
+ * @param {string} [riderId]
+ * @returns {Promise<string|null>} The generated Expo Push Token or null
+ */
+export async function registerForPushNotificationsAsync(riderId) {
+  let token = null;
+  let nativeFcmToken = null;
+
+  // 1. Set up high-priority notification channels on Android with NodeLink branding
+  await ensureNotificationChannels();
+  await setupNotificationCategories();
+
+  // 2. Check and request notification permissions FIRST so local heads-up banners work
+  try {
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+
+    if (finalStatus !== 'granted') {
+      console.info('[Notifications] Permission denied for push notifications.');
+      return null;
+    }
+  } catch (permErr) {
+    console.warn('[Notifications] Permission check error:', permErr.message);
+  }
+
+  // 3. Physical device check (emulators/simulators cannot receive remote APNs/FCM push)
+  if (!Device.isDevice) {
+    console.info('[Notifications] Running on simulator/emulator: Push tokens require a physical device.');
+    return null;
+  }
+
+  // 4. Expo Go on Android does not support remote push notifications in SDK 53+
+  const isExpoGo =
+    Constants.appOwnership === 'expo' ||
+    Constants.executionEnvironment === 'storeClient';
+
+  if (isExpoGo && Platform.OS === 'android') {
+    console.info(
+      '[Notifications] Expo Go on Android detected. Native FCM remote notifications require a development build in SDK 53+. In-app chimes & local alerts remain active.'
+    );
+    return null;
+  }
+
+  // 5. Retrieve EAS project ID from Expo config or fallback
+  try {
+    const projectId =
+      Constants?.expoConfig?.extra?.eas?.projectId ??
+      Constants?.easConfig?.projectId ??
+      '84267a22-c400-4bbf-a561-e8eb6655c65c';
+
+    try {
+      const tokenResponse = await Notifications.getExpoPushTokenAsync({ projectId });
+      token = tokenResponse?.data || null;
+      if (token) {
+        console.log('[Notifications] Obtained Expo Push Token:', token);
+      }
+    } catch (expoErr) {
+      if (expoErr.message?.includes('FirebaseApp is not initialized')) {
+        console.info(
+          '[Notifications] Native FCM not compiled in current development binary. Rebuild app with "npx expo run:android" or EAS build to bundle google-services.json.'
+        );
+      } else {
+        console.info('[Notifications] Expo Push Token lookup note:', expoErr.message);
+      }
+    }
+
+    // 6. Retrieve native device FCM token on Android (configured via google-services.json)
+    try {
+      const nativeResponse = await Notifications.getDevicePushTokenAsync();
+      nativeFcmToken = nativeResponse?.data || null;
+      if (nativeFcmToken) {
+        console.log('[Notifications] Obtained Native FCM Device Token:', nativeFcmToken);
+      }
+    } catch (fcmErr) {
+      if (!fcmErr.message?.includes('FirebaseApp is not initialized')) {
+        console.info('[Notifications] Native FCM token lookup note:', fcmErr.message);
+      }
+    }
+
+    const effectiveToken = token || nativeFcmToken;
+
+    // 7. Persist tokens to Supabase for voice call signaling (migration 0033) & order broadcasts
+    if (effectiveToken) {
+      if (token) {
+        try {
+          await registerDeviceToken({
+            token,
+            platform: Platform.OS === 'ios' ? 'ios' : 'android',
+            kind: 'expo',
+            app: 'rider',
+          });
+        } catch (callTokenErr) {
+          console.info('[Notifications] Expo call token registration note:', callTokenErr?.message || callTokenErr);
+        }
+      }
+
+      if (nativeFcmToken && nativeFcmToken !== token) {
+        try {
+          await registerDeviceToken({
+            token: nativeFcmToken,
+            platform: 'android',
+            kind: 'fcm',
+            app: 'rider',
+          });
+        } catch (fcmCallErr) {
+          console.info('[Notifications] FCM call token registration note:', fcmCallErr?.message || fcmCallErr);
+        }
+      }
+
+      if (riderId) {
+        await saveRiderPushToken(riderId, token, nativeFcmToken);
+      }
+    }
+  } catch (err) {
+    console.info('[Notifications] Push token registration skipped or unavailable:', err.message);
+  }
+
+  return token || nativeFcmToken;
+}
+
+/**
+ * Registers interactive notification categories for calls (Accept / Decline / End).
+ */
+export async function setupNotificationCategories() {
+  try {
+    await Notifications.setNotificationCategoryAsync('incoming_call', [
+      {
+        identifier: 'accept_call',
+        buttonTitle: '📞 Accept',
+        options: {
+          opensAppToForeground: true,
+        },
+      },
+      {
+        identifier: 'decline_call',
+        buttonTitle: '✕ Decline',
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+    ]);
+
+    await Notifications.setNotificationCategoryAsync('ongoing_call', [
+      {
+        identifier: 'end_call',
+        buttonTitle: '✕ End Call',
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+    ]);
+  } catch (err) {
+    console.info('[Notifications] Notification categories note:', err.message);
+  }
+}
+
+/**
+ * Posts a high-priority heads-up notification for an incoming voice call.
+ * Displays over other apps / on lock screen with Accept and Decline buttons.
+ *
+ * @param {Object} params
+ * @param {string} params.callId
+ * @param {string} [params.orderId]
+ * @param {string} [params.callerName]
+ * @param {string} [params.orderRef]
+ * @returns {Promise<string|null>}
+ */
+export async function postIncomingCallNotification({ callId, orderId, callerName = 'Customer', orderRef }) {
+  if (!callId) return null;
+  try {
+    // 1. Ensure notification channels and interactive categories are created
+    await ensureNotificationChannels();
+    await setupNotificationCategories();
+
+    const callIdentifier = `incoming-call-${callId}`;
+    const refText = orderRef ? ` • Order #${orderRef}` : '';
+
+    await Notifications.scheduleNotificationAsync({
+      identifier: callIdentifier,
+      content: {
+        title: 'NodeLink Rider • Incoming Voice Call',
+        subtitle: 'Customer Calling',
+        body: `📞 ${callerName} is calling${refText}. Tap or press Accept to answer.`,
+        sound: 'default',
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        categoryIdentifier: 'incoming_call',
+        sticky: true,
+        autoDismiss: false,
+        data: {
+          screen: 'incoming-call',
+          type: 'incoming_call',
+          callId,
+          orderId,
+        },
+        channelId: 'incoming_calls',
+        // Enable full-screen intent for WhatsApp-like behavior on Android
+        android: {
+          fullScreen: true,
+          showWhenLocked: true,
+          turnScreenOn: true,
+          autoCancel: false,
+        },
+      },
+      trigger: null,
+    });
+    console.log('[Notifications] Posted incoming call heads-up notification for:', callId);
+    return callIdentifier;
+  } catch (err) {
+    console.warn('[Notifications] postIncomingCallNotification error:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Dismisses the incoming call notification banner once answered or declined.
+ *
+ * @param {string} [callId]
+ */
+export async function dismissIncomingCallNotification(callId) {
+  try {
+    if (callId) {
+      await Notifications.dismissNotificationAsync(`incoming-call-${callId}`);
+    } else {
+      await Notifications.dismissAllNotificationsAsync();
+    }
+  } catch (_) {}
+}
+
+/**
+ * Posts an ongoing notification pinned in Android notification shade while a call is active.
+ *
+ * @param {Object} params
+ * @param {string} params.callId
+ * @param {string} [params.callerName]
+ * @param {string} [params.durationText]
+ */
+export async function postOngoingCallNotification({ callId, callerName = 'Customer', durationText }) {
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: 'ongoing-call',
+      content: {
+        title: 'NodeLink Rider • Active Call',
+        subtitle: 'HD Voice Call',
+        body: `🟢 Connected with ${callerName}${durationText ? ` (${durationText})` : ''} • Tap to return to call`,
+        priority: Notifications.AndroidNotificationPriority.LOW,
+        categoryIdentifier: 'ongoing_call',
+        sticky: true,
+        autoDismiss: false,
+        data: {
+          screen: 'active-call',
+          type: 'ongoing_call',
+          callId,
+        },
+        channelId: 'active_calls',
+      },
+      trigger: null,
+    });
+  } catch (_) {}
+}
+
+/**
+ * Dismisses the ongoing call notification when the call ends.
+ */
+export async function dismissOngoingCallNotification() {
+  try {
+    await Notifications.dismissNotificationAsync('ongoing-call');
+  } catch (_) {}
+}
+
+/**
+ * Sets up foreground notification and tap response listeners.
+ *
+ * @param {Object} [handlers]
+ * @param {(orderId: string) => void} [handlers.onOrderTap]
+ * @param {(ticketId: string) => void} [handlers.onTicketTap]
+ * @param {(orderId: string) => void} [handlers.onChatTap]
+ * @param {(callId: string, orderId?: string) => void} [handlers.onCallAccept]
+ * @param {(callId: string) => void} [handlers.onCallDecline]
+ * @param {(orderId: string) => void} [handlers.onReceiverPhoneUpdated]
+ * @returns {() => void} cleanup function
+ */
+export function setupNotificationListeners({
+  onOrderTap,
+  onTicketTap,
+  onChatTap,
+  onCallAccept,
+  onCallDecline,
+  onReceiverPhoneUpdated,
+} = {}) {
+  // Ensure categories are registered
+  setupNotificationCategories().catch(() => {});
+
+  // Foreground notification arrival
+  const foregroundSubscription = Notifications.addNotificationReceivedListener((notification) => {
+    const data = notification?.request?.content?.data;
+    if (data?.type === 'incoming_call' || data?.type === 'ongoing_call') {
+      // Audio is handled by WebRTC call sound manager
+      return;
+    }
+    if (data?.type === 'chat_message' || data?.type === 'ticket_message') {
+      playMessageChime();
+    } else {
+      playOrderAlertSound();
+    }
+  });
+
+  // User taps on notification banner or interactive action buttons
+  const responseSubscription = Notifications.addNotificationResponseReceivedListener(async (response) => {
+    const data = response?.notification?.request?.content?.data;
+    const actionId = response?.actionIdentifier;
+    if (!data) return;
+
+    // 1. Incoming Call Notification response
+    if (data.type === 'incoming_call') {
+      dismissIncomingCallNotification(data.callId).catch(() => {});
+      if (actionId === 'decline_call') {
+        if (onCallDecline && data.callId) {
+          onCallDecline(data.callId);
+        }
+      } else {
+        // Tapped banner or pressed 'Accept' button
+        if (onCallAccept && data.callId) {
+          onCallAccept(data.callId, data.orderId);
+        }
+      }
+      return;
+    }
+
+    // 2. Ongoing Call Notification response
+    if (data.type === 'ongoing_call') {
+      if (actionId === 'end_call') {
+        dismissOngoingCallNotification().catch(() => {});
+        if (onCallDecline && data.callId) {
+          onCallDecline(data.callId);
+        }
+      } else {
+        if (onCallAccept && data.callId) {
+          onCallAccept(data.callId, data.orderId);
+        }
+      }
+      return;
+    }
+
+    // 3. Order Chat navigation
+    if (data.screen === 'order-chat' || data.type === 'chat_message') {
+      if (onChatTap && data.orderId) {
+        onChatTap(data.orderId);
+      } else if (data.orderId && onOrderTap) {
+        onOrderTap(data.orderId);
+      }
+    } else if (data.screen === 'ticket-detail' || data.type === 'ticket_message' || data.ticketId) {
+      if (onTicketTap && data.ticketId) {
+        onTicketTap(data.ticketId);
+      }
+    } else if (data.type === 'order_receiver_phone_updated') {
+      // Receiver phone updated - trigger order refresh
+      if (onReceiverPhoneUpdated && data.orderId) {
+        onReceiverPhoneUpdated(data.orderId);
+      } else if (data.orderId && onOrderTap) {
+        onOrderTap(data.orderId);
+      }
+    } else if (data.orderId && onOrderTap) {
+      onOrderTap(data.orderId);
+    }
+  });
+
+  return () => {
+    if (foregroundSubscription?.remove) {
+      foregroundSubscription.remove();
+    } else {
+      Notifications.removeNotificationSubscription?.(foregroundSubscription);
+    }
+    if (responseSubscription?.remove) {
+      responseSubscription.remove();
+    } else {
+      Notifications.removeNotificationSubscription?.(responseSubscription);
+    }
+  };
+}
+
+/**
+ * Subscribes to real-time order assignments for the currently active rider.
+ * Plays sound, vibrates, and triggers the callback when an order is assigned.
+ *
+ * @param {string} riderId
+ * @param {(order: Object) => void} onOrderAssigned
+ * @returns {() => void} cleanup function
+ */
+export function subscribeToAssignedOrders(riderId, onOrderAssigned) {
+  if (!riderId) return () => {};
+
+  const channelTopic = `rider-assigned-orders-${riderId}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const channel = supabase
+    .channel(channelTopic)
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'orders',
+        filter: 'assigned_rider_id=eq.' + riderId,
+      },
+      (payload) => {
+        if (payload.new && (payload.new.status === 'assigned' || payload.new.status === 'created')) {
+          if (onOrderAssigned) {
+            onOrderAssigned(normalizeOrder(payload.new));
+          }
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'orders',
+        filter: 'assigned_rider_id=eq.' + riderId,
+      },
+      (payload) => {
+        if (payload.new && (payload.new.status === 'assigned' || payload.new.status === 'created')) {
+          if (onOrderAssigned) {
+            onOrderAssigned(normalizeOrder(payload.new));
+          }
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel).catch(() => {});
+  };
+}

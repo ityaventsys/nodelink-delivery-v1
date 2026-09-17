@@ -3,6 +3,7 @@ node_modules/
 dist/
 web-build/
 *.jks
+*.keystore-password
 *.p8
 *.p12
 *.key
@@ -13,10 +14,15 @@ npm-debug.*
 .env
 .env.local
 .env*.local
+google-services.json
+!apps/client/google-services.json
+!apps/rider/google-services.json
+GoogleService-Info.plist
 *.log
 .idea/
 .vscode/
 coverage/
+supabase/.temp/
 
 # local native projects from expo run
 apps/*/android/
