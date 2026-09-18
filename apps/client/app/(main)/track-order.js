@@ -46,6 +46,17 @@ function getHaversineDistanceKm(lat1, lon1, lat2, lon2) {
   return R * c;
 }
 
+function getClientVehiclePin(vehicleType) {
+  const t = String(vehicleType || '').toLowerCase().trim();
+  if (t === 'nodesend' || t === 'van' || t === 'bus' || t === 'truck') {
+    return require('../../assets/pins/van.png');
+  }
+  if (t === 'car' || t === 'sedan') {
+    return require('../../assets/pins/car.png');
+  }
+  return require('../../assets/pins/rider.png');
+}
+
 // How often to retry match_rider_to_order for an unassigned order while this
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
 // from the portal for this either.
@@ -619,11 +630,7 @@ export default function TrackOrderScreen() {
                         ? 'Location may be out of date'
                         : 'Courier en route'
                     }
-                    image={
-                      selected.vehicle_type === 'NODESEND'
-                        ? require('../../assets/pins/van.png')
-                        : require('../../assets/pins/rider.png')
-                    }
+                    image={getClientVehiclePin(riderInfo?.vehicle_type || selected?.vehicle_type)}
                     rotation={riderLocation.heading || 0}
                     anchor={{ x: 0.5, y: 0.5 }}
                     flat={true}
