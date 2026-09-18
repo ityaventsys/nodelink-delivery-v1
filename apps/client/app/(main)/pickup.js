@@ -3,8 +3,10 @@ import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-nati
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
+import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
@@ -233,45 +235,103 @@ export default function PickupScreen() {
         {pin ? <Marker coordinate={pin} pinColor={colors.blue} title="You" /> : null}
       </MapView>
       <View style={styles.sheet}>
-        <Text style={styles.title}>Pickup</Text>
-        <Pressable style={styles.chip} onPress={handleUseMyLocation} disabled={locating}>
-          {locating ? (
-            <ActivityIndicator size="small" color={colors.blue} />
-          ) : (
-            <Text style={styles.chipText}>Use my location</Text>
-          )}
-        </Pressable>
-        <Text style={styles.hint}>Or tap the map to drop a pin</Text>
-        <Pressable onPress={() => router.push('/(main)/send-elsewhere')}>
-          <Text style={styles.remoteLink}>Not there? Send from elsewhere</Text>
-        </Pressable>
-        <Text style={styles.addr}>{draft.pickupLabel || 'No point selected yet'}</Text>
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-        {checkingNode ? (
-          <Text style={styles.warn}>Checking service nodes…</Text>
-        ) : node && !nodeHasGeofence ? (
-          <Text style={styles.warn}>Nearest node ({node.node_name}) has no service node radius set yet.</Text>
-        ) : node && nodeHasGeofence ? (
-          <Text style={ready ? styles.riders : styles.warn}>
-            You are {Math.round(node.distance_meters)}m from {node.node_name}
-            {ready ? ' — inside the service node' : ' — outside the service node'}
-          </Text>
-        ) : outsideNode ? (
-          <Text style={styles.warn}>No active service node found near this point.</Text>
-        ) : (
-          <Text style={styles.warn}>Must be inside a service node to continue</Text>
-        )}
-        {nodeHasGeofence && riderCount != null ? (
-          <View style={[styles.riderBadge, riderCount > 0 ? styles.riderBadgeOn : styles.riderBadgeOff]}>
-            <Text style={riderCount > 0 ? styles.riderBadgeTextOn : styles.riderBadgeTextOff}>
-              {ridersLabel(riderCount)}
+        <View style={styles.dragHandle} />
+        <View style={styles.sheetHeader}>
+          <Text style={styles.title}>Pickup location</Text>
+          <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
+        </View>
+
+        <View style={styles.actionsRow}>
+          <Pressable
+            style={({ pressed }) => [styles.pillBtn, pressed && styles.pillBtnPressed]}
+            onPress={handleUseMyLocation}
+            disabled={locating}
+          >
+            {locating ? (
+              <ActivityIndicator size="small" color={colors.blue} />
+            ) : (
+              <>
+                <Ionicons name="navigate" size={15} color={colors.blue} />
+                <Text style={styles.pillBtnText}>Use my location</Text>
+              </>
+            )}
+          </Pressable>
+
+          <Pressable
+            style={({ pressed }) => [styles.pillBtnSecondary, pressed && styles.pillBtnPressed]}
+            onPress={() => router.push('/(main)/send-elsewhere')}
+          >
+            <Ionicons name="swap-horizontal" size={15} color={colors.charcoal} />
+            <Text style={styles.pillBtnSecondaryText}>Send from elsewhere</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.addressCard}>
+          <View style={styles.addressIconWrap}>
+            <Ionicons name="location" size={20} color={colors.blue} />
+          </View>
+          <View style={styles.addressTextCol}>
+            <Text style={styles.addressLabel}>PICKUP POINT</Text>
+            <Text style={styles.addr} numberOfLines={2}>
+              {draft.pickupLabel || 'Drop a pin on the map'}
             </Text>
           </View>
+        </View>
+
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+
+        {/* Node status / geofence badge */}
+        {checkingNode ? (
+          <View style={[styles.statusBox, styles.statusBoxLoading]}>
+            <ActivityIndicator size="small" color={colors.muted} />
+            <Text style={styles.statusBoxText}>Checking nearest service node…</Text>
+          </View>
+        ) : node && !nodeHasGeofence ? (
+          <View style={[styles.statusBox, styles.statusBoxWarning]}>
+            <Ionicons name="alert-circle" size={16} color={colors.orange} />
+            <Text style={styles.statusBoxWarningText}>
+              Nearest node ({node.node_name}) has no active radius configured.
+            </Text>
+          </View>
+        ) : node && nodeHasGeofence ? (
+          <View style={[styles.statusBox, ready ? styles.statusBoxSuccess : styles.statusBoxWarning]}>
+            <Ionicons
+              name={ready ? 'checkmark-circle' : 'alert-circle'}
+              size={16}
+              color={ready ? colors.green : colors.orange}
+            />
+            <Text style={ready ? styles.statusBoxSuccessText : styles.statusBoxWarningText}>
+              {ready
+                ? `Inside ${node.node_name} (${Math.round(node.distance_meters)}m)`
+                : `Outside ${node.node_name} (${Math.round(node.distance_meters)}m away)`}
+            </Text>
+          </View>
+        ) : outsideNode ? (
+          <View style={[styles.statusBox, styles.statusBoxWarning]}>
+            <Ionicons name="alert-circle" size={16} color={colors.orange} />
+            <Text style={styles.statusBoxWarningText}>No active service node found near this point.</Text>
+          </View>
+        ) : (
+          <View style={[styles.statusBox, styles.statusBoxWarning]}>
+            <Ionicons name="information-circle" size={16} color={colors.orange} />
+            <Text style={styles.statusBoxWarningText}>Must be inside a service node to continue</Text>
+          </View>
+        )}
+
+        {nodeHasGeofence && riderCount != null ? (
+          <StatusPill
+            label={ridersLabel(riderCount)}
+            variant={riderCount > 0 ? 'green' : 'muted'}
+            pulse={riderCount > 0}
+            icon={<Ionicons name="bicycle" size={13} color={riderCount > 0 ? '#16A34A' : '#64748B'} />}
+          />
         ) : null}
+
         <Button
           label="Confirm pickup"
           disabled={!ready}
           onPress={() => setOptionSheetOpen(true)}
+          style={styles.confirmBtn}
         />
       </View>
 
@@ -293,40 +353,102 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { flex: 1 },
   sheet: {
-    backgroundColor: colors.canvas,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: 24,
-    gap: 8,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: 22,
+    paddingBottom: 36,
+    gap: 12,
+    borderTopWidth: 1,
+    borderColor: colors.borderLight,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: -4 },
+    elevation: 6,
   },
-  title: { fontSize: 24, fontWeight: '700', color: colors.charcoal },
-  chip: {
-    alignSelf: 'flex-start',
+  dragHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.borderStrong,
+    alignSelf: 'center',
+    marginBottom: 4,
+  },
+  sheetHeader: {
+    marginBottom: 2,
+  },
+  title: { fontSize: 20, fontWeight: '800', color: colors.charcoal, letterSpacing: -0.2 },
+  hint: { color: colors.muted, fontSize: 13, marginTop: 2 },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginVertical: 2,
+  },
+  pillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#EFF6FF',
+    borderRadius: radius.full,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  pillBtnSecondary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderRadius: radius.full,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    minWidth: 120,
+  },
+  pillBtnPressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.98 }],
+  },
+  pillBtnText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
+  pillBtnSecondaryText: { color: colors.charcoal, fontSize: 13, fontWeight: '600' },
+  addressCard: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: radius.lg,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  chipText: { color: colors.blue, fontWeight: '600' },
-  hint: { color: colors.muted, fontSize: 13 },
-  remoteLink: { color: colors.blue, fontSize: 13, fontWeight: '600', marginTop: 4 },
-  addr: { color: colors.charcoal, fontSize: 16, marginTop: 4 },
+  addressIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addressTextCol: { flex: 1 },
+  addressLabel: { ...typography.micro, color: colors.muted, letterSpacing: 0.6 },
+  addr: { color: colors.charcoal, fontSize: 14, fontWeight: '700', marginTop: 2 },
   error: { color: colors.orange, fontSize: 13 },
-  riders: { color: colors.green, fontWeight: '600', marginBottom: 8 },
-  riderBadge: {
-    alignSelf: 'flex-start',
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    marginTop: 2,
-    marginBottom: 8,
+  statusBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    borderWidth: 1,
   },
-  riderBadgeOn: { backgroundColor: 'rgba(0,135,81,0.12)' },
-  riderBadgeOff: { backgroundColor: colors.white },
-  riderBadgeTextOn: { color: colors.green, fontWeight: '600', fontSize: 13 },
-  riderBadgeTextOff: { color: colors.muted, fontWeight: '500', fontSize: 13 },
-  warn: { color: colors.orange, marginBottom: 8 },
+  statusBoxLoading: { backgroundColor: '#F8FAFC', borderColor: colors.border },
+  statusBoxSuccess: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
+  statusBoxWarning: { backgroundColor: '#FFF7ED', borderColor: '#FDBA74' },
+  statusBoxText: { color: colors.muted, fontSize: 13, fontWeight: '500' },
+  statusBoxSuccessText: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
+  statusBoxWarningText: { color: '#EA580C', fontSize: 13, fontWeight: '700' },
+  confirmBtn: { marginTop: 4 },
 });

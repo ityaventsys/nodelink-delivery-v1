@@ -8,8 +8,7 @@ import { supabase } from './supabaseClient';
 // The state machine + vocabulary (CALL_STATUS, SIGNAL_KIND, callReducer) live
 // in @nodelink/shared/calls — this file is only the network layer.
 
-// The portal hands us the full URL of its TURN-credential route. Read once.
-export const ICE_URL = process.env.EXPO_PUBLIC_RTC_ICE_URL || null;
+export const ICE_URL = process.env.EXPO_PUBLIC_RTC_ICE_URL || 'https://portal.nodelink.ng/api/rtc/ice';
 
 // Defensive unwrap — PostgREST's wrapping for composite-returning functions
 // isn't worth gambling on (same lesson as create_order / nearby_service_node).

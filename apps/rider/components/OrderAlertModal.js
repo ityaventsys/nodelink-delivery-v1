@@ -13,7 +13,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, formatNaira } from '../lib/payments';
-import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder, fetchActiveOrderForRider } from '../lib/orders';
+import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder, fetchActiveOrderForRider, isActiveJobStatus } from '../lib/orders';
 import { setActiveOrder, getState } from '../lib/riderState';
 import { session } from '../lib/session';
 import { supabase } from '../lib/supabaseClient';
@@ -140,7 +140,7 @@ export function OrderAlertModal() {
 
         // 1. Check if rider is already executing an active delivery
         const active = await fetchActiveOrderForRider(riderId);
-        if (active && ['assigned', 'picked_up', 'in_transit'].includes(active.status)) {
+        if (active && isActiveJobStatus(active)) {
           setActiveOrder(active);
           acceptedOrderIds.add(active.id);
           stopOrderAlertRinger();
@@ -169,14 +169,14 @@ export function OrderAlertModal() {
           if (!isMounted || isPresentingRef.current) return;
           const currentState = getState();
           // Skip polling if rider is already executing an active delivery in memory
-          if (currentState.activeOrder && ['assigned', 'picked_up', 'in_transit'].includes(currentState.activeOrder.status)) {
+          if (currentState.activeOrder && isActiveJobStatus(currentState.activeOrder)) {
             acceptedOrderIds.add(currentState.activeOrder.id);
             return;
           }
 
           // Verify with server before treating any order as a new offer
           const currentActive = await fetchActiveOrderForRider(riderId);
-          if (currentActive && ['assigned', 'picked_up', 'in_transit'].includes(currentActive.status)) {
+          if (currentActive && isActiveJobStatus(currentActive)) {
             setActiveOrder(currentActive);
             acceptedOrderIds.add(currentActive.id);
             return;

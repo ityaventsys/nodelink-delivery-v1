@@ -27,6 +27,18 @@ async function callOrderServerAction(payload) {
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
 /**
+ * An `assigned` order with no `accepted_by_rider_at` is an OFFER awaiting
+ * the rider's accept/decline choice — not an active job. Treating it as
+ * active here would silently adopt it into the rider's state without ever
+ * running it through the accept/decline flow.
+ */
+export function isActiveJobStatus(order) {
+  if (!order) return false;
+  if (order.status === 'picked_up' || order.status === 'in_transit') return true;
+  return order.status === 'assigned' && !!order.accepted_by_rider_at;
+}
+
+/**
  * Records a declined or cancelled trip into local storage
  * so it appears in the Rider's Trip History under Declined / Cancelled.
  */
@@ -65,6 +77,7 @@ export function compactOrderForCache(norm) {
     id: norm.id,
     ref: norm.ref,
     status: norm.status,
+    accepted_by_rider_at: norm.accepted_by_rider_at,
     price_kobo: norm.price_kobo,
     rider_earning_kobo: norm.rider_earning_kobo,
     estimated_rider_earning_kobo: norm.estimated_rider_earning_kobo,
@@ -386,7 +399,8 @@ const ACTIVE_ORDER_CACHE_KEY = 'nodelink_active_order_cache_v1';
 
 /**
  * Fetches the active delivery order assigned to a specific rider.
- * Statuses: 'assigned', 'picked_up', 'in_transit'
+ * Statuses: 'picked_up', 'in_transit', or 'assigned' only once accepted
+ * (accepted_by_rider_at set) — a bare offer is not an active job.
  *
  * @param {string} riderId - UUID of the rider
  * @returns {Promise<Object|null>}

@@ -2,15 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert } from 'react-native';
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import {
-  colors,
-  radius,
   ORDER_STATUSES,
   TERMINAL_ORDER_STATUSES,
   ORDER_STATUS_LABELS,
   isActiveDelivery,
   looksLikePhoneNumber,
 } from '@nodelink/shared';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
 import { getRoutePolyline } from '../../lib/placesProxy';
 import { sendDeliveryPin, hasSentDeliveryPin } from '../../lib/deliveryPin';
@@ -22,6 +22,8 @@ import { useToast } from '../../lib/toast';
 import Field from '../../components/Field';
 import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
+import StatusPill from '../../components/StatusPill';
+import DotLoader from '../../components/DotLoader';
 
 // How often to retry match_rider_to_order for an unassigned order while this
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
@@ -46,6 +48,34 @@ const NIGERIA_WIDE_REGION = {
 // shown in place of the masked UUID.
 const ORDER_COLUMNS =
   'id, reference, status, assigned_rider_id, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, receiver_phone, created_at';
+
+const MILESTONE_META = {
+  created: {
+    icon: 'document-text',
+    label: 'Order Placed',
+    detail: 'Order received and matching with nearest node courier',
+  },
+  assigned: {
+    icon: 'person',
+    label: 'Rider Assigned',
+    detail: 'Courier accepted and heading to pickup location',
+  },
+  picked_up: {
+    icon: 'cube',
+    label: 'Package Picked Up',
+    detail: 'Package verified and secured in transit bag',
+  },
+  in_transit: {
+    icon: 'bicycle',
+    label: 'In Transit',
+    detail: 'Courier en route to recipient destination',
+  },
+  delivered: {
+    icon: 'checkmark-circle',
+    label: 'Delivered',
+    detail: 'Package handed over and recipient verified',
+  },
+};
 
 export default function TrackOrderScreen() {
   const { orderId: initialOrderId } = useLocalSearchParams();
@@ -331,6 +361,9 @@ export default function TrackOrderScreen() {
           onPress={() => setPickerOpen((open) => !open)}
           disabled={loadingOrders || orders.length === 0}
         >
+          <View style={styles.pickerIcon}>
+            <Ionicons name="cube-outline" size={18} color={colors.green} />
+          </View>
           <Text style={styles.pickerLabel} numberOfLines={1}>
             {loadingOrders
               ? 'Loading orders…'
@@ -341,7 +374,11 @@ export default function TrackOrderScreen() {
                   : 'Select an order'}
           </Text>
           {orders.length > 0 ? (
-            <Text style={styles.pickerChevron}>{pickerOpen ? '▲' : '▼'}</Text>
+            <Ionicons
+              name={pickerOpen ? 'chevron-up' : 'chevron-down'}
+              size={16}
+              color={colors.muted}
+            />
           ) : null}
         </Pressable>
 
@@ -391,12 +428,22 @@ export default function TrackOrderScreen() {
               pinColor={colors.green}
             />
             {routeCoords.length >= 2 ? (
-              <Polyline
-                coordinates={routeCoords}
-                strokeColor={colors.green}
-                strokeWidth={4}
-                {...(routeIsFallback ? { lineDashPattern: [8, 8] } : {})}
-              />
+              <>
+                <Polyline
+                  coordinates={routeCoords}
+                  strokeColor="rgba(16, 185, 129, 0.35)"
+                  strokeWidth={8}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+                <Polyline
+                  coordinates={routeCoords}
+                  strokeColor="#10B981"
+                  strokeWidth={4.5}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              </>
             ) : null}
             {riderLocation ? (
               <Marker
@@ -410,7 +457,7 @@ export default function TrackOrderScreen() {
         ) : null}
       </MapView>
 
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent}>
+      <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} showsVerticalScrollIndicator={false}>
         {routeIsFallback && hasRoutePoints ? (
           <Text style={styles.routeNote}>
             Approximate straight-line route — live directions unavailable right now.
@@ -424,18 +471,27 @@ export default function TrackOrderScreen() {
         ) : null}
 
         <View style={styles.banner}>
-          <View style={[styles.live, isTerminal && styles.liveTerminal]} />
           <View style={styles.bannerCol}>
-            <Text style={styles.liveText} numberOfLines={1}>
-              {selected ? orderLabel(selected) : 'No order selected'}
-            </Text>
+            <View style={styles.bannerRefRow}>
+              <Text style={styles.liveText} numberOfLines={1}>
+                {selected ? orderLabel(selected) : 'No order selected'}
+              </Text>
+              {selected ? (
+                <StatusPill
+                  label={ORDER_STATUS_LABELS[status] || status}
+                  variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
+                  pulse={!isTerminal && status !== 'delivered'}
+                  size="sm"
+                />
+              ) : null}
+            </View>
             {selected?.created_at ? (
-              <Text style={styles.bannerSub}>Created {formatCreated(selected.created_at)}</Text>
+              <Text style={styles.bannerSub}>Placed {formatCreated(selected.created_at)}</Text>
             ) : null}
           </View>
         </View>
 
-        {loadingOrders ? <ActivityIndicator style={{ marginBottom: 16 }} /> : null}
+        {loadingOrders ? <DotLoader color={colors.green} size={8} style={{ marginBottom: 16 }} /> : null}
         {ordersError ? <Text style={styles.errorText}>{ordersError}</Text> : null}
         {!loadingOrders && !ordersError && orders.length === 0 ? (
           <Text style={styles.emptyText}>
@@ -443,32 +499,32 @@ export default function TrackOrderScreen() {
           </Text>
         ) : null}
 
-        {/* Contact the rider — inline, above the timeline. Only while a rider
-            is assigned and the delivery is active (the RPCs gate on this). */}
+        {/* Contact the rider — inline action buttons */}
         {selected?.assigned_rider_id && isActiveDelivery(selected.status) ? (
           <View style={styles.contactRow}>
             <Pressable
-              style={styles.contactBtn}
+              style={styles.contactBtnMessage}
               onPress={() =>
                 router.push({
                   pathname: '/(main)/rider-chat',
-                  params: { orderId: selected.id },
+                  params: {
+                    orderId: selected.id,
+                    orderStatus: selected.status,
+                    closed: (selected.status === 'delivered' || !isActiveDelivery(selected.status)) ? '1' : '0',
+                  },
                 })
               }
             >
-              <Icon name="chat" size={19} color={colors.green} />
-              <Text style={styles.contactBtnText}>Message</Text>
+              <Ionicons name="chatbubble-ellipses" size={18} color={colors.green} />
+              <Text style={styles.contactBtnTextMessage}>Message</Text>
             </Pressable>
-            <CallButton order={selected} compact style={styles.contactBtn} />
+            <CallButton order={selected} compact style={styles.contactBtnCall} />
           </View>
         ) : null}
 
-        {/* Customer self-cancel — before pickup only (see the comment above
-            confirmCancelOrder). Deliberately its own row, not merged into
-            contactRow above, since it's available even with no rider
-            assigned yet (status `created`), unlike Message/Call. */}
+        {/* Customer self-cancel — before pickup only */}
         {selected && CANCELLABLE_ORDER_STATUSES.includes(selected.status) ? (
-          <View style={{ marginBottom: 20 }}>
+          <View style={{ marginBottom: 16 }}>
             <Pressable
               style={styles.cancelBtn}
               onPress={() => confirmCancelOrder(selected.id)}
@@ -484,21 +540,22 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
-        {/* Receiver phone — editable through the whole active lifecycle
-            (see the comment above startEditPhone), not just before pickup
-            like cancellation. */}
+        {/* Receiver phone */}
         {selected && !isTerminal ? (
           <View style={styles.phoneCard}>
             <View style={styles.phoneRow}>
-              <Text style={styles.phoneLabel}>Receiver phone</Text>
+              <View style={styles.cardHeaderLeft}>
+                <Ionicons name="person-outline" size={16} color={colors.muted} />
+                <Text style={styles.phoneLabel}>Receiver phone</Text>
+              </View>
               {editingPhoneId !== selected.id ? (
-                <Pressable onPress={() => startEditPhone(selected)} hitSlop={8}>
-                  <Text style={styles.pinLink}>Edit</Text>
+                <Pressable onPress={() => startEditPhone(selected)} hitSlop={8} style={styles.editBtn}>
+                  <Text style={styles.editBtnText}>Edit</Text>
                 </Pressable>
               ) : null}
             </View>
             {editingPhoneId === selected.id ? (
-              <>
+              <View style={{ marginTop: 10 }}>
                 <Field
                   placeholder="0802 000 0000"
                   keyboardType="phone-pad"
@@ -515,41 +572,45 @@ export default function TrackOrderScreen() {
                     onPress={() => saveReceiverPhone(selected.id)}
                     disabled={savingPhone || !looksLikePhoneNumber(phoneDraft)}
                     hitSlop={8}
+                    style={styles.saveBtn}
                   >
                     {savingPhone ? (
-                      <ActivityIndicator size="small" color={colors.blue} />
+                      <ActivityIndicator size="small" color={colors.white} />
                     ) : (
-                      <Text style={styles.pinLink}>Save</Text>
+                      <Text style={styles.saveBtnText}>Save</Text>
                     )}
                   </Pressable>
                 </View>
-              </>
+              </View>
             ) : (
               <Text style={styles.phoneValue}>{selected.receiver_phone || '—'}</Text>
             )}
           </View>
         ) : null}
 
-        {/* Delivery verification PIN — only relevant once the rider is
-            actually en route with the package (2026-09-14 product decision).
-            Manual send/resend only — see the comment above the pin state
-            hooks for why this isn't auto-fired on screen visit anymore. */}
+        {/* Delivery verification PIN */}
         {selected && status === 'in_transit' ? (
           <View style={styles.pinCard}>
+            <View style={styles.pinHeader}>
+              <View style={styles.pinShieldBadge}>
+                <Ionicons name="shield-checkmark" size={16} color={colors.green} />
+              </View>
+              <Text style={styles.pinHeaderTitle}>Delivery Verification Code</Text>
+            </View>
             {pinStatus === 'idle' ? (
               <>
                 <Text style={styles.pinText}>
-                  Send a verification code to{' '}
-                  {selected.receiver_phone || 'the receiver'} — your rider will ask for it on
-                  delivery.
+                  Send a 4-digit code to{' '}
+                  <Text style={styles.boldText}>{selected.receiver_phone || 'the receiver'}</Text>. Your rider
+                  will ask for it on delivery.
                 </Text>
-                <Pressable onPress={() => fireDeliveryPin(selected.id)}>
-                  <Text style={styles.pinLink}>Send verification code</Text>
+                <Pressable style={styles.pinActionBtn} onPress={() => fireDeliveryPin(selected.id)}>
+                  <Text style={styles.pinActionBtnText}>Send verification code</Text>
                 </Pressable>
               </>
             ) : pinStatus === 'sending' ? (
               <View style={styles.pinRow}>
-                <ActivityIndicator size="small" color={colors.blue} />
+                <ActivityIndicator size="small" color={colors.green} />
                 <Text style={styles.pinText}>Sending verification code…</Text>
               </View>
             ) : pinStatus === 'error' ? (
@@ -557,18 +618,19 @@ export default function TrackOrderScreen() {
                 <Text style={styles.pinTextError}>
                   {pinError || 'Could not send the verification code.'}
                 </Text>
-                <Pressable onPress={() => fireDeliveryPin(selected.id)}>
-                  <Text style={styles.pinLink}>Try again</Text>
+                <Pressable style={styles.pinActionBtn} onPress={() => fireDeliveryPin(selected.id)}>
+                  <Text style={styles.pinActionBtnText}>Try again</Text>
                 </Pressable>
               </>
             ) : (
               <>
                 <Text style={styles.pinText}>
                   A verification code was sent to{' '}
-                  {selected.receiver_phone || 'the receiver'}. Your rider will ask for it on
-                  delivery — don't share it with anyone else.
+                  <Text style={styles.boldText}>{selected.receiver_phone || 'the receiver'}</Text>. Your rider
+                  will ask for it on delivery.
                 </Text>
-                <Pressable onPress={() => fireDeliveryPin(selected.id)}>
+                <Pressable style={styles.pinResendBtn} onPress={() => fireDeliveryPin(selected.id)}>
+                  <Ionicons name="refresh" size={14} color={colors.blue} />
                   <Text style={styles.pinLink}>Resend code</Text>
                 </Pressable>
               </>
@@ -578,38 +640,108 @@ export default function TrackOrderScreen() {
 
         {selected && isTerminal ? (
           <View style={styles.terminalCard}>
+            <Ionicons name="information-circle" size={24} color={colors.orange} />
             <Text style={styles.terminalText}>{ORDER_STATUS_LABELS[status]}</Text>
           </View>
         ) : selected ? (
-          ORDER_STATUSES.map((s, i) => {
-            const done = currentIndex >= 0 && i <= currentIndex;
-            const on = s === status;
-            return (
-              <View key={s} style={styles.step}>
-                <View style={[styles.rail, done && styles.railOn]} />
-                <View style={[styles.dot, done && styles.dotOn, on && styles.dotCurrent]} />
-                <Text style={[styles.label, on && styles.labelOn]}>{ORDER_STATUS_LABELS[s]}</Text>
+          <View style={styles.timelineCard}>
+            <View style={styles.timelineHeader}>
+              <Text style={styles.timelineTitle}>TRIP PROGRESS</Text>
+              <StatusPill
+                label={ORDER_STATUS_LABELS[status] || status}
+                variant={status === 'delivered' ? 'green' : 'orange'}
+                pulse={status !== 'delivered'}
+                size="sm"
+              />
+            </View>
+
+            {/* Clean horizontal milestone stepper matching rider OrderStepper */}
+            <View style={styles.stepperRow}>
+              {['assigned', 'picked_up', 'in_transit', 'delivered'].map((stepKey, idx, arr) => {
+                const stepOrder = ['created', 'assigned', 'picked_up', 'in_transit', 'delivered'];
+                const stepIdx = stepOrder.indexOf(stepKey);
+                const isDelivered = status === 'delivered';
+                const done = isDelivered ? true : currentIndex > stepIdx;
+                const isCurrent = !isDelivered && currentIndex === stepIdx;
+                const isLast = idx === arr.length - 1;
+                const labels = {
+                  assigned: 'Accepted',
+                  picked_up: 'Picked Up',
+                  in_transit: 'In Transit',
+                  delivered: 'Delivered',
+                };
+                return (
+                  <View key={stepKey} style={styles.stepperStep}>
+                    <View style={styles.stepperCol}>
+                      <View
+                        style={[
+                          styles.stepperCircle,
+                          done && styles.stepperCircleDone,
+                          isCurrent && styles.stepperCircleCurrent,
+                        ]}
+                      >
+                        {done ? (
+                          <Ionicons name="checkmark" size={11} color="#FFFFFF" />
+                        ) : isCurrent ? (
+                          <View style={styles.stepperDot} />
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[
+                          styles.stepperLabel,
+                          (done || isCurrent) && styles.stepperLabelActive,
+                          isCurrent && styles.stepperLabelCurrent,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {labels[stepKey]}
+                      </Text>
+                    </View>
+                    {!isLast && (
+                      <View
+                        style={[styles.stepperLine, (done || isCurrent) && styles.stepperLineDone]}
+                      />
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+
+            {/* Active milestone callout */}
+            {MILESTONE_META[status]?.detail ? (
+              <View style={styles.activeMilestoneBox}>
+                <Ionicons
+                  name={MILESTONE_META[status]?.icon || 'information-circle'}
+                  size={15}
+                  color={colors.green}
+                />
+                <Text style={styles.activeMilestoneText}>
+                  {MILESTONE_META[status].detail}
+                </Text>
               </View>
-            );
-          })
+            ) : null}
+          </View>
         ) : null}
 
         {selected?.assigned_rider_id && !isActiveDelivery(selected.status) ? (
-          // Finished delivery — the transcript stays readable for 7 days
-          // (portal 0037), then chat_open_rider_thread reports it's gone.
           <Pressable
             style={styles.riderChatBtn}
             onPress={() =>
               router.push({
                 pathname: '/(main)/rider-chat',
-                params: { orderId: selected.id, closed: '1' },
+                params: {
+                  orderId: selected.id,
+                  orderStatus: selected.status,
+                  closed: '1',
+                },
               })
             }
           >
+            <Ionicons name="chatbubbles-outline" size={18} color={colors.muted} />
             <Text style={[styles.riderChatText, styles.riderChatTextMuted]}>
               View conversation with rider
             </Text>
-            <Text style={styles.riderChatChev}>›</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.muted} />
           </Pressable>
         ) : null}
       </ScrollView>
@@ -618,139 +750,439 @@ export default function TrackOrderScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.canvas },
-  pickerWrap: { padding: 16, paddingBottom: 8, zIndex: 10 },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  pickerWrap: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    zIndex: 10,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
   pickerButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.white,
+    gap: 10,
+    backgroundColor: colors.bg,
     borderRadius: radius.md,
     paddingHorizontal: 14,
-    paddingVertical: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  pickerLabel: { flex: 1, color: colors.charcoal, fontSize: 15, fontWeight: '600' },
-  pickerChevron: { color: colors.muted, fontSize: 12 },
+  pickerIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.softGreen,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerLabel: { flex: 1, color: colors.charcoal, fontSize: 14, fontWeight: '700' },
   pickerList: {
     marginTop: 6,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: radius.md,
     overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...elevation.md,
   },
   pickerScroll: { maxHeight: 240 },
   pickerRow: {
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.borderLight,
   },
-  pickerRowActive: { backgroundColor: colors.canvas },
-  pickerRowText: { color: colors.charcoal, fontSize: 15, fontWeight: '500' },
+  pickerRowActive: { backgroundColor: colors.softGreen },
+  pickerRowText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
   pickerRowSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  map: { height: 300 },
-  sheet: { flex: 1, backgroundColor: colors.canvas },
-  sheetContent: { padding: 24 },
-  routeNote: { color: colors.muted, fontSize: 13, marginBottom: 12, lineHeight: 18 },
+  map: { height: 260 },
+  sheet: { flex: 1, backgroundColor: colors.bg },
+  sheetContent: { padding: 16, paddingBottom: 40 },
+  routeNote: {
+    color: colors.muted,
+    fontSize: 12,
+    marginBottom: 10,
+    lineHeight: 16,
+    backgroundColor: colors.softGray,
+    padding: 8,
+    borderRadius: radius.sm,
+  },
   banner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    padding: 12,
-    marginBottom: 20,
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   bannerCol: { flex: 1 },
-  live: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.blue },
-  liveTerminal: { backgroundColor: colors.orange },
-  liveText: { color: colors.blue, fontWeight: '600' },
-  bannerSub: { color: colors.muted, fontSize: 13, marginTop: 2 },
-  contactRow: { flexDirection: 'row', gap: 12, marginBottom: 20 },
-  contactBtn: {
+  bannerRefRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  liveText: { color: colors.charcoal, fontSize: 16, fontWeight: '800', flex: 1 },
+  bannerSub: { color: colors.muted, fontSize: 12, marginTop: 4, fontWeight: '500' },
+  contactRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  contactBtnMessage: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    paddingVertical: 14,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
+    paddingVertical: 13,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
   },
-  contactBtnText: { color: colors.green, fontSize: 15, fontWeight: '700' },
+  contactBtnTextMessage: { color: '#16A34A', fontSize: 14, fontWeight: '700' },
+  contactBtnCall: {
+    flex: 1,
+    backgroundColor: '#EFF6FF',
+    borderRadius: radius.full,
+    paddingVertical: 13,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
   cancelBtn: {
     alignItems: 'center',
-    backgroundColor: colors.white,
+    backgroundColor: '#FEECEC',
     borderRadius: radius.md,
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
-  cancelBtnText: { color: colors.orange, fontSize: 15, fontWeight: '700' },
+  cancelBtnText: { color: colors.danger, fontSize: 13, fontWeight: '700' },
   phoneCard: {
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
     padding: 16,
-    marginBottom: 20,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  cardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   phoneRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   phoneLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
-  phoneValue: { color: colors.charcoal, fontSize: 15, fontWeight: '600', marginTop: 4 },
+  phoneValue: { color: colors.charcoal, fontSize: 15, fontWeight: '700', marginTop: 6 },
+  editBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.full,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  editBtnText: { color: colors.blue, fontSize: 11, fontWeight: '700' },
   phoneActions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
     alignItems: 'center',
-    gap: 20,
-    marginTop: 4,
+    gap: 16,
+    marginTop: 8,
   },
   phoneCancelText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+  saveBtn: {
+    backgroundColor: colors.blue,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.sm,
+  },
+  saveBtnText: { color: colors.white, fontSize: 13, fontWeight: '700' },
   pinCard: {
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    padding: 16,
-    marginBottom: 20,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.xl,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+  },
+  pinHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  pinShieldBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinHeaderTitle: {
+    color: '#166534',
+    fontSize: 14,
+    fontWeight: '800',
   },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pinText: { color: colors.charcoal, fontSize: 13, lineHeight: 19 },
-  pinTextError: { color: colors.orange, fontSize: 13, lineHeight: 19 },
-  pinLink: { color: colors.blue, fontSize: 13, fontWeight: '700', marginTop: 8 },
+  boldText: { fontWeight: '700' },
+  pinTextError: { color: colors.orange, fontSize: 13, lineHeight: 19, marginTop: 4 },
+  pinActionBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.green,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radius.md,
+    marginTop: 10,
+  },
+  pinActionBtnText: {
+    color: colors.white,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  pinResendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 8,
+  },
+  pinLink: { color: colors.blue, fontSize: 13, fontWeight: '700' },
   errorText: { color: colors.orange, marginBottom: 16 },
   emptyText: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   terminalCard: {
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
     padding: 20,
     alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
   },
-  terminalText: { color: colors.orange, fontSize: 18, fontWeight: '700' },
-  step: { flexDirection: 'row', alignItems: 'center', marginBottom: 20 },
+  terminalText: { color: colors.orange, fontSize: 16, fontWeight: '700' },
+  timelineCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  timelineHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  timelineTitle: {
+    color: colors.muted,
+    ...typography.label,
+    fontSize: 11,
+    letterSpacing: 0.8,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  stepperStep: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    position: 'relative',
+  },
+  stepperCol: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  stepperCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperCircleDone: {
+    backgroundColor: '#10B981',
+    borderColor: '#10B981',
+  },
+  stepperCircleCurrent: {
+    borderColor: colors.orange,
+    backgroundColor: '#FFFFFF',
+  },
+  stepperDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.orange,
+  },
+  stepperLabel: {
+    marginTop: 4,
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#94A3B8',
+    textAlign: 'center',
+  },
+  stepperLabelActive: {
+    color: colors.charcoal,
+    fontWeight: '700',
+  },
+  stepperLabelCurrent: {
+    color: colors.orange,
+    fontWeight: '700',
+  },
+  stepperLine: {
+    position: 'absolute',
+    top: 10,
+    left: '52%',
+    right: -4,
+    height: 2,
+    backgroundColor: '#E2E8F0',
+  },
+  stepperLineDone: {
+    backgroundColor: '#10B981',
+  },
+  activeMilestoneBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 12,
+  },
+  activeMilestoneText: {
+    color: '#166534',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    flex: 1,
+  },
+  step: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', marginBottom: 20 },
+  stepActive: {
+    backgroundColor: 'transparent',
+  },
+  stepTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  activePill: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.full,
+  },
+  activePillText: {
+    color: '#EA580C',
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
   rail: {
     position: 'absolute',
-    left: 6,
-    top: 18,
+    left: 10,
+    top: 22,
     width: 2,
-    height: 28,
+    bottom: -16,
     backgroundColor: colors.border,
   },
   railOn: { backgroundColor: colors.green },
-  dot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: colors.border,
+  dotSlot: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginRight: 12,
   },
-  dotOn: { backgroundColor: colors.green },
-  dotCurrent: { backgroundColor: colors.orange },
-  label: { color: colors.muted, fontSize: 16 },
-  labelOn: { color: colors.charcoal, fontWeight: '700' },
+  dotDone: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dotCurrentOuter: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 2,
+    borderColor: '#86EFAC',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dotCurrentInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.green,
+  },
+  dotPending: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+  },
+  stepInfo: {
+    flex: 1,
+    paddingTop: 1,
+  },
+  label: { color: colors.muted, fontSize: 15, fontWeight: '600' },
+  labelOn: { color: colors.charcoal, fontWeight: '800' },
+  labelDone: { color: colors.charcoal, fontWeight: '700' },
+  stepDetail: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 2,
+    lineHeight: 16,
+    fontWeight: '500',
+  },
+  stepDetailDone: {
+    color: '#64748B',
+  },
   riderChatBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.white,
-    borderRadius: radius.md,
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    marginTop: 4,
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: 8,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
-  riderChatText: { flex: 1, color: colors.charcoal, fontSize: 15, fontWeight: '700' },
-  riderChatTextMuted: { color: colors.muted, fontWeight: '600' },
-  riderChatChev: { color: colors.muted, fontSize: 22, lineHeight: 22 },
+  riderChatText: { flex: 1, color: colors.charcoal, fontSize: 14, fontWeight: '700' },
+  riderChatTextMuted: { color: colors.muted },
 });

@@ -1,25 +1,15 @@
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius, NIGERIA_STATES } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { NIGERIA_STATES } from '@nodelink/shared';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft } from '../../lib/orderDraft';
 
-// Stub — reached by picking STANDARD in the delivery-option sheet, which is
-// always treated as a larger-than-2-wheeler trip regardless of weight
-// (product decision, 2026-09-13 — see DELIVERY_OPTIONS' comment). The
-// weight-based cap (over 25kg) is handled entirely on Dropoff itself now
-// (cargoModalVisible, an in-place modal) rather than a redirect through
-// here — reversed 2026-09-17 so typing a heavy weight doesn't yank the
-// customer off Dropoff. No cargo pricing RPC or order-creation path exists
-// yet on the portal side, so per product decision this screen does not
-// create an order; it just explains the situation and hands off to the
-// existing node-agent contact flow. Replace with a real cargo quote/booking
-// flow once the portal defines one.
 const COPY = {
   body:
-    "Standard deliveries need a vehicle larger than a bike, and that isn't priced " +
-    "automatically yet. Cargo booking is coming soon — for now, contact the service " +
-    "node below and they'll help you arrange this delivery directly.",
+    "Standard deliveries need dedicated freight vehicles or heavy cargo handling. " +
+    "Contact the service node below and a node agent will arrange custom pricing and scheduling for your shipment.",
   backLabel: 'Choose a different delivery option',
 };
 
@@ -29,7 +19,7 @@ export default function CargoScreen() {
 
   function handleStateSelect(state) {
     patch({
-      dropoffAddress: `${state.name} (approximate — no exact address)`,
+      dropoffAddress: `${state.name} (Approximate state destination)`,
       dropoffCity: state.name,
       dropoffLat: state.lat,
       dropoffLng: state.lng,
@@ -38,48 +28,64 @@ export default function CargoScreen() {
 
   return (
     <ScrollView style={styles.wrap} contentContainerStyle={styles.scroll}>
-      <Stack.Screen options={{ title: 'Cargo' }} />
+      <Stack.Screen options={{ title: 'Cargo & Freight' }} />
+      
+      {/* Top Banner Card */}
       <View style={styles.card}>
-        <Text style={styles.title}>This delivery needs a manual quote</Text>
+        <View style={styles.iconWrap}>
+          <Ionicons name="cube" size={24} color={colors.green} />
+        </View>
+        <Text style={styles.title}>Heavy Cargo & Freight</Text>
         <Text style={styles.body}>{COPY.body}</Text>
 
         <View style={styles.summary}>
-          <Row k="Pickup" v={draft.pickupLabel || draft.nodeName || '—'} />
-          <Row k="Dropoff" v={draft.dropoffAddress || '—'} />
-          <Row
-            k="Weight"
-            v={draft.packageWeightKg ? `${draft.packageWeightKg} kg` : '—'}
-          />
+          <View style={styles.summaryRow}>
+            <Text style={styles.k}>Pickup Point</Text>
+            <Text style={styles.v}>{draft.pickupLabel || draft.nodeName || '—'}</Text>
+          </View>
+          <View style={styles.divider} />
+          <View style={styles.summaryRow}>
+            <Text style={styles.k}>Dropoff Point</Text>
+            <Text style={styles.v}>{draft.dropoffAddress || '—'}</Text>
+          </View>
+          <View style={styles.divider} />
+          <View style={styles.summaryRow}>
+            <Text style={styles.k}>Package Weight</Text>
+            <Text style={styles.v}>
+              {draft.packageWeightKg ? `${draft.packageWeightKg} kg` : '—'}
+            </Text>
+          </View>
         </View>
       </View>
 
-      {/* Picking STANDARD skips Dropoff entirely (see pickup.js), so there's
-          no exact address on the draft yet. Per product decision, state-
-          level selection (approximate, no exact pin — the same fallback
-          dropoff.js's address search used to offer for every option) lives
-          here instead — a human arranges the exact specifics from here
-          anyway, so a state is enough context to start with. */}
+      {/* State Selection */}
       <View style={styles.card}>
-        <Text style={styles.label}>Dropoff state</Text>
-        <Text style={styles.hint}>Which state is this going to?</Text>
+        <Text style={styles.sectionTitle}>DROPOFF DESTINATION STATE</Text>
+        <Text style={styles.hint}>Select the state where your shipment is heading</Text>
+        
         <View style={styles.stateList}>
-          {NIGERIA_STATES.map((state) => (
-            <Pressable
-              key={state.name}
-              style={[
-                styles.stateRow,
-                draft.dropoffCity === state.name && styles.stateRowActive,
-              ]}
-              onPress={() => handleStateSelect(state)}
-            >
-              <Text style={styles.stateRowText}>{state.name}</Text>
-            </Pressable>
-          ))}
+          {NIGERIA_STATES.map((state) => {
+            const isSelected = draft.dropoffCity === state.name;
+            return (
+              <Pressable
+                key={state.name}
+                style={[styles.stateRow, isSelected && styles.stateRowActive]}
+                onPress={() => handleStateSelect(state)}
+              >
+                <Text style={[styles.stateRowText, isSelected && styles.stateRowTextActive]}>
+                  {state.name}
+                </Text>
+                {isSelected ? (
+                  <Ionicons name="checkmark-circle" size={18} color={colors.green} />
+                ) : null}
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
       <Button
-        label={draft.nodeName ? `Contact ${draft.nodeName}` : 'Contact node agent'}
+        label={draft.nodeName ? `Contact ${draft.nodeName} agent` : 'Contact node agent'}
         variant="accent"
         disabled={!draft.dropoffCity}
         onPress={() =>
@@ -89,45 +95,70 @@ export default function CargoScreen() {
           })
         }
       />
-      <View style={{ height: 12 }} />
+      <View style={{ height: 10 }} />
       <Button label={COPY.backLabel} variant="ghost" onPress={() => router.back()} />
     </ScrollView>
   );
 }
 
-function Row({ k, v }) {
-  return (
-    <View style={styles.row}>
-      <Text style={styles.k}>{k}</Text>
-      <Text style={styles.v}>{v}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.canvas },
-  scroll: { padding: 24, paddingBottom: 48 },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  scroll: { padding: 20, paddingBottom: 48, gap: 14 },
   card: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: radius.lg,
-    padding: 20,
-    marginBottom: 24,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...elevation.sm,
   },
-  title: { color: colors.charcoal, fontSize: 18, fontWeight: '700', marginBottom: 8 },
-  body: { color: colors.muted, fontSize: 14, lineHeight: 20 },
-  summary: { marginTop: 16 },
-  row: { paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.border },
-  k: { color: colors.muted, fontSize: 12, fontWeight: '600' },
-  v: { color: colors.charcoal, fontSize: 15, marginTop: 4 },
-  label: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
-  hint: { color: colors.muted, fontSize: 13, marginTop: 4, marginBottom: 12 },
+  iconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.softGreen,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  title: { color: colors.charcoal, fontSize: 20, fontWeight: '800', marginBottom: 6 },
+  body: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  summary: {
+    marginTop: 16,
+    backgroundColor: colors.bg,
+    borderRadius: radius.md,
+    padding: 14,
+  },
+  summaryRow: { paddingVertical: 4 },
+  divider: { height: 1, backgroundColor: colors.borderLight, marginVertical: 8 },
+  k: { color: colors.muted, fontSize: 11, fontWeight: '600', letterSpacing: 0.3 },
+  v: { color: colors.charcoal, fontSize: 14, fontWeight: '700', marginTop: 2 },
+  sectionTitle: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 4,
+  },
+  hint: { color: colors.muted, fontSize: 13, marginBottom: 12 },
   stateList: {
+    maxHeight: 220,
     borderRadius: radius.md,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderLight,
   },
-  stateRow: { paddingVertical: 12, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
-  stateRowActive: { backgroundColor: 'rgba(0,135,81,0.08)' },
-  stateRowText: { color: colors.charcoal, fontSize: 15, fontWeight: '500' },
+  stateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.surface,
+  },
+  stateRowActive: { backgroundColor: colors.softGreen },
+  stateRowText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
+  stateRowTextActive: { color: colors.green, fontWeight: '700' },
 });

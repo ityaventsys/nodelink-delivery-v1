@@ -55,6 +55,7 @@ import {
   cancelAcceptedOrder,
   formatOrderRef,
   normalizeOrder,
+  isActiveJobStatus,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
@@ -314,7 +315,7 @@ export default function Home() {
   );
 
   const activeOrder = state.activeOrder;
-  const isOnActiveJob = Boolean(activeOrder && ['assigned', 'picked_up', 'in_transit'].includes(activeOrder.status));
+  const isOnActiveJob = isActiveJobStatus(activeOrder);
 
   // Extract delivery points
   const pickupPoint = useMemo(() => {

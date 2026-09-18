@@ -3,13 +3,12 @@ import { View, Text, StyleSheet, Pressable, ActivityIndicator, TextInput } from 
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
-import { colors, radius } from '@nodelink/shared';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { supabase } from '../../lib/supabaseClient';
 import { useToast } from '../../lib/toast';
 
-// Same Nigeria-wide fallback as pickup.js — see that file for why this isn't
-// a hardcoded city.
 const NIGERIA_WIDE_REGION = {
   latitude: 9.082,
   longitude: 8.6753,
@@ -17,11 +16,6 @@ const NIGERIA_WIDE_REGION = {
   longitudeDelta: 8,
 };
 
-// Sets the customer's business address (clients.address/address_lat/
-// address_lng) — the pickup point create_order uses by default, per the
-// portal's "Client (customer) app — business address + rating" spec.
-// Map-picked coordinates only, never free text alone — a label with no
-// coordinates can't route a rider.
 export default function EditBusinessAddressScreen() {
   const router = useRouter();
   const { showToast } = useToast();
@@ -57,7 +51,7 @@ export default function EditBusinessAddressScreen() {
       if (client?.address_lat != null && client?.address_lng != null) {
         setPin({ latitude: client.address_lat, longitude: client.address_lng });
         setLabel(client.address || '');
-        autoSearchedRef.current = true; // has a saved point — skip the GPS auto-search below
+        autoSearchedRef.current = true;
       }
     });
   }, []);
@@ -81,7 +75,6 @@ export default function EditBusinessAddressScreen() {
         setLabel(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
       }
     } catch {
-      // Reverse geocoding is best-effort — keep a coordinate label on failure.
       setLabel(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
     } finally {
       setResolvingLabel(false);
@@ -92,24 +85,20 @@ export default function EditBusinessAddressScreen() {
     setError(null);
     setLocating(true);
     try {
-      // Requested once up front on Home (lib/permissions.js) — just check
-      // the current status here, never re-prompt mid-flow.
       const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
-        setError('Location permission denied. You can still drop a pin manually on the map.');
+        setError('Location permission denied. Tap on the map to place your pin manually.');
         return;
       }
       const position = await Location.getCurrentPositionAsync({});
       await applyPoint(position.coords.latitude, position.coords.longitude);
     } catch {
-      setError('Could not get your location. Try dropping a pin manually.');
+      setError('Could not get current GPS location. Tap on the map to place pin.');
     } finally {
       setLocating(false);
     }
   }, [applyPoint]);
 
-  // Same auto-search pattern as pickup.js — only kicks in when there's no
-  // saved address already to center on.
   useEffect(() => {
     if (!mapReady || loadingExisting || autoSearchedRef.current) return;
     autoSearchedRef.current = true;
@@ -129,10 +118,6 @@ export default function EditBusinessAddressScreen() {
 
     const trimmedLabel = label.trim() || `${pin.latitude.toFixed(5)}, ${pin.longitude.toFixed(5)}`;
 
-    // Direct table update, scoped to the caller's own row by clients_update_own
-    // (see supabase/README.md). If this ever comes back 403/RLS-denied it means
-    // that policy hasn't been widened to cover `address` yet — surface it rather
-    // than silently retrying with something else.
     const { error: updateError } = await supabase
       .from('clients')
       .update({ address: trimmedLabel, address_lat: pin.latitude, address_lng: pin.longitude })
@@ -151,7 +136,7 @@ export default function EditBusinessAddressScreen() {
 
   return (
     <View style={styles.wrap}>
-      <Stack.Screen options={{ title: 'Business address' }} />
+      <Stack.Screen options={{ title: 'Business Address' }} />
       <MapView
         ref={mapRef}
         style={styles.map}
@@ -160,38 +145,56 @@ export default function EditBusinessAddressScreen() {
         onMapReady={() => setMapReady(true)}
         onPress={handleMapPress}
       >
-        {pin ? <Marker coordinate={pin} pinColor={colors.blue} /> : null}
+        {pin ? <Marker coordinate={pin} pinColor={colors.green} /> : null}
       </MapView>
+
       <View style={styles.sheet}>
-        <Text style={styles.title}>Business address</Text>
+        <View style={styles.sheetHandle} />
+        
+        <Text style={styles.title}>Business Address</Text>
         <Text style={styles.hint}>
-          Used as the default pickup point for your orders. Tap the map to set it.
+          Default pickup location for future orders. Tap anywhere on the map to reposition the pin.
         </Text>
-        <Pressable style={styles.chip} onPress={handleUseMyLocation} disabled={locating}>
+
+        <Pressable
+          style={[styles.chip, locating && styles.chipDisabled]}
+          onPress={handleUseMyLocation}
+          disabled={locating}
+        >
           {locating ? (
-            <ActivityIndicator size="small" color={colors.blue} />
+            <ActivityIndicator size="small" color={colors.green} />
           ) : (
-            <Text style={styles.chipText}>Use my location</Text>
+            <>
+              <Ionicons name="navigate" size={15} color={colors.green} />
+              <Text style={styles.chipText}>Use current location</Text>
+            </>
           )}
         </Pressable>
-        <TextInput
-          style={styles.labelInput}
-          value={label}
-          onChangeText={setLabel}
-          placeholder="Address label"
-          placeholderTextColor={colors.muted}
-          editable={!resolvingLabel && !loadingExisting}
-        />
-        {resolvingLabel ? (
-          <ActivityIndicator size="small" color={colors.blue} style={{ marginTop: 4 }} />
-        ) : null}
+
+        <View style={styles.inputWrap}>
+          <TextInput
+            style={styles.labelInput}
+            value={label}
+            onChangeText={setLabel}
+            placeholder="Address label"
+            placeholderTextColor={colors.muted}
+            editable={!resolvingLabel && !loadingExisting}
+          />
+          {resolvingLabel ? (
+            <ActivityIndicator size="small" color={colors.green} style={styles.inputSpinner} />
+          ) : null}
+        </View>
+
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <Button
-          label="Save business address"
-          loading={saving}
-          disabled={!pin || loadingExisting}
-          onPress={handleSave}
-        />
+
+        <View style={{ marginTop: 6 }}>
+          <Button
+            label="Save Business Address"
+            loading={saving}
+            disabled={!pin || loadingExisting}
+            onPress={handleSave}
+          />
+        </View>
       </View>
     </View>
   );
@@ -201,36 +204,58 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { flex: 1 },
   sheet: {
-    backgroundColor: colors.canvas,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: 24,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    padding: 22,
+    paddingBottom: 36,
     gap: 8,
+    ...elevation.lg,
   },
-  title: { fontSize: 24, fontWeight: '700', color: colors.charcoal },
-  hint: { color: colors.muted, fontSize: 13, marginBottom: 4 },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: 'center',
+    marginBottom: 8,
+  },
+  title: { fontSize: 20, fontWeight: '800', color: colors.charcoal },
+  hint: { color: colors.muted, fontSize: 13, marginBottom: 4, lineHeight: 18 },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     alignSelf: 'flex-start',
+    backgroundColor: colors.softGreen,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 999,
+    borderColor: colors.borderLight,
+    borderRadius: radius.full,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    minWidth: 120,
-    alignItems: 'center',
+    marginVertical: 4,
   },
-  chipText: { color: colors.blue, fontWeight: '600' },
+  chipDisabled: { opacity: 0.6 },
+  chipText: { color: colors.green, fontWeight: '700', fontSize: 13 },
+  inputWrap: {
+    position: 'relative',
+    marginTop: 4,
+  },
   labelInput: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.bg,
     borderWidth: 1.5,
     borderColor: colors.border,
     borderRadius: radius.md,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 15,
-    fontWeight: '500',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    fontWeight: '600',
     color: colors.charcoal,
-    marginTop: 4,
   },
-  error: { color: colors.orange, fontSize: 13 },
+  inputSpinner: {
+    position: 'absolute',
+    right: 12,
+    top: 14,
+  },
+  error: { color: colors.orange, fontSize: 13, fontWeight: '500' },
 });
