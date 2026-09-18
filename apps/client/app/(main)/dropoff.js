@@ -417,7 +417,7 @@ export default function DropoffScreen() {
   function validationMessage() {
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (!hasValidWeight) return 'Enter the package weight.';
-    if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use Nodesend.`;
+    if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
     if (!draft.packageType) return 'Select a package type.';
     if (!isReceiverPhoneValid) {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
@@ -497,79 +497,48 @@ export default function DropoffScreen() {
           </View>
         ) : null}
 
-        <Text style={[styles.label, styles.sectionSpacing]}>Rider fleet</Text>
-        <Text style={styles.hint}>Choose the vehicle capacity needed for your delivery</Text>
-        <View style={styles.fleetRow}>
+        <View style={styles.fleetSummaryCard}>
+          <View style={styles.fleetSummaryLeft}>
+            <View
+              style={[
+                styles.fleetSummaryBadge,
+                draft.vehicleType === 'NODESEND' ? styles.fleetBadgeBlue : styles.fleetBadgeGreen,
+              ]}
+            >
+              <Ionicons
+                name={draft.vehicleType === 'NODESEND' ? 'car' : 'bicycle'}
+                size={18}
+                color={draft.vehicleType === 'NODESEND' ? colors.blue : colors.green}
+              />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.fleetSummaryLabel}>SELECTED FLEET</Text>
+              <Text style={styles.fleetSummaryValue}>
+                {draft.vehicleType === 'NODESEND' ? 'NodeSend' : 'Bike'}
+                <Text style={styles.fleetSummaryCap}>
+                  {draft.vehicleType === 'NODESEND' ? ' • Above 25kg' : ' • Up to 25kg'}
+                </Text>
+              </Text>
+            </View>
+          </View>
           <Pressable
-            style={[
-              styles.fleetCard,
-              (!draft.vehicleType || draft.vehicleType === 'BIKE') && styles.fleetCardActive,
-            ]}
+            style={styles.changePill}
             onPress={() => {
-              if (hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG) {
-                setCargoModalVisible(true);
-                return;
+              if (draft.vehicleType === 'NODESEND') {
+                if (hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG) {
+                  setCargoModalVisible(true);
+                  return;
+                }
+                patch({ vehicleType: 'BIKE' });
+              } else {
+                patch({ vehicleType: 'NODESEND' });
               }
-              patch({ vehicleType: 'BIKE' });
             }}
+            hitSlop={8}
           >
-            <View style={styles.fleetCardTop}>
-              <View
-                style={[
-                  styles.fleetIconWrap,
-                  (!draft.vehicleType || draft.vehicleType === 'BIKE') && styles.fleetIconWrapActive,
-                ]}
-              >
-                <Ionicons
-                  name="bicycle"
-                  size={22}
-                  color={!draft.vehicleType || draft.vehicleType === 'BIKE' ? colors.green : colors.muted}
-                />
-              </View>
-              {!draft.vehicleType || draft.vehicleType === 'BIKE' ? (
-                <View style={styles.radioActive}>
-                  <Ionicons name="checkmark" size={12} color={colors.white} />
-                </View>
-              ) : (
-                <View style={styles.radioInactive} />
-              )}
-            </View>
-            <Text style={styles.fleetTitle}>Bike</Text>
-            <Text style={styles.fleetCap}>Max 25kg</Text>
-            <Text style={styles.fleetSub}>Courier motorcycle</Text>
-          </Pressable>
-
-          <Pressable
-            style={[
-              styles.fleetCard,
-              draft.vehicleType === 'NODESEND' && styles.fleetCardActive,
-            ]}
-            onPress={() => patch({ vehicleType: 'NODESEND' })}
-          >
-            <View style={styles.fleetCardTop}>
-              <View
-                style={[
-                  styles.fleetIconWrap,
-                  draft.vehicleType === 'NODESEND' && styles.fleetIconWrapActive,
-                ]}
-              >
-                <Ionicons
-                  name="bus"
-                  size={22}
-                  color={draft.vehicleType === 'NODESEND' ? colors.green : colors.muted}
-                />
-              </View>
-              {draft.vehicleType === 'NODESEND' ? (
-                <View style={styles.radioActive}>
-                  <Ionicons name="checkmark" size={12} color={colors.white} />
-                </View>
-              ) : (
-                <View style={styles.radioInactive} />
-              )}
-            </View>
-            <Text style={styles.fleetTitle}>Nodesend</Text>
-            <Text style={styles.fleetCap}>Cargo fleet</Text>
-            <Text style={styles.fleetSub}>Heavy cargo (25kg+)</Text>
+            <Text style={styles.changeLink}>
+              Switch to {draft.vehicleType === 'NODESEND' ? 'Bike' : 'NodeSend'}
+            </Text>
           </Pressable>
         </View>
 
@@ -585,7 +554,7 @@ export default function DropoffScreen() {
         />
         {overBikeLimit ? (
           <Text style={styles.error}>
-            Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg exceed motorcycle capacity. Please switch fleet to Nodesend above.
+            Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg exceed motorcycle capacity. Please switch fleet to NodeSend above.
           </Text>
         ) : null}
 
@@ -851,8 +820,8 @@ export default function DropoffScreen() {
               <View style={styles.fleetCompareItem}>
                 <View style={styles.fleetCompareTop}>
                   <View style={styles.fleetBadgeRow}>
-                    <Ionicons name="car" size={15} color="#16A34A" />
-                    <Text style={[styles.fleetCompareName, { color: '#16A34A' }]}>Nodesend</Text>
+                    <Ionicons name="car" size={16} color="#16A34A" />
+                    <Text style={[styles.fleetCompareName, { color: '#16A34A' }]}>NodeSend</Text>
                   </View>
                   <View style={styles.nodesendPill}>
                     <Text style={styles.nodesendPillText}>Eligible</Text>
@@ -864,7 +833,7 @@ export default function DropoffScreen() {
 
             <View style={{ gap: 10, marginTop: 4 }}>
               <Button
-                label="Switch to Nodesend"
+                label="Switch to NodeSend"
                 variant="primary"
                 onPress={() => {
                   patch({ vehicleType: 'NODESEND' });
@@ -1236,71 +1205,53 @@ const styles = StyleSheet.create({
     backgroundColor: colors.border,
     marginVertical: 8,
   },
-  fleetRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 6,
-    marginBottom: 6,
-  },
-  fleetCard: {
-    flex: 1,
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-  },
-  fleetCardActive: {
-    borderColor: colors.green,
-    backgroundColor: colors.mintLight,
-  },
-  fleetCardTop: {
+  fleetSummaryCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
-  },
-  fleetIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: colors.bg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fleetIconWrapActive: {
     backgroundColor: colors.surface,
+    padding: 14,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: 6,
+    marginBottom: 4,
+    gap: 12,
   },
-  radioActive: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.green,
+  fleetSummaryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  fleetSummaryBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  radioInactive: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
+  fleetBadgeGreen: {
+    backgroundColor: '#F0FDF4',
   },
-  fleetTitle: {
-    color: colors.charcoal,
-    fontSize: 15,
-    fontWeight: '800',
-    marginTop: 4,
+  fleetBadgeBlue: {
+    backgroundColor: '#EFF6FF',
   },
-  fleetCap: {
-    color: colors.green,
-    fontSize: 11,
+  fleetSummaryLabel: {
+    fontSize: 10,
     fontWeight: '700',
-    marginTop: 2,
-  },
-  fleetSub: {
     color: colors.muted,
-    fontSize: 11,
+    letterSpacing: 0.5,
+  },
+  fleetSummaryValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.charcoal,
     marginTop: 1,
+  },
+  fleetSummaryCap: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: colors.muted,
   },
 });

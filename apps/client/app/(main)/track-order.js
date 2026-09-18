@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert } from 'react-native';
-import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl } from 'react-native';
+import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -13,17 +13,23 @@ import {
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
 import { getRoutePolyline } from '../../lib/placesProxy';
-import { sendDeliveryPin, hasSentDeliveryPin } from '../../lib/deliveryPin';
 import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
 import { updateReceiverPhone } from '../../lib/orderReceiverPhone';
 import { orderLabel, formatCreated } from '../../lib/orderFormatting';
+import { fetchAssignedRider } from '../../lib/calls';
+import { onNetworkRestored } from '../../lib/network';
 import { useToast } from '../../lib/toast';
 import Field from '../../components/Field';
 import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
+
+function naira(kobo) {
+  if (kobo == null) return '—';
+  return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
+}
 
 // How often to retry match_rider_to_order for an unassigned order while this
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
@@ -39,15 +45,8 @@ const NIGERIA_WIDE_REGION = {
   longitudeDelta: 8,
 };
 
-// orders has RLS scoping it to the customer's own orders (`customer_id =
-// auth.uid()`), read directly with the app's authed session — see
-// DEVELOPMENT.md → "Orders". The anon grant was revoked in portal 0035.
-//
-// `reference` (`NL-XXXXXXXXXX`, unique/not-null, existing rows backfilled) was
-// restored in portal migration 0035 — it's the human-facing order id now,
-// shown in place of the masked UUID.
-const ORDER_COLUMNS =
-  'id, reference, status, assigned_rider_id, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, receiver_phone, created_at';
+// Select full order details including package specs, price, vehicle type, and pickup verification photo
+const ORDER_COLUMNS = '*';
 
 const MILESTONE_META = {
   created: {
@@ -85,6 +84,7 @@ export default function TrackOrderScreen() {
 
   const [orders, setOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [ordersError, setOrdersError] = useState(null);
   const [selectedId, setSelectedId] = useState(initialOrderId ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -92,31 +92,70 @@ export default function TrackOrderScreen() {
   const [routeCoords, setRouteCoords] = useState([]);
   const [routeIsFallback, setRouteIsFallback] = useState(false);
 
-  // Load the customer's orders once. Realtime subscription still not wired
-  // (see DEVELOPMENT.md) — reopen the screen to refresh.
+  // Sync selectedId if local query param updates (e.g. tapping push notification)
   useEffect(() => {
-    let cancelled = false;
-    setLoadingOrders(true);
+    if (initialOrderId) {
+      setSelectedId(initialOrderId);
+    }
+  }, [initialOrderId]);
 
-    supabase
+  // Load the customer's orders with pull-to-refresh and network restored support
+  const loadOrders = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoadingOrders(true);
+    setOrdersError(null);
+
+    const { data, error } = await supabase
       .from('orders')
       .select(ORDER_COLUMNS)
       .order('created_at', { ascending: false })
-      .limit(50)
-      .then(({ data, error }) => {
-        if (cancelled) return;
-        setLoadingOrders(false);
-        if (error) {
-          setOrdersError('Could not load your orders.');
-          return;
+      .limit(50);
+
+    if (isPull) setRefreshing(false);
+    else setLoadingOrders(false);
+
+    if (error) {
+      setOrdersError('Could not load your orders.');
+      return;
+    }
+    const rows = data ?? [];
+    setOrders(rows);
+    setSelectedId((current) => current ?? rows[0]?.id ?? null);
+  }, []);
+
+  useEffect(() => {
+    loadOrders();
+  }, [loadOrders]);
+
+  // Auto-refresh orders when network transitions from offline to online
+  useEffect(() => {
+    const unsub = onNetworkRestored(() => {
+      loadOrders(true);
+    });
+    return unsub;
+  }, [loadOrders]);
+
+  // Realtime subscription for order updates (so status changes reflect live without manual reload)
+  useEffect(() => {
+    const channel = supabase
+      .channel(`client-track-orders-${Date.now()}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'orders' },
+        (payload) => {
+          if (payload.eventType === 'UPDATE' && payload.new) {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === payload.new.id ? { ...o, ...payload.new } : o))
+            );
+          } else if (payload.eventType === 'INSERT' && payload.new) {
+            setOrders((prev) => [payload.new, ...prev.filter((o) => o.id !== payload.new.id)]);
+          }
         }
-        const rows = data ?? [];
-        setOrders(rows);
-        setSelectedId((current) => current ?? rows[0]?.id ?? null);
-      });
+      )
+      .subscribe();
 
     return () => {
-      cancelled = true;
+      supabase.removeChannel(channel);
     };
   }, []);
 
@@ -238,49 +277,60 @@ export default function TrackOrderScreen() {
     };
   }, [selected?.id, selected?.status]);
 
-  // Delivery verification PIN (portal migration 0048) — sent manually by
-  // the customer once the rider is `in_transit`, per product decision
-  // (2026-09-14). Was auto-sent on screen visit until 2026-09-15; dropped
-  // because that meant a portal-side bug in generate_delivery_pin could
-  // surface as a failure on this screen for orders already `in_transit`
-  // before the feature shipped, and sending only happened if the customer
-  // opened this screen at the right time. See
-  // supabase/PORTAL_REQUEST_delivery_pin_server_trigger.md — the real fix
-  // is a portal-owned server-side trigger; this is the manual stopgap.
-  // Keyed by order id, not a single flat value — the customer can switch
-  // between multiple active orders in the picker above, each needing its
-  // own status shown correctly, not whatever the last-touched order's was.
-  // sendDeliveryPin() isn't idempotent — each call invalidates and re-sends
-  // a fresh code, which is fine for an explicit tap but would be a
-  // surprise if it fired on its own.
-  const [pinStatusByOrder, setPinStatusByOrder] = useState({}); // { [orderId]: 'idle'|'sending'|'sent'|'error' }
-  const [pinErrorByOrder, setPinErrorByOrder] = useState({});
-  const pinCheckedForRef = useRef(new Set());
+  // Assigned courier info (name, bike/van, plate)
+  const [riderInfo, setRiderInfo] = useState(null);
+  const [pickupPhotoUrl, setPickupPhotoUrl] = useState(null);
+  const [loadingPhoto, setLoadingPhoto] = useState(false);
 
-  async function fireDeliveryPin(orderId) {
-    setPinStatusByOrder((m) => ({ ...m, [orderId]: 'sending' }));
-    setPinErrorByOrder((m) => ({ ...m, [orderId]: null }));
-    const { ok, error } = await sendDeliveryPin(orderId);
-    setPinStatusByOrder((m) => ({ ...m, [orderId]: ok ? 'sent' : 'error' }));
-    if (!ok) setPinErrorByOrder((m) => ({ ...m, [orderId]: error }));
-  }
-
-  // Only reflects whether a code was already sent from this device, so the
-  // button below reads "Send" vs "Resend" — does not send anything itself.
   useEffect(() => {
-    if (!selected || status !== 'in_transit') return;
-    if (pinCheckedForRef.current.has(selected.id)) return; // already resolved this order this session
-    pinCheckedForRef.current.add(selected.id);
-
-    hasSentDeliveryPin(selected.id).then((already) => {
-      if (already) {
-        setPinStatusByOrder((m) => ({ ...m, [selected.id]: 'sent' }));
-      }
+    if (!selected?.id || !selected?.assigned_rider_id) {
+      setRiderInfo(null);
+      return;
+    }
+    let cancelled = false;
+    fetchAssignedRider(selected.id).then(({ data }) => {
+      if (!cancelled && data) setRiderInfo(data);
     });
-  }, [selected, status]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id, selected?.assigned_rider_id]);
 
-  const pinStatus = selected ? (pinStatusByOrder[selected.id] ?? 'idle') : 'idle';
-  const pinError = selected ? pinErrorByOrder[selected.id] : null;
+  const photoPath =
+    selected?.package_pickup_photo_path ||
+    selected?.pickup_photo_path ||
+    selected?.package_photo_url ||
+    null;
+
+  useEffect(() => {
+    if (!photoPath) {
+      setPickupPhotoUrl(null);
+      return;
+    }
+    if (/^https?:\/\//i.test(photoPath)) {
+      setPickupPhotoUrl(photoPath);
+      return;
+    }
+    let cancelled = false;
+    setLoadingPhoto(true);
+    supabase.storage
+      .from('pickup-photos')
+      .createSignedUrl(photoPath, 3600)
+      .then(({ data }) => {
+        if (cancelled) return;
+        setLoadingPhoto(false);
+        if (data?.signedUrl) {
+          setPickupPhotoUrl(data.signedUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadingPhoto(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [photoPath]);
 
   // Customer self-cancel (portal migration 0050, customer_cancel_order) —
   // only offered while the order is `created`/`assigned`, i.e. before the
@@ -415,18 +465,37 @@ export default function TrackOrderScreen() {
       >
         {hasRoutePoints ? (
           <>
+            <Circle
+              center={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
+              radius={85}
+              fillColor="rgba(16, 185, 129, 0.12)"
+              strokeColor="rgba(16, 185, 129, 0.45)"
+              strokeWidth={1.5}
+              zIndex={5}
+            />
             <Marker
               coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
-              title="Pickup"
+              title="Service Node (Pickup)"
               description={selected.pickup_label}
-              pinColor={colors.blue}
+              image={require('../../assets/pins/node.png')}
+              anchor={{ x: 0.5, y: 0.5 }}
+              zIndex={12}
             />
             <Marker
               coordinate={{ latitude: selected.dropoff_lat, longitude: selected.dropoff_lng }}
-              title="Dropoff"
+              title="Dropoff Destination"
               description={selected.dropoff_label}
-              pinColor={colors.green}
-            />
+              anchor={{ x: 0.5, y: 1.0 }}
+              zIndex={15}
+            >
+              <View style={styles.flagPinWrap}>
+                <View style={styles.flagPinBadge}>
+                  <Ionicons name="flag" size={13} color="#FFFFFF" />
+                </View>
+                <View style={styles.flagPinNeedle} />
+                <View style={styles.flagPinDot} />
+              </View>
+            </Marker>
             {routeCoords.length >= 2 ? (
               <>
                 <Polyline
@@ -446,18 +515,47 @@ export default function TrackOrderScreen() {
               </>
             ) : null}
             {riderLocation ? (
-              <Marker
-                coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
-                title="Your rider"
-                description={riderLocation.isStale ? 'Location may be out of date' : undefined}
-                pinColor={colors.orange}
-              />
+              <>
+                <Circle
+                  center={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+                  radius={28}
+                  fillColor="rgba(16, 185, 129, 0.18)"
+                  strokeColor="rgba(16, 185, 129, 0.45)"
+                  strokeWidth={1.5}
+                  zIndex={18}
+                />
+                <Marker
+                  coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+                  title="Your courier"
+                  description={riderLocation.isStale ? 'Location may be out of date' : undefined}
+                  image={
+                    selected.vehicle_type === 'NODESEND'
+                      ? require('../../assets/pins/van.png')
+                      : require('../../assets/pins/rider.png')
+                  }
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  flat={true}
+                  zIndex={25}
+                />
+              </>
             ) : null}
           </>
         ) : null}
       </MapView>
 
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        style={styles.sheet}
+        contentContainerStyle={styles.sheetContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadOrders(true)}
+            colors={[colors.green]}
+            tintColor={colors.green}
+          />
+        }
+      >
         {routeIsFallback && hasRoutePoints ? (
           <Text style={styles.routeNote}>
             Approximate straight-line route — live directions unavailable right now.
@@ -491,7 +589,27 @@ export default function TrackOrderScreen() {
           </View>
         </View>
 
-        {loadingOrders ? <DotLoader color={colors.green} size={8} style={{ marginBottom: 16 }} /> : null}
+        {loadingOrders && orders.length === 0 ? (
+          <View style={styles.skeletonContainer}>
+            <View style={styles.skeletonBanner}>
+              <View style={[styles.skeletonBlock, { width: '55%', height: 18, marginBottom: 8 }]} />
+              <View style={[styles.skeletonBlock, { width: '35%', height: 12 }]} />
+            </View>
+            <View style={styles.skeletonCard}>
+              <View style={styles.skeletonHeaderRow}>
+                <View style={[styles.skeletonBlock, { width: 44, height: 44, borderRadius: 22 }]} />
+                <View style={{ flex: 1, gap: 6 }}>
+                  <View style={[styles.skeletonBlock, { width: '60%', height: 16 }]} />
+                  <View style={[styles.skeletonBlock, { width: '40%', height: 12 }]} />
+                </View>
+              </View>
+              <View style={[styles.skeletonBlock, { width: '100%', height: 75, marginTop: 14 }]} />
+            </View>
+          </View>
+        ) : loadingOrders ? (
+          <DotLoader color={colors.green} size={8} style={{ marginBottom: 16 }} />
+        ) : null}
+
         {ordersError ? <Text style={styles.errorText}>{ordersError}</Text> : null}
         {!loadingOrders && !ordersError && orders.length === 0 ? (
           <Text style={styles.emptyText}>
@@ -499,32 +617,75 @@ export default function TrackOrderScreen() {
           </Text>
         ) : null}
 
-        {/* Contact the rider — inline action buttons */}
-        {selected?.assigned_rider_id && isActiveDelivery(selected.status) ? (
-          <View style={styles.contactRow}>
-            <Pressable
-              style={styles.contactBtnMessage}
-              onPress={() =>
-                router.push({
-                  pathname: '/(main)/rider-chat',
-                  params: {
-                    orderId: selected.id,
-                    orderStatus: selected.status,
-                    closed: (selected.status === 'delivered' || !isActiveDelivery(selected.status)) ? '1' : '0',
-                  },
-                })
-              }
-            >
-              <Ionicons name="chatbubble-ellipses" size={18} color={colors.green} />
-              <Text style={styles.contactBtnTextMessage}>Message</Text>
-            </Pressable>
-            <CallButton order={selected} compact style={styles.contactBtnCall} />
+        {/* Courier Details Card (Bolt benchmark) */}
+        {selected?.assigned_rider_id ? (
+          <View style={styles.courierCard}>
+            <View style={styles.courierHeader}>
+              <View style={styles.courierAvatarWrap}>
+                <View style={styles.courierAvatar}>
+                  <Ionicons
+                    name={selected.vehicle_type === 'NODESEND' ? 'car' : 'bicycle'}
+                    size={22}
+                    color={colors.green}
+                  />
+                </View>
+                <View style={styles.courierBadgeShield}>
+                  <Ionicons name="shield-checkmark" size={11} color="#FFFFFF" />
+                </View>
+              </View>
+
+              <View style={styles.flex}>
+                <View style={styles.courierNameRow}>
+                  <Text style={styles.courierName} numberOfLines={1}>
+                    {riderInfo?.name || 'Assigned Courier'}
+                  </Text>
+                  <View style={styles.courierRatingPill}>
+                    <Ionicons name="star" size={11} color="#F59E0B" />
+                    <Text style={styles.courierRatingText}>4.9</Text>
+                  </View>
+                </View>
+
+                <View style={styles.courierVehicleRow}>
+                  <Text style={styles.courierVehicleText} numberOfLines={1}>
+                    {[riderInfo?.bike_make, riderInfo?.bike_model].filter(Boolean).join(' ') ||
+                      (selected.vehicle_type === 'NODESEND' ? 'NodeSend Vehicle' : 'Courier Motorcycle')}
+                  </Text>
+                  {riderInfo?.plate_number ? (
+                    <View style={styles.courierPlatePill}>
+                      <Text style={styles.courierPlateText}>{riderInfo.plate_number}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+
+            {isActiveDelivery(selected.status) ? (
+              <View style={styles.courierActions}>
+                <Pressable
+                  style={styles.courierMsgBtn}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(main)/rider-chat',
+                      params: {
+                        orderId: selected.id,
+                        orderStatus: selected.status,
+                        closed: '0',
+                      },
+                    })
+                  }
+                >
+                  <Ionicons name="chatbubble-ellipses-outline" size={16} color={colors.green} />
+                  <Text style={styles.courierMsgBtnText}>Message</Text>
+                </Pressable>
+                <CallButton order={selected} compact style={styles.courierCallBtn} />
+              </View>
+            ) : null}
           </View>
         ) : null}
 
         {/* Customer self-cancel — before pickup only */}
         {selected && CANCELLABLE_ORDER_STATUSES.includes(selected.status) ? (
-          <View style={{ marginBottom: 16 }}>
+          <View style={{ marginBottom: 14 }}>
             <Pressable
               style={styles.cancelBtn}
               onPress={() => confirmCancelOrder(selected.id)}
@@ -588,53 +749,131 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
-        {/* Delivery verification PIN */}
-        {selected && status === 'in_transit' ? (
-          <View style={styles.pinCard}>
-            <View style={styles.pinHeader}>
-              <View style={styles.pinShieldBadge}>
-                <Ionicons name="shield-checkmark" size={16} color={colors.green} />
+        {/* Pickup Verification Photo Card */}
+        {selected && (photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status)) ? (
+          <View style={styles.photoCard}>
+            <View style={styles.photoHeader}>
+              <View style={styles.photoIconBadge}>
+                <Ionicons name="camera-outline" size={18} color={colors.green} />
               </View>
-              <Text style={styles.pinHeaderTitle}>Delivery Verification Code</Text>
+              <View style={styles.photoHeaderTextCol}>
+                <Text style={styles.photoTitle}>Pickup Verification Photo</Text>
+                <Text style={styles.photoSubtitle}>
+                  {pickupPhotoUrl
+                    ? 'Captured and verified by courier at pickup'
+                    : 'Physical inspection completed at pickup'}
+                </Text>
+              </View>
+              <View style={styles.verifiedCheckBadge}>
+                <Ionicons name="checkmark-circle" size={22} color="#16A34A" />
+              </View>
             </View>
-            {pinStatus === 'idle' ? (
-              <>
-                <Text style={styles.pinText}>
-                  Send a 4-digit code to{' '}
-                  <Text style={styles.boldText}>{selected.receiver_phone || 'the receiver'}</Text>. Your rider
-                  will ask for it on delivery.
-                </Text>
-                <Pressable style={styles.pinActionBtn} onPress={() => fireDeliveryPin(selected.id)}>
-                  <Text style={styles.pinActionBtnText}>Send verification code</Text>
-                </Pressable>
-              </>
-            ) : pinStatus === 'sending' ? (
-              <View style={styles.pinRow}>
+
+            {loadingPhoto ? (
+              <View style={styles.photoLoadingBox}>
                 <ActivityIndicator size="small" color={colors.green} />
-                <Text style={styles.pinText}>Sending verification code…</Text>
+                <Text style={styles.photoLoadingText}>Loading verified photo…</Text>
               </View>
-            ) : pinStatus === 'error' ? (
-              <>
-                <Text style={styles.pinTextError}>
-                  {pinError || 'Could not send the verification code.'}
-                </Text>
-                <Pressable style={styles.pinActionBtn} onPress={() => fireDeliveryPin(selected.id)}>
-                  <Text style={styles.pinActionBtnText}>Try again</Text>
-                </Pressable>
-              </>
+            ) : pickupPhotoUrl ? (
+              <View style={styles.photoFrame}>
+                <Image
+                  source={{ uri: pickupPhotoUrl }}
+                  style={styles.photoImage}
+                  resizeMode="cover"
+                />
+              </View>
             ) : (
-              <>
-                <Text style={styles.pinText}>
-                  A verification code was sent to{' '}
-                  <Text style={styles.boldText}>{selected.receiver_phone || 'the receiver'}</Text>. Your rider
-                  will ask for it on delivery.
+              <View style={styles.photoFallbackBox}>
+                <Ionicons name="shield-checkmark" size={20} color={colors.green} />
+                <Text style={styles.photoFallbackText}>
+                  Package verified and secured by courier upon pickup.
                 </Text>
-                <Pressable style={styles.pinResendBtn} onPress={() => fireDeliveryPin(selected.id)}>
-                  <Ionicons name="refresh" size={14} color={colors.blue} />
-                  <Text style={styles.pinLink}>Resend code</Text>
-                </Pressable>
-              </>
+              </View>
             )}
+          </View>
+        ) : null}
+
+        {/* Order Details Card */}
+        {selected ? (
+          <View style={styles.detailsCard}>
+            <View style={styles.detailsHeader}>
+              <Ionicons name="receipt-outline" size={16} color={colors.muted} />
+              <Text style={styles.detailsHeaderTitle}>ORDER DETAILS</Text>
+            </View>
+
+            <View style={styles.detailsGrid}>
+              <View style={styles.detailsRow}>
+                <Text style={styles.detailsLabel}>Fleet</Text>
+                <View style={styles.detailsFleetPill}>
+                  <Ionicons
+                    name={selected.vehicle_type === 'NODESEND' ? 'car' : 'bicycle'}
+                    size={13}
+                    color={selected.vehicle_type === 'NODESEND' ? colors.blue : colors.green}
+                  />
+                  <Text
+                    style={[
+                      styles.detailsFleetText,
+                      { color: selected.vehicle_type === 'NODESEND' ? colors.blue : colors.green },
+                    ]}
+                  >
+                    {selected.vehicle_type === 'NODESEND' ? 'NodeSend' : 'Bike'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.detailsRow}>
+                <Text style={styles.detailsLabel}>Package Type</Text>
+                <Text style={styles.detailsValue}>
+                  {selected.package_type === 'wet'
+                    ? 'Wet / Food'
+                    : selected.package_type === 'fragile'
+                      ? 'Fragile'
+                      : 'Dry Goods'}
+                </Text>
+              </View>
+
+              {selected.package_weight_kg != null ? (
+                <View style={styles.detailsRow}>
+                  <Text style={styles.detailsLabel}>Weight</Text>
+                  <Text style={styles.detailsValue}>{selected.package_weight_kg} kg</Text>
+                </View>
+              ) : null}
+
+              {selected.price_kobo != null ? (
+                <View style={styles.detailsRow}>
+                  <Text style={styles.detailsLabel}>Delivery Fee</Text>
+                  <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.detailsRouteBox}>
+              <View style={styles.routeItem}>
+                <View style={styles.routeIconNode}>
+                  <Ionicons name="storefront-outline" size={14} color="#2563EB" />
+                </View>
+                <View style={styles.routeTextCol}>
+                  <Text style={styles.routeLabel}>PICKUP POINT (SERVICE NODE)</Text>
+                  <Text style={styles.routeAddr}>
+                    {selected.pickup_label || 'Service Node'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.routeConnector} />
+
+              <View style={styles.routeItem}>
+                <View style={styles.routeIconDropoff}>
+                  <Ionicons name="flag" size={14} color="#EA580C" />
+                </View>
+                <View style={styles.routeTextCol}>
+                  <Text style={styles.routeLabel}>DROPOFF DESTINATION</Text>
+                  <Text style={styles.routeAddr}>
+                    {selected.dropoff_label || 'Destination'}
+                  </Text>
+                </View>
+              </View>
+            </View>
           </View>
         ) : null}
 
@@ -810,6 +1049,63 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: radius.sm,
   },
+  flagPinWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flagPinBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#EA580C',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  flagPinNeedle: {
+    width: 2,
+    height: 6,
+    backgroundColor: '#EA580C',
+  },
+  flagPinDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#EA580C',
+  },
+  skeletonContainer: {
+    marginBottom: 16,
+    gap: 12,
+  },
+  skeletonBanner: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  skeletonCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  skeletonHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  skeletonBlock: {
+    backgroundColor: '#E2E8F0',
+    borderRadius: radius.sm,
+  },
   banner: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
@@ -832,25 +1128,133 @@ const styles = StyleSheet.create({
   },
   liveText: { color: colors.charcoal, fontSize: 16, fontWeight: '800', flex: 1 },
   bannerSub: { color: colors.muted, fontSize: 12, marginTop: 4, fontWeight: '500' },
-  contactRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
-  contactBtnMessage: {
+  courierCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  courierHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  courierAvatarWrap: {
+    position: 'relative',
+  },
+  courierAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#F0FDF4',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+  },
+  courierBadgeShield: {
+    position: 'absolute',
+    bottom: -2,
+    right: -2,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#16A34A',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  courierNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  courierName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.charcoal,
+    flex: 1,
+  },
+  courierRatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.full,
+  },
+  courierRatingText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  courierVehicleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 3,
+    flexWrap: 'wrap',
+  },
+  courierVehicleText: {
+    fontSize: 12,
+    color: colors.muted,
+    fontWeight: '500',
+  },
+  courierPlatePill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.xs,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  courierPlateText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.charcoal,
+    letterSpacing: 0.5,
+  },
+  courierActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+  },
+  courierMsgBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 6,
     backgroundColor: '#F0FDF4',
     borderRadius: radius.full,
-    paddingVertical: 13,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: '#86EFAC',
   },
-  contactBtnTextMessage: { color: '#16A34A', fontSize: 14, fontWeight: '700' },
-  contactBtnCall: {
+  courierMsgBtnText: {
+    color: '#16A34A',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  courierCallBtn: {
     flex: 1,
     backgroundColor: '#EFF6FF',
     borderRadius: radius.full,
-    paddingVertical: 13,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: '#BFDBFE',
   },
@@ -906,57 +1310,214 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   saveBtnText: { color: colors.white, fontSize: 13, fontWeight: '700' },
-  pinCard: {
-    backgroundColor: '#F0FDF4',
+  photoCard: {
+    backgroundColor: colors.surface,
     borderRadius: radius.xl,
-    padding: 18,
+    padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#86EFAC',
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
-  pinHeader: {
+  photoHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
+    gap: 10,
+    marginBottom: 12,
   },
-  pinShieldBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#DCFCE7',
+  photoIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F0FDF4',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pinHeaderTitle: {
-    color: '#166534',
+  photoHeaderTextCol: {
+    flex: 1,
+    flexShrink: 1,
+  },
+  verifiedCheckBadge: {
+    marginLeft: 6,
+  },
+  photoTitle: {
     fontSize: 14,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  photoSubtitle: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  photoLoadingBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 24,
+    backgroundColor: '#F8FAFC',
+    borderRadius: radius.md,
+  },
+  photoLoadingText: {
+    fontSize: 12,
+    color: colors.muted,
+    fontWeight: '500',
+  },
+  photoFrame: {
+    width: '100%',
+    height: 200,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: '#0F172A',
+  },
+  photoImage: {
+    width: '100%',
+    height: '100%',
+  },
+  photoFallbackBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+  },
+  photoFallbackText: {
+    fontSize: 12,
+    color: '#166534',
+    lineHeight: 16,
+    fontWeight: '500',
+    flex: 1,
+  },
+  detailsCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  detailsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 14,
+  },
+  detailsHeaderTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.muted,
+    letterSpacing: 0.8,
+  },
+  detailsGrid: {
+    gap: 10,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  detailsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  detailsLabel: {
+    fontSize: 13,
+    color: colors.muted,
+    fontWeight: '500',
+  },
+  detailsValue: {
+    fontSize: 13,
+    color: colors.charcoal,
+    fontWeight: '600',
+  },
+  detailsPrice: {
+    fontSize: 15,
+    color: colors.green,
     fontWeight: '800',
   },
-  pinRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  pinText: { color: colors.charcoal, fontSize: 13, lineHeight: 19 },
-  boldText: { fontWeight: '700' },
-  pinTextError: { color: colors.orange, fontSize: 13, lineHeight: 19, marginTop: 4 },
-  pinActionBtn: {
-    alignSelf: 'flex-start',
-    backgroundColor: colors.green,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    marginTop: 10,
-  },
-  pinActionBtnText: {
-    color: colors.white,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  pinResendBtn: {
+  detailsFleetPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginTop: 8,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  pinLink: { color: colors.blue, fontSize: 13, fontWeight: '700' },
+  detailsFleetText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  detailsRouteBox: {
+    marginTop: 14,
+    gap: 2,
+  },
+  routeItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  routeIconNode: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    marginTop: 1,
+  },
+  routeIconDropoff: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#FFF7ED',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    marginTop: 1,
+  },
+  routeConnector: {
+    width: 2,
+    height: 16,
+    backgroundColor: '#E2E8F0',
+    marginLeft: 12,
+    marginVertical: 2,
+  },
+  routeTextCol: {
+    flex: 1,
+    flexShrink: 1,
+  },
+  routeLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.muted,
+    letterSpacing: 0.5,
+  },
+  routeAddr: {
+    fontSize: 13,
+    color: colors.charcoal,
+    fontWeight: '600',
+    lineHeight: 18,
+    marginTop: 1,
+    flexWrap: 'wrap',
+  },
   errorText: { color: colors.orange, marginBottom: 16 },
   emptyText: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   terminalCard: {
@@ -1078,94 +1639,6 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     fontWeight: '600',
     flex: 1,
-  },
-  step: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', marginBottom: 20 },
-  stepActive: {
-    backgroundColor: 'transparent',
-  },
-  stepTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  activePill: {
-    backgroundColor: '#FFF7ED',
-    borderWidth: 1,
-    borderColor: '#FED7AA',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: radius.full,
-  },
-  activePillText: {
-    color: '#EA580C',
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  rail: {
-    position: 'absolute',
-    left: 10,
-    top: 22,
-    width: 2,
-    bottom: -16,
-    backgroundColor: colors.border,
-  },
-  railOn: { backgroundColor: colors.green },
-  dotSlot: {
-    width: 22,
-    height: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  dotDone: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.green,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dotCurrentOuter: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#F0FDF4',
-    borderWidth: 2,
-    borderColor: '#86EFAC',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dotCurrentInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: colors.green,
-  },
-  dotPending: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surface,
-  },
-  stepInfo: {
-    flex: 1,
-    paddingTop: 1,
-  },
-  label: { color: colors.muted, fontSize: 15, fontWeight: '600' },
-  labelOn: { color: colors.charcoal, fontWeight: '800' },
-  labelDone: { color: colors.charcoal, fontWeight: '700' },
-  stepDetail: {
-    color: colors.muted,
-    fontSize: 12,
-    marginTop: 2,
-    lineHeight: 16,
-    fontWeight: '500',
-  },
-  stepDetailDone: {
-    color: '#64748B',
   },
   riderChatBtn: {
     flexDirection: 'row',

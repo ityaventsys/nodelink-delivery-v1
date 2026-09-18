@@ -230,9 +230,22 @@ export default function PickupScreen() {
           <Marker
             coordinate={{ latitude: node.latitude, longitude: node.longitude }}
             title={node.node_name}
+            description="NodeLink Service Node"
+            image={require('../../assets/pins/node.png')}
+            anchor={{ x: 0.5, y: 0.5 }}
+            zIndex={5}
           />
         ) : null}
-        {pin ? <Marker coordinate={pin} pinColor={colors.blue} title="You" /> : null}
+        {pin ? (
+          <Marker
+            coordinate={pin}
+            title="Pickup point"
+            description={draft.pickupLabel || 'Collect package here'}
+            image={require('../../assets/pins/pickup.png')}
+            anchor={{ x: 0.5, y: 0.9 }}
+            zIndex={10}
+          />
+        ) : null}
       </MapView>
       <View style={styles.sheet}>
         <View style={styles.dragHandle} />

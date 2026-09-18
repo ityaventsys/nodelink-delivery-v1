@@ -4,7 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
-import Field from '../../components/Field';
+import Field, { PinField } from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
 import { resolvePostAuthRoute } from '../../lib/policyGate';
@@ -71,17 +71,16 @@ export default function VerifyOtpScreen() {
           </Text>
 
           <View style={styles.card}>
-            <Field
-              placeholder="••••••"
-              keyboardType="number-pad"
-              maxLength={6}
+            <PinField
               value={code}
               onChangeText={(v) => {
                 setCode(v);
                 if (error) setError(null);
               }}
+              length={6}
+              mask={false}
+              allowToggleMask={false}
               editable={!verifying}
-              style={styles.codeInput}
             />
 
             {error ? (

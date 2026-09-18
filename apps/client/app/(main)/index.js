@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView } from 'react-native';
+import { useEffect, useState } from 'react';
+import { View, Text, Pressable, StyleSheet, ScrollView, Modal } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -14,6 +14,13 @@ import { useOrderDraft } from '../../lib/orderDraft';
 export default function HomeScreen() {
   const router = useRouter();
   const { patch } = useOrderDraft();
+  const [fleetModalVisible, setFleetModalVisible] = useState(false);
+
+  function handleSelectFleet(vehicleType) {
+    setFleetModalVisible(false);
+    patch({ orderMode: 'send', vehicleType });
+    router.push('/(main)/pickup');
+  }
 
   useEffect(() => {
     requestAppPermissions().then(() => initPush());
@@ -43,8 +50,7 @@ export default function HomeScreen() {
         <Pressable
           style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}
           onPress={() => {
-            patch({ orderMode: 'send' });
-            router.push('/(main)/pickup');
+            setFleetModalVisible(true);
           }}
         >
           <View style={styles.primaryRow}>
@@ -58,7 +64,7 @@ export default function HomeScreen() {
                   <Text style={styles.fleetTagText}>Bike</Text>
                   <Text style={styles.fleetTagDot}>•</Text>
                   <Ionicons name="car" size={11} color="rgba(255,255,255,0.9)" />
-                  <Text style={styles.fleetTagText}>Nodesend</Text>
+                  <Text style={styles.fleetTagText}>NodeSend</Text>
                 </View>
               </View>
 
@@ -139,6 +145,92 @@ export default function HomeScreen() {
           </Pressable>
         </View>
       </ScrollView>
+
+      {/* Fleet Selection Bottom Sheet Modal */}
+      <Modal
+        visible={fleetModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFleetModalVisible(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setFleetModalVisible(false)}
+        >
+          <Pressable
+            style={styles.modalSheet}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.modalDragHandle} />
+
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Choose Delivery Fleet</Text>
+              <Text style={styles.modalSubtitle}>
+                Select vehicle capacity for your package
+              </Text>
+            </View>
+
+            <View style={styles.modalFleetList}>
+              {/* Bike Card */}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.modalFleetCard,
+                  pressed && styles.modalFleetCardPressed,
+                ]}
+                onPress={() => handleSelectFleet('BIKE')}
+              >
+                <View style={[styles.modalFleetIconWrap, { backgroundColor: '#F0FDF4' }]}>
+                  <Ionicons name="bicycle" size={24} color={colors.green} />
+                </View>
+                <View style={styles.flex}>
+                  <View style={styles.modalFleetTitleRow}>
+                    <Text style={styles.modalFleetTitle}>Bike</Text>
+                    <View style={styles.modalFleetBadge}>
+                      <Text style={styles.modalFleetBadgeText}>Up to 25kg</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.modalFleetDesc}>
+                    Courier motorcycle for parcels, food, documents & everyday boxed items.
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+
+              {/* NodeSend Card */}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.modalFleetCard,
+                  pressed && styles.modalFleetCardPressed,
+                ]}
+                onPress={() => handleSelectFleet('NODESEND')}
+              >
+                <View style={[styles.modalFleetIconWrap, { backgroundColor: '#EFF6FF' }]}>
+                  <Ionicons name="car" size={24} color={colors.blue} />
+                </View>
+                <View style={styles.flex}>
+                  <View style={styles.modalFleetTitleRow}>
+                    <Text style={styles.modalFleetTitle}>NodeSend</Text>
+                    <View style={[styles.modalFleetBadge, { backgroundColor: '#EFF6FF' }]}>
+                      <Text style={[styles.modalFleetBadgeText, { color: colors.blue }]}>Above 25kg</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.modalFleetDesc}>
+                    Dedicated logistics fleet for heavy cargo, bulk boxes & large shipments.
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+            </View>
+
+            <Pressable
+              style={styles.modalCloseBtn}
+              onPress={() => setFleetModalVisible(false)}
+            >
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -312,5 +404,104 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 36,
+    ...elevation.lg,
+  },
+  modalDragHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  modalHeader: {
+    marginBottom: 20,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    color: colors.muted,
+    marginTop: 4,
+  },
+  modalFleetList: {
+    gap: 12,
+    marginBottom: 20,
+  },
+  modalFleetCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    borderRadius: radius.xl,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    gap: 14,
+  },
+  modalFleetCardPressed: {
+    backgroundColor: '#F1F5F9',
+    transform: [{ scale: 0.985 }],
+  },
+  modalFleetIconWrap: {
+    width: 50,
+    height: 50,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalFleetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  modalFleetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  modalFleetBadge: {
+    backgroundColor: '#F0FDF4',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+  },
+  modalFleetBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.green,
+  },
+  modalFleetDesc: {
+    fontSize: 12,
+    color: colors.muted,
+    lineHeight: 16,
+  },
+  modalCloseBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: radius.pill,
+    backgroundColor: '#F1F5F9',
+  },
+  modalCloseText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.charcoal,
   },
 });

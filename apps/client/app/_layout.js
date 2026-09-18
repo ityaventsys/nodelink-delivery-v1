@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, Animated, StyleSheet, Easing } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
@@ -8,6 +8,7 @@ import { OrderDraftProvider } from '../lib/orderDraft';
 import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
 import NetworkStatusBar from '../components/NetworkStatusBar';
+import { startOrderWatcher } from '../lib/orderWatcher';
 
 // Keep the native OS splash up (icon-only — Android 12+'s splash slot is
 // masked to a ~66%-visible inner circle, same rule as adaptive icons, so it
@@ -24,10 +25,15 @@ const MIN_BRANDED_SPLASH_MS = 1400;
 const BOUNCE_MS = 650;
 
 export default function RootLayout() {
+  const router = useRouter();
   const [showBrandedSplash, setShowBrandedSplash] = useState(true);
   const scale = useRef(new Animated.Value(0.6)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const glow = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    return startOrderWatcher(router);
+  }, [router]);
 
   useEffect(() => {
     Animated.parallel([

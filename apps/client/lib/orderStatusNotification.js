@@ -1,48 +1,62 @@
 import notifee, { AndroidImportance, AndroidVisibility } from '@notifee/react-native';
+import { createAudioPlayer } from 'expo-audio';
 
-// Order status pushes (portal migration 0052, order-notify — see
-// supabase/PORTAL_REQUEST_order_push_notifications.md): "Delivered" /
-// "Delivery failed", customer-only, no rider-side push. Unlike incoming
-// calls, these arrive as a real FCM `notification` + `data` payload (not
-// data-only) specifically so the OS auto-displays them in the system tray
-// when the app is backgrounded/killed with zero client code — see the
-// early-return in push.js's registerBackgroundHandler(). This file only
-// covers the one case FCM can't handle on its own: the app foregrounded,
-// where Android suppresses a `notification` payload's auto-display and
-// leaves it to onMessage() to show something.
-
+// Order status notifications: "Accepted" / "Picked Up" / "In Transit" / "Delivered"
 const CHANNEL_ID = 'order_updates';
 
 let channelReady = null;
+let chimePlayer = null;
+
+export async function playNotificationSound() {
+  try {
+    if (!chimePlayer) {
+      chimePlayer = createAudioPlayer(require('../assets/sounds/order_alert.wav'));
+    }
+    chimePlayer.volume = 0.85;
+    chimePlayer.play();
+  } catch (err) {
+    console.warn('[orderStatusNotification] playNotificationSound error:', err?.message || err);
+  }
+}
 
 function ensureOrderChannel() {
   if (!channelReady) {
     channelReady = notifee.createChannel({
       id: CHANNEL_ID,
       name: 'Order updates',
-      importance: AndroidImportance.DEFAULT,
+      importance: AndroidImportance.HIGH,
       visibility: AndroidVisibility.PUBLIC,
+      sound: 'default',
     });
   }
   return channelReady;
 }
 
 /**
- * @param {{ type: string, order_id: string, reference: string }} data — the
- * FCM message's `data` block, verbatim (order-notify's payload shape).
+ * @param {{ type?: string, status?: string, order_id?: string, id?: string, reference?: string }} data
  * @param {string} title
  * @param {string} body
  */
 export async function showOrderStatusNotification(data, title, body) {
   await ensureOrderChannel();
+  const orderId = data?.order_id || data?.id || data?.orderId || '';
+  const statusType = data?.status || data?.type || 'update';
+
   await notifee.displayNotification({
-    id: `order-${data.order_id}-${data.type}`,
+    id: `order-${orderId}-${statusType}`,
     title,
     body,
-    data,
+    data: {
+      orderId: String(orderId),
+      reference: String(data?.reference || ''),
+      status: statusType,
+    },
     android: {
       channelId: CHANNEL_ID,
       pressAction: { id: 'default' },
+      smallIcon: 'ic_launcher',
     },
   });
+
+  playNotificationSound();
 }
