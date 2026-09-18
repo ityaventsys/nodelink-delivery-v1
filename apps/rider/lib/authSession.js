@@ -1,5 +1,6 @@
 import { supabase } from './supabaseClient';
 import { session } from './session';
+import { presenceStore } from './presenceStore';
 
 let ensurePromise = null;
 
@@ -62,4 +63,15 @@ export async function ensureRiderSession(forceRefresh = false) {
   })();
 
   return ensurePromise;
+}
+
+/**
+ * Tears down local auth/session state after ensureRiderSession() has confirmed
+ * the Supabase session is no longer valid. Callers are still responsible for
+ * closing any open UI and redirecting to the login screen.
+ */
+export async function forceSignOut() {
+  await supabase.auth.signOut().catch(() => {});
+  await presenceStore.clear().catch(() => {});
+  await session.clear();
 }

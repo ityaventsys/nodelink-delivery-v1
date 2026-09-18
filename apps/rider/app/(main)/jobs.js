@@ -32,6 +32,7 @@ import {
   fetchActiveOrderForRider,
   acceptOrder,
   subscribeToNodeOrders,
+  isActiveJobStatus,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { getRiderDebtStatus } from '../../lib/payments';
@@ -82,7 +83,7 @@ export default function JobsScreen() {
           setActiveOrder(liveActive);
         } else {
           const currentOrder = getState().activeOrder;
-          if (!currentOrder || !['assigned', 'picked_up', 'in_transit'].includes(currentOrder.status)) {
+          if (!currentOrder || !isActiveJobStatus(currentOrder)) {
             setActiveOrder(null);
           }
         }

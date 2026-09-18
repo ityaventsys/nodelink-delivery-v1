@@ -1,5 +1,5 @@
-import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { supabase } from './supabaseClient';
 
@@ -118,7 +118,13 @@ export async function selectPickupPhotoFromLibrary() {
 
 /**
  * Uploads the captured pickup photo to the private 'pickup-photos' bucket.
- * The path is strictly prefixed with `<orderId>/<uuid>.<ext>` per RLS policy.
+ * Relayed through the `rider-auth` edge function (service role) rather than
+ * posting a raw Blob straight from the client to Storage — React Native's
+ * fetch is well known to fail large Blob-body uploads with a generic
+ * "Network request failed" even when the rest of the app's calls succeed
+ * fine (the same issue chat voice/file uploads hit and were fixed the same
+ * way — see `upload_chat_attachment`). The server generates the
+ * `<orderId>/<uuid>.<ext>` path, per the bucket's RLS policy.
  *
  * @param {string} orderId
  * @param {string} localUri
@@ -133,33 +139,34 @@ export async function uploadPickupPhoto(orderId, localUri, customMime) {
     throw new Error('A photo of the item is required before marking as picked up.');
   }
 
-  // 1. Fetch file content as blob
-  const response = await fetch(localUri);
-  const blob = await response.blob();
-
-  if (blob.size > MAX_PHOTO_BYTES) {
+  const info = await FileSystem.getInfoAsync(localUri, { size: true });
+  if (info.exists && info.size > MAX_PHOTO_BYTES) {
     throw new Error('Photo exceeds maximum allowed size (8 MB). Please select a standard photo.');
   }
 
   const ext = getFileExtension(localUri);
   const mimeType = customMime || getMimeType(ext);
-  const fileUuid = Crypto.randomUUID ? Crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-  const storagePath = `${orderId}/${fileUuid}.${ext}`;
 
-  // 2. Upload to Supabase Storage private bucket 'pickup-photos'
-  const { error: uploadError } = await supabase.storage
-    .from('pickup-photos')
-    .upload(storagePath, blob, {
-      contentType: mimeType,
-      upsert: false,
-    });
+  const base64 = await FileSystem.readAsStringAsync(localUri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
 
-  if (uploadError) {
-    console.error('[PickupPhoto] Storage upload failed:', uploadError);
-    throw new Error(`Could not upload pickup photo: ${uploadError.message || 'Storage error'}`);
+  const { data, error } = await supabase.functions.invoke('rider-auth', {
+    body: {
+      action: 'upload_pickup_photo',
+      order_id: orderId,
+      base64,
+      content_type: mimeType,
+    },
+  });
+
+  if (error || !data?.ok) {
+    const message = data?.error || error?.message || 'Storage error';
+    console.error('[PickupPhoto] Storage upload failed:', message);
+    throw new Error(`Could not upload pickup photo: ${message}`);
   }
 
-  return storagePath;
+  return data.path;
 }
 
 /**

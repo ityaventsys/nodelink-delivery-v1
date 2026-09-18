@@ -1174,7 +1174,7 @@ export default function ActiveJobScreen() {
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
           <View style={styles.actionArea}>
-            {(status === 'picked_up' || status === 'in_transit') ? (
+            {status === 'in_transit' ? (
               <View style={styles.assignedActionCol}>
                 <Button
                   onPress={() => setDeliveryOtpModalVisible(true)}

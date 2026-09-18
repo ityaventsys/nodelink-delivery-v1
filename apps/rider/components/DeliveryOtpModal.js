@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
 import { PinField } from './Field';
 import { supabase } from '../lib/supabaseClient';
-import { ensureRiderSession } from '../lib/authSession';
+import { ensureRiderSession, forceSignOut } from '../lib/authSession';
+import { setActiveOrder } from '../lib/riderState';
 
 const RESEND_COOLDOWN_SEC = 60;
 
@@ -72,6 +74,18 @@ export function DeliveryOtpModal({
     };
   }, [cooldown]);
 
+  const handleSessionExpired = async () => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    await forceSignOut();
+    setActiveOrder(null);
+    onClose();
+    Alert.alert(
+      'Session expired',
+      'Your session has expired. Please log in again to continue this delivery.',
+      [{ text: 'OK', onPress: () => router.replace('/(auth)/welcome') }]
+    );
+  };
+
   const handleResendPin = async () => {
     if (!order?.id || resending || cooldown > 0) return;
     setResending(true);
@@ -83,9 +97,8 @@ export function DeliveryOtpModal({
       console.log('[DeliveryOTP] Session valid:', sessionValid);
       
       if (!sessionValid) {
-        setError('Authentication required. Please log in again.');
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         setResending(false);
+        await handleSessionExpired();
         return;
       }
 
@@ -141,7 +154,13 @@ export function DeliveryOtpModal({
     setError('');
 
     try {
-      await ensureRiderSession();
+      const sessionValid = await ensureRiderSession();
+      if (!sessionValid) {
+        setVerifying(false);
+        await handleSessionExpired();
+        return;
+      }
+
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
       const { data, error } = await supabase.rpc('rider_complete_delivery', {
