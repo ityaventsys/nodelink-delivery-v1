@@ -128,6 +128,7 @@ export default function DropoffScreen() {
   const [declaringValue, setDeclaringValue] = useState(!!draft.declaredValueNaira);
   const [gitModalVisible, setGitModalVisible] = useState(false);
   const [cargoModalVisible, setCargoModalVisible] = useState(false);
+  const [underNodeSendModalVisible, setUnderNodeSendModalVisible] = useState(false);
   const sessionTokenRef = useRef(newSessionToken());
   const debounceRef = useRef(null);
   const quoteDebounceRef = useRef(null);
@@ -138,18 +139,24 @@ export default function DropoffScreen() {
   const declaredValueNum = parseFloat(draft.declaredValueNaira);
   const hasValidDeclaredValue = Number.isFinite(declaredValueNum) && declaredValueNum > 0;
   const isBike = (draft.vehicleType || 'BIKE') === 'BIKE';
+  const isNodeSend = draft.vehicleType === 'NODESEND';
   // Strictly over, not >= — the backend cap is genuinely ">25kg" (25.0kg
   // exactly still prices fine per its worked fixtures, confirmed against the
   // 2026-09-13 doc §4). For BIKE, anything over 25kg requires switching to
-  // NODESEND (Van/Truck) or reducing weight. NODESEND is uncapped.
+  // NODESEND (Van/Truck) or reducing weight. NODESEND is strictly for packages > 25kg.
   const overBikeLimit = hasValidWeight && isBike && weightNum > CARGO_WEIGHT_THRESHOLD_KG;
+  const underNodeSendLimit = hasValidWeight && isNodeSend && weightNum <= CARGO_WEIGHT_THRESHOLD_KG;
 
   // Discrete, on-blur trigger (not on every keystroke) — opens the
-  // switch-to-Nodesend modal in place rather than navigating away, so typing a heavy
-  // weight doesn't yank the customer off Dropoff; they can switch to Nodesend or just
+  // switch modal in place rather than navigating away, so typing an incompatible
+  // weight doesn't yank the customer off Dropoff; they can switch fleet or just
   // fix the number. Mirrors handleDeclaredValueBlur's GIT-modal pattern below.
   function handleWeightBlur() {
-    if (overBikeLimit) setCargoModalVisible(true);
+    if (overBikeLimit) {
+      setCargoModalVisible(true);
+    } else if (underNodeSendLimit) {
+      setUnderNodeSendModalVisible(true);
+    }
   }
 
   // Same on-blur pattern as weight — shows the GIT-cover explainer the
@@ -407,6 +414,7 @@ export default function DropoffScreen() {
     hasDropoffPoint &&
     hasValidWeight &&
     !overBikeLimit &&
+    !underNodeSendLimit &&
     draft.packageType &&
     isReceiverPhoneValid &&
     isDeclaredValueValid &&
@@ -418,6 +426,7 @@ export default function DropoffScreen() {
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (!hasValidWeight) return 'Enter the package weight.';
     if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
+    if (underNodeSendLimit) return `NodeSend is strictly for cargo over ${CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to Bike delivery.`;
     if (!draft.packageType) return 'Select a package type.';
     if (!isReceiverPhoneValid) {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
@@ -511,9 +520,9 @@ export default function DropoffScreen() {
                 color={draft.vehicleType === 'NODESEND' ? colors.blue : colors.green}
               />
             </View>
-            <View style={styles.flex}>
+            <View style={styles.fleetSummaryTextCol}>
               <Text style={styles.fleetSummaryLabel}>SELECTED FLEET</Text>
-              <Text style={styles.fleetSummaryValue}>
+              <Text style={styles.fleetSummaryValue} numberOfLines={1}>
                 {draft.vehicleType === 'NODESEND' ? 'NodeSend' : 'Bike'}
                 <Text style={styles.fleetSummaryCap}>
                   {draft.vehicleType === 'NODESEND' ? ' • Above 25kg' : ' • Up to 25kg'}
@@ -522,7 +531,7 @@ export default function DropoffScreen() {
             </View>
           </View>
           <Pressable
-            style={styles.changePill}
+            style={styles.changeFleetBtn}
             onPress={() => {
               if (draft.vehicleType === 'NODESEND') {
                 if (hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG) {
@@ -531,14 +540,17 @@ export default function DropoffScreen() {
                 }
                 patch({ vehicleType: 'BIKE' });
               } else {
+                if (hasValidWeight && weightNum <= CARGO_WEIGHT_THRESHOLD_KG) {
+                  setUnderNodeSendModalVisible(true);
+                  return;
+                }
                 patch({ vehicleType: 'NODESEND' });
               }
             }}
             hitSlop={8}
           >
-            <Text style={styles.changeLink}>
-              Switch to {draft.vehicleType === 'NODESEND' ? 'Bike' : 'NodeSend'}
-            </Text>
+            <Ionicons name="swap-horizontal" size={15} color={colors.blue} />
+            <Text style={styles.changeFleetText}>Switch</Text>
           </Pressable>
         </View>
 
@@ -555,6 +567,11 @@ export default function DropoffScreen() {
         {overBikeLimit ? (
           <Text style={styles.error}>
             Packages over {CARGO_WEIGHT_THRESHOLD_KG}kg exceed motorcycle capacity. Please switch fleet to NodeSend above.
+          </Text>
+        ) : null}
+        {underNodeSendLimit ? (
+          <Text style={styles.error}>
+            NodeSend is strictly for cargo over {CARGO_WEIGHT_THRESHOLD_KG}kg. Please switch fleet to Bike above.
           </Text>
         ) : null}
 
@@ -722,6 +739,10 @@ export default function DropoffScreen() {
               setCargoModalVisible(true);
               return;
             }
+            if (underNodeSendLimit) {
+              setUnderNodeSendModalVisible(true);
+              return;
+            }
             const message = validationMessage();
             if (message) {
               showToast(message, { tone: 'error' });
@@ -844,6 +865,73 @@ export default function DropoffScreen() {
                 label="Adjust weight"
                 variant="ghost"
                 onPress={() => setCargoModalVisible(false)}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={underNodeSendModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setUnderNodeSendModalVisible(false)}
+      >
+        <Pressable style={styles.sheetBackdrop} onPress={() => setUnderNodeSendModalVisible(false)}>
+          <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.modalTopRow}>
+              <View style={[styles.modalIconWrap, { backgroundColor: '#F0FDF4' }]}>
+                <Ionicons name="bicycle" size={24} color="#16A34A" />
+              </View>
+              <StatusPill label="BIKE ELIGIBLE" variant="green" size="sm" />
+            </View>
+
+            <Text style={styles.modalTitle}>Package Eligible for Bike</Text>
+            <Text style={styles.modalSub}>
+              NodeSend is strictly for cargo above {CARGO_WEIGHT_THRESHOLD_KG}kg. Packages up to 25kg must use Bike delivery for fast dispatch and standard rates.
+            </Text>
+
+            <View style={styles.fleetComparisonCard}>
+              <View style={styles.fleetCompareItem}>
+                <View style={styles.fleetCompareTop}>
+                  <View style={styles.fleetBadgeRow}>
+                    <Ionicons name="car" size={16} color={colors.muted} />
+                    <Text style={styles.fleetCompareName}>NodeSend</Text>
+                  </View>
+                  <Text style={styles.fleetCompareLimitMuted}>Min 25.1kg</Text>
+                </View>
+                <Text style={styles.fleetCompareDesc}>Strictly reserved for heavy cargo above 25kg</Text>
+              </View>
+
+              <View style={styles.fleetCompareDivider} />
+
+              <View style={styles.fleetCompareItem}>
+                <View style={styles.fleetCompareTop}>
+                  <View style={styles.fleetBadgeRow}>
+                    <Ionicons name="bicycle" size={16} color="#16A34A" />
+                    <Text style={[styles.fleetCompareName, { color: '#16A34A' }]}>Bike Delivery</Text>
+                  </View>
+                  <View style={styles.nodesendPill}>
+                    <Text style={styles.nodesendPillText}>Recommended</Text>
+                  </View>
+                </View>
+                <Text style={styles.fleetCompareDescActive}>Fast standard motorcycle delivery up to 25kg</Text>
+              </View>
+            </View>
+
+            <View style={{ gap: 10, marginTop: 4 }}>
+              <Button
+                label="Switch to Bike"
+                variant="primary"
+                onPress={() => {
+                  patch({ vehicleType: 'BIKE' });
+                  setUnderNodeSendModalVisible(false);
+                }}
+              />
+              <Button
+                label="Adjust weight"
+                variant="ghost"
+                onPress={() => setUnderNodeSendModalVisible(false)}
               />
             </View>
           </Pressable>
@@ -1223,6 +1311,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flex: 1,
+    flexShrink: 1,
   },
   fleetSummaryBadge: {
     width: 36,
@@ -1230,12 +1319,17 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   fleetBadgeGreen: {
     backgroundColor: '#F0FDF4',
   },
   fleetBadgeBlue: {
     backgroundColor: '#EFF6FF',
+  },
+  fleetSummaryTextCol: {
+    flex: 1,
+    flexShrink: 1,
   },
   fleetSummaryLabel: {
     fontSize: 10,
@@ -1248,10 +1342,28 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.charcoal,
     marginTop: 1,
+    flexShrink: 1,
   },
   fleetSummaryCap: {
     fontSize: 12,
     fontWeight: '500',
     color: colors.muted,
+  },
+  changeFleetBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    flexShrink: 0,
+  },
+  changeFleetText: {
+    color: colors.blue,
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

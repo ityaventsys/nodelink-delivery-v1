@@ -31,6 +31,21 @@ function naira(kobo) {
   return '₦' + Math.round(kobo / 100).toLocaleString('en-NG');
 }
 
+function getHaversineDistanceKm(lat1, lon1, lat2, lon2) {
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
+  const R = 6371; // Earth radius in km
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 // How often to retry match_rider_to_order for an unassigned order while this
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
 // from the portal for this either.
@@ -91,6 +106,7 @@ export default function TrackOrderScreen() {
 
   const [routeCoords, setRouteCoords] = useState([]);
   const [routeIsFallback, setRouteIsFallback] = useState(false);
+  const [routeMeta, setRouteMeta] = useState({ distanceKm: null, durationMins: null });
 
   // Sync selectedId if local query param updates (e.g. tapping push notification)
   useEffect(() => {
@@ -178,6 +194,7 @@ export default function TrackOrderScreen() {
     if (!hasRoutePoints) {
       setRouteCoords([]);
       setRouteIsFallback(false);
+      setRouteMeta({ distanceKm: null, durationMins: null });
       return;
     }
 
@@ -189,13 +206,33 @@ export default function TrackOrderScreen() {
     setRouteCoords(straight);
     setRouteIsFallback(true);
 
+    // Initial geometric estimate so the distance/time pill shows immediately
+    const directDist = getHaversineDistanceKm(
+      selected.pickup_lat,
+      selected.pickup_lng,
+      selected.dropoff_lat,
+      selected.dropoff_lng
+    );
+    if (directDist != null) {
+      const estKm = Number((directDist * 1.25).toFixed(1));
+      const estMins = Math.max(2, Math.round((estKm / 26) * 60));
+      setRouteMeta({ distanceKm: estKm, durationMins: estMins });
+    }
+
     getRoutePolyline(
       selected.pickup_lat,
       selected.pickup_lng,
       selected.dropoff_lat,
       selected.dropoff_lng
-    ).then(({ coordinates, error }) => {
+    ).then(({ coordinates, distanceMeters, durationSeconds, error }) => {
       if (cancelled) return;
+      if (distanceMeters != null) {
+        const km = Number((distanceMeters / 1000).toFixed(1));
+        const mins = durationSeconds
+          ? Math.round(durationSeconds / 60)
+          : Math.max(2, Math.round((km / 26) * 60));
+        setRouteMeta({ distanceKm: km, durationMins: mins });
+      }
       if (error || coordinates.length < 2) return; // keep the straight-line fallback
       setRouteCoords(coordinates);
       setRouteIsFallback(false);
@@ -457,91 +494,101 @@ export default function TrackOrderScreen() {
         ) : null}
       </View>
 
-      <MapView
-        ref={mapRef}
-        style={styles.map}
-        provider={PROVIDER_GOOGLE}
-        initialRegion={NIGERIA_WIDE_REGION}
-      >
-        {hasRoutePoints ? (
-          <>
-            <Circle
-              center={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
-              radius={85}
-              fillColor="rgba(16, 185, 129, 0.12)"
-              strokeColor="rgba(16, 185, 129, 0.45)"
-              strokeWidth={1.5}
-              zIndex={5}
-            />
-            <Marker
-              coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
-              title="Service Node (Pickup)"
-              description={selected.pickup_label}
-              image={require('../../assets/pins/node.png')}
-              anchor={{ x: 0.5, y: 0.5 }}
-              zIndex={12}
-            />
-            <Marker
-              coordinate={{ latitude: selected.dropoff_lat, longitude: selected.dropoff_lng }}
-              title="Dropoff Destination"
-              description={selected.dropoff_label}
-              anchor={{ x: 0.5, y: 1.0 }}
-              zIndex={15}
-            >
-              <View style={styles.flagPinWrap}>
-                <View style={styles.flagPinBadge}>
-                  <Ionicons name="flag" size={13} color="#FFFFFF" />
+      <View style={styles.mapWrap}>
+        <MapView
+          ref={mapRef}
+          style={styles.map}
+          provider={PROVIDER_GOOGLE}
+          initialRegion={NIGERIA_WIDE_REGION}
+        >
+          {hasRoutePoints ? (
+            <>
+              <Circle
+                center={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
+                radius={85}
+                fillColor="rgba(16, 185, 129, 0.12)"
+                strokeColor="rgba(16, 185, 129, 0.45)"
+                strokeWidth={1.5}
+                zIndex={5}
+              />
+              <Marker
+                coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
+                title="Service Node (Pickup)"
+                description={selected.pickup_label}
+                image={require('../../assets/pins/node.png')}
+                anchor={{ x: 0.5, y: 0.5 }}
+                zIndex={12}
+              />
+              <Marker
+                coordinate={{ latitude: selected.dropoff_lat, longitude: selected.dropoff_lng }}
+                title="Dropoff Destination"
+                description={selected.dropoff_label}
+                anchor={{ x: 0.5, y: 1.0 }}
+                zIndex={15}
+              >
+                <View style={styles.flagPinWrap}>
+                  <View style={styles.flagPinBadge}>
+                    <Ionicons name="flag" size={13} color="#FFFFFF" />
+                  </View>
+                  <View style={styles.flagPinNeedle} />
+                  <View style={styles.flagPinDot} />
                 </View>
-                <View style={styles.flagPinNeedle} />
-                <View style={styles.flagPinDot} />
-              </View>
-            </Marker>
-            {routeCoords.length >= 2 ? (
-              <>
-                <Polyline
-                  coordinates={routeCoords}
-                  strokeColor="rgba(16, 185, 129, 0.35)"
-                  strokeWidth={8}
-                  lineCap="round"
-                  lineJoin="round"
-                />
-                <Polyline
-                  coordinates={routeCoords}
-                  strokeColor="#10B981"
-                  strokeWidth={4.5}
-                  lineCap="round"
-                  lineJoin="round"
-                />
-              </>
-            ) : null}
-            {riderLocation ? (
-              <>
-                <Circle
-                  center={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
-                  radius={28}
-                  fillColor="rgba(16, 185, 129, 0.18)"
-                  strokeColor="rgba(16, 185, 129, 0.45)"
-                  strokeWidth={1.5}
-                  zIndex={18}
-                />
-                <Marker
-                  coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
-                  title="Your courier"
-                  description={riderLocation.isStale ? 'Location may be out of date' : undefined}
-                  image={
-                    selected.vehicle_type === 'NODESEND'
-                      ? require('../../assets/pins/van.png')
-                      : require('../../assets/pins/rider.png')
-                  }
-                  anchor={{ x: 0.5, y: 0.5 }}
-                  flat={true}
-                  zIndex={25}
-                />
-              </>
-            ) : null}
-          </>
+              </Marker>
+              {routeCoords.length >= 2 ? (
+                <>
+                  <Polyline
+                    coordinates={routeCoords}
+                    strokeColor="rgba(16, 185, 129, 0.35)"
+                    strokeWidth={8}
+                    lineCap="round"
+                    lineJoin="round"
+                  />
+                  <Polyline
+                    coordinates={routeCoords}
+                    strokeColor="#10B981"
+                    strokeWidth={4.5}
+                    lineCap="round"
+                    lineJoin="round"
+                  />
+                </>
+              ) : null}
+              {riderLocation ? (
+                <>
+                  <Circle
+                    center={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+                    radius={28}
+                    fillColor="rgba(16, 185, 129, 0.18)"
+                    strokeColor="rgba(16, 185, 129, 0.45)"
+                    strokeWidth={1.5}
+                    zIndex={18}
+                  />
+                  <Marker
+                    coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+                    title="Your courier"
+                    description={riderLocation.isStale ? 'Location may be out of date' : undefined}
+                    image={
+                      selected.vehicle_type === 'NODESEND'
+                        ? require('../../assets/pins/van.png')
+                        : require('../../assets/pins/rider.png')
+                    }
+                    anchor={{ x: 0.5, y: 0.5 }}
+                    flat={true}
+                    zIndex={25}
+                  />
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </MapView>
+        {routeMeta?.distanceKm ? (
+          <View style={styles.navMetricBadge} pointerEvents="none">
+            <View style={styles.navMetricDot} />
+            <Text style={styles.navMetricText}>
+              {routeMeta.distanceKm} km{routeMeta.durationMins ? ` • ~${routeMeta.durationMins}m` : ''}
+            </Text>
+          </View>
         ) : null}
-      </MapView>
+      </View>
 
       <ScrollView
         style={styles.sheet}
@@ -636,9 +683,12 @@ export default function TrackOrderScreen() {
 
               <View style={styles.flex}>
                 <View style={styles.courierNameRow}>
-                  <Text style={styles.courierName} numberOfLines={1}>
-                    {riderInfo?.name || 'Assigned Courier'}
-                  </Text>
+                  <View style={styles.courierNameLeft}>
+                    <Text style={styles.courierName} numberOfLines={1}>
+                      {riderInfo?.name || 'Assigned Courier'}
+                    </Text>
+                    <StatusPill label="COURIER" variant="green" size="sm" />
+                  </View>
                   <View style={styles.courierRatingPill}>
                     <Ionicons name="star" size={11} color="#F59E0B" />
                     <Text style={styles.courierRatingText}>4.9</Text>
@@ -1037,7 +1087,41 @@ const styles = StyleSheet.create({
   pickerRowActive: { backgroundColor: colors.softGreen },
   pickerRowText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
   pickerRowSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  map: { height: 260 },
+  mapWrap: {
+    position: 'relative',
+    height: 260,
+  },
+  map: { flex: 1 },
+  navMetricBadge: {
+    position: 'absolute',
+    top: 14,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    zIndex: 30,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  navMetricDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
+  },
+  navMetricText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    letterSpacing: 0.3,
+  },
   sheet: { flex: 1, backgroundColor: colors.bg },
   sheetContent: { padding: 16, paddingBottom: 40 },
   routeNote: {
@@ -1178,11 +1262,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
+  courierNameLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
   courierName: {
     fontSize: 15,
     fontWeight: '700',
     color: colors.charcoal,
-    flex: 1,
+    flexShrink: 1,
   },
   courierRatingPill: {
     flexDirection: 'row',
