@@ -66,6 +66,7 @@
       "@react-native-firebase/app",
       "@config-plugins/react-native-callkeep",
       "./plugins/withNotifeeAndroidMavenRepo",
+      "./plugins/withFullscreenCallIntent",
       [
         "expo-splash-screen",
         {
