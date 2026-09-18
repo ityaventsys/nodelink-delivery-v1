@@ -27,6 +27,18 @@ async function callOrderServerAction(payload) {
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
 /**
+ * An `assigned` order with no `accepted_by_rider_at` is an OFFER awaiting
+ * the rider's accept/decline choice — not an active job. Treating it as
+ * active here would silently adopt it into the rider's state without ever
+ * running it through the accept/decline flow.
+ */
+export function isActiveJobStatus(order) {
+  if (!order) return false;
+  if (order.status === 'picked_up' || order.status === 'in_transit') return true;
+  return order.status === 'assigned' && !!order.accepted_by_rider_at;
+}
+
+/**
  * Records a declined or cancelled trip into local storage
  * so it appears in the Rider's Trip History under Declined / Cancelled.
  */
@@ -65,6 +77,7 @@ export function compactOrderForCache(norm) {
     id: norm.id,
     ref: norm.ref,
     status: norm.status,
+    accepted_by_rider_at: norm.accepted_by_rider_at,
     price_kobo: norm.price_kobo,
     rider_earning_kobo: norm.rider_earning_kobo,
     estimated_rider_earning_kobo: norm.estimated_rider_earning_kobo,
@@ -386,7 +399,8 @@ const ACTIVE_ORDER_CACHE_KEY = 'nodelink_active_order_cache_v1';
 
 /**
  * Fetches the active delivery order assigned to a specific rider.
- * Statuses: 'assigned', 'picked_up', 'in_transit'
+ * Statuses: 'picked_up', 'in_transit', or 'assigned' only once accepted
+ * (accepted_by_rider_at set) — a bare offer is not an active job.
  *
  * @param {string} riderId - UUID of the rider
  * @returns {Promise<Object|null>}
@@ -422,9 +436,7 @@ export async function fetchActiveOrderForRider(riderId) {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
       const active = data.find(
-        (o) =>
-          o.assigned_rider_id === riderId &&
-          ['assigned', 'picked_up', 'in_transit'].includes(o.status)
+        (o) => o.assigned_rider_id === riderId && isActiveJobStatus(o)
       );
       if (active) {
         const norm = normalizeOrder(active);
@@ -443,7 +455,7 @@ export async function fetchActiveOrderForRider(riderId) {
       .from('orders')
       .select('*, service_nodes:pickup_node_id(id, name)')
       .eq('assigned_rider_id', riderId)
-      .in('status', ['assigned', 'picked_up', 'in_transit'])
+      .or('status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -466,7 +478,7 @@ export async function fetchActiveOrderForRider(riderId) {
     const cached = await SecureStore.getItemAsync(ACTIVE_ORDER_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && ['assigned', 'picked_up', 'in_transit'].includes(parsed.status)) {
+      if (parsed && isActiveJobStatus(parsed)) {
         return parsed;
       }
     }

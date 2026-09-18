@@ -419,6 +419,65 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Relays the pickup-photo upload through the service role instead of the
+    // client posting a raw Blob straight to Storage — the same fix already
+    // applied to chat voice/file uploads (see upload_chat_attachment above):
+    // React Native's fetch has a well-known flakiness sending large Blob
+    // bodies, which surfaces as StorageUnknownError "Network request failed"
+    // even when the rest of the app's network calls succeed fine.
+    if (action === "upload_pickup_photo") {
+      const orderId = body.order_id || body.orderId;
+      const base64Data = body.base64;
+      const contentType = body.content_type || body.contentType || "image/jpeg";
+      const ext = (contentType.split("/")[1] || "jpg").toLowerCase();
+
+      if (!orderId || !base64Data) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "order_id and base64 are required." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      try {
+        const binaryStr = atob(base64Data);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+
+        const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+        if (bytes.length > MAX_PHOTO_BYTES) {
+          return new Response(
+            JSON.stringify({ ok: false, error: "Photo exceeds maximum allowed size (8 MB)." }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const path = `${orderId}/${crypto.randomUUID()}.${ext}`;
+
+        const { error: uploadErr } = await supabaseAdmin.storage
+          .from("pickup-photos")
+          .upload(path, bytes, { contentType, upsert: false });
+
+        if (uploadErr) {
+          return new Response(
+            JSON.stringify({ ok: false, error: uploadErr.message }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({ ok: true, path }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: err?.message || "Upload processing failed." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
     if (action === "get_storage_signed_url") {
       const bucket = body.bucket || "chat-files";
       const path = body.path;
@@ -879,11 +938,17 @@ Deno.serve(async (req) => {
         );
       }
 
+      // A bare `assigned` row with no accepted_by_rider_at is an OFFER, not
+      // an active job — the rider hasn't confirmed it yet. Only
+      // picked_up/in_transit, or an `assigned` row the rider has actually
+      // accepted, count as "active"; otherwise the rider app must surface
+      // it through the accept/decline offer flow instead of silently
+      // treating it as already accepted.
       const { data: activeOrder, error: orderErr } = await supabaseAdmin
         .from("orders")
         .select("*")
         .eq("assigned_rider_id", riderId)
-        .in("status", ["assigned", "picked_up", "in_transit"])
+        .or("status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)")
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();

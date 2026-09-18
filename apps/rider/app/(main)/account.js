@@ -21,12 +21,13 @@ import { Avatar } from '../../components/Avatar';
 import { StatusPill } from '../../components/StatusPill';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
-import { getState, subscribe, checkOut as clearLocalCheckOut } from '../../lib/riderState';
+import { getState, subscribe, checkOut as clearLocalCheckOut, setActiveOrder } from '../../lib/riderState';
 import { session } from '../../lib/session';
 import { presenceStore } from '../../lib/presenceStore';
 import { checkOut as checkOutPresence } from '../../lib/presence';
 import { supabase } from '../../lib/supabaseClient';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
+import { ensureRiderSession } from '../../lib/authSession';
 
 function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast = false }) {
   const handlePress = () => {
@@ -147,14 +148,20 @@ export default function AccountScreen() {
 
 
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     if (state.activeOrder) {
-      Alert.alert(
-        'Active job in progress',
-        'Finish your active delivery before signing out. You can close the app and continue later.',
-        [{ text: 'OK' }]
-      );
-      return;
+      const sessionValid = await ensureRiderSession().catch(() => false);
+      if (sessionValid) {
+        Alert.alert(
+          'Active job in progress',
+          'Finish your active delivery before signing out. You can close the app and continue later.',
+          [{ text: 'OK' }]
+        );
+        return;
+      }
+      // Session is already invalid (e.g. failed mid-delivery), so there is no
+      // way to finish the active order from here. Don't trap the rider.
+      setActiveOrder(null);
     }
 
     if (state.currentNode) {
