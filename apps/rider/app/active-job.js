@@ -38,6 +38,7 @@ import {
   acceptOrder,
   formatOrderRef,
   broadcastOrderLocation,
+  pingOrderDeliveryLocation,
   stopOrderTracking,
   normalizeOrder,
   fetchActiveOrderForRider,
@@ -50,6 +51,9 @@ import { session } from '../lib/session';
 import { getDirectionsRoute } from '../lib/directions';
 import { supabase } from '../lib/supabaseClient';
 import { ensureLocationPermission } from '../lib/permissions';
+import { InAppNavigationHUD } from '../components/InAppNavigationHUD';
+import { fetchNavRoute, getNavigationProgress, openExternalNavigation } from '../lib/navigation';
+import { playArrivalChime, resetArrivalState } from '../lib/arrivalChime';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import {
@@ -110,7 +114,10 @@ export default function ActiveJobScreen() {
   const [accepting, setAccepting] = useState(false);
   const [routeCoordinates, setRouteCoordinates] = useState([]);
   const [routeMeta, setRouteMeta] = useState({ distanceKm: null, durationMins: null });
-  const [navigating, setNavigating] = useState(false);
+  const [navigating, setNavigating] = useState(true);
+  const [navSteps, setNavSteps] = useState([]);
+  const [navProgress, setNavProgress] = useState(null);
+  const [isCameraFollowing, setIsCameraFollowing] = useState(true);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showFullAddresses, setShowFullAddresses] = useState(false);
 
@@ -136,6 +143,9 @@ export default function ActiveJobScreen() {
   const currentRegionRef = useRef(null);
   const prevLocationRef = useRef(null);
   const headingRef = useRef(0);
+  const navStepsRef = useRef([]);
+  const currentStepIndexRef = useRef(0);
+  const isCameraFollowingRef = useRef(true);
   const insets = useSafeAreaInsets();
 
   const [nodes, setNodes] = useState([]);
@@ -239,48 +249,6 @@ export default function ActiveJobScreen() {
     };
   }, [localOrder?.id, state.activeOrder?.id]);
 
-  // Track and broadcast location continuously to portal and customer
-  useEffect(() => {
-    let mounted = true;
-    let subscription;
-
-    const currentOrderId = (localOrder || state.activeOrder)?.id;
-
-    requestForegroundLocation().then(({ granted, position }) => {
-      if (!mounted) return;
-      setLocationPermissionGranted(granted);
-      if (position?.coords) {
-        setRiderLocation(position.coords);
-        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
-        if (currentOrderId) {
-          broadcastOrderLocation(currentOrderId, position.coords).catch(() => {});
-        }
-      }
-      if (granted) {
-        watchForegroundLocation((next) => {
-          if (mounted && next?.coords) {
-            setRiderLocation((prev) => {
-              if (prev) prevLocationRef.current = prev;
-              return next.coords;
-            });
-            pingLocation(next.coords.latitude, next.coords.longitude).catch(() => {});
-            if (currentOrderId) {
-              broadcastOrderLocation(currentOrderId, next.coords).catch(() => {});
-            }
-          }
-        }).then((sub) => {
-          subscription = sub;
-        });
-      }
-    });
-
-    return () => {
-      mounted = false;
-      if (subscription?.remove) subscription.remove();
-      stopOrderTracking();
-    };
-  }, [localOrder?.id, state.activeOrder?.id, locationAttempt]);
-
   const order = localOrder || state.activeOrder;
   const status = order?.status || null;
 
@@ -307,41 +275,140 @@ export default function ActiveJobScreen() {
     return dropoff || pickup;
   }, [status, dropoff, pickup]);
 
-  // Fetch route polyline
-  useEffect(() => {
-    const origin = riderLocation || pickup;
-    if (!origin || !routeTarget) return;
+  const routeTargetRef = useRef(routeTarget);
+  routeTargetRef.current = routeTarget;
 
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  // Reset arrival sound chime on delivery stage changes
+  useEffect(() => {
+    resetArrivalState();
+  }, [status]);
+
+  // Track and broadcast location continuously to portal and customer
+  useEffect(() => {
     let mounted = true;
-    getDirectionsRoute(origin, routeTarget, GOOGLE_MAPS_API_KEY).then((res) => {
+    let subscription;
+
+    const currentOrderId = (localOrder || state.activeOrder)?.id;
+
+    requestForegroundLocation().then(({ granted, position }) => {
       if (!mounted) return;
-      if (Array.isArray(res)) {
-        setRouteCoordinates(res);
-      } else if (res && res.coordinates) {
-        setRouteCoordinates(res.coordinates);
-        setRouteMeta({ distanceKm: res.distanceKm, durationMins: res.durationMins });
+      setLocationPermissionGranted(granted);
+      if (position?.coords) {
+        setRiderLocation(position.coords);
+        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
+        if (currentOrderId) {
+          pingOrderDeliveryLocation(currentOrderId, position.coords.latitude, position.coords.longitude).catch(() => {});
+          broadcastOrderLocation(currentOrderId, position.coords).catch(() => {});
+        }
+      }
+      if (granted) {
+        watchForegroundLocation((next) => {
+          if (mounted && next?.coords) {
+            const currentCoords = next.coords;
+            setRiderLocation((prev) => {
+              if (prev) prevLocationRef.current = prev;
+              return currentCoords;
+            });
+            pingLocation(currentCoords.latitude, currentCoords.longitude).catch(() => {});
+            if (currentOrderId) {
+              pingOrderDeliveryLocation(currentOrderId, currentCoords.latitude, currentCoords.longitude).catch(() => {});
+              broadcastOrderLocation(currentOrderId, currentCoords).catch(() => {});
+            }
+
+            // Real-time turn-by-turn navigation progression & arrival detection
+            if (routeTargetRef.current) {
+              const progress = getNavigationProgress(
+                currentCoords,
+                navStepsRef.current,
+                currentStepIndexRef.current,
+                routeTargetRef.current
+              );
+              currentStepIndexRef.current = progress.currentStepIndex;
+              setNavProgress(progress);
+
+              if (progress.isArrived && currentOrderId) {
+                const stageKey = `${currentOrderId}-${statusRef.current || 'destination'}`;
+                playArrivalChime(stageKey).catch(() => {});
+              }
+            }
+
+            // Smooth camera follow in navigation mode
+            if (isCameraFollowingRef.current && mapRef.current) {
+              mapRef.current.animateCamera(
+                {
+                  center: {
+                    latitude: currentCoords.latitude,
+                    longitude: currentCoords.longitude,
+                  },
+                  pitch: 25,
+                  heading: headingRef.current || 0,
+                  zoom: 17,
+                },
+                { duration: 800 }
+              );
+            }
+          }
+        }).then((sub) => {
+          subscription = sub;
+        });
       }
     });
 
     return () => {
       mounted = false;
+      if (subscription?.remove) subscription.remove();
+      stopOrderTracking();
     };
-  }, [riderLocation?.latitude, riderLocation?.longitude, routeTarget]);
+  }, [localOrder?.id, state.activeOrder?.id, locationAttempt]);
+
+  // Fetch turn-by-turn route polyline and navigation steps
+  useEffect(() => {
+    const origin = riderLocation || pickup;
+    if (!origin || !routeTarget) return;
+
+    let mounted = true;
+    fetchNavRoute(origin, routeTarget).then((res) => {
+      if (!mounted) return;
+      if (res?.coordinates?.length > 0) {
+        setRouteCoordinates(res.coordinates);
+        setRouteMeta({ distanceKm: res.distanceKm, durationMins: res.durationMins });
+      }
+      if (res?.steps?.length > 0) {
+        setNavSteps(res.steps);
+        navStepsRef.current = res.steps;
+        currentStepIndexRef.current = 0;
+        const initialProgress = getNavigationProgress(origin, res.steps, 0, routeTarget);
+        setNavProgress(initialProgress);
+      }
+    }).catch(() => {});
+
+    return () => {
+      mounted = false;
+    };
+  }, [status, routeTarget?.latitude, routeTarget?.longitude]);
 
   // Map camera centering
   useEffect(() => {
     if (!mapRef.current) return;
 
     if (navigating && riderLocation) {
-      mapRef.current.animateToRegion(
-        {
-          latitude: riderLocation.latitude,
-          longitude: riderLocation.longitude,
-          latitudeDelta: 0.006,
-          longitudeDelta: 0.006,
-        },
-        800
-      );
+      if (isCameraFollowing) {
+        mapRef.current.animateCamera(
+          {
+            center: {
+              latitude: riderLocation.latitude,
+              longitude: riderLocation.longitude,
+            },
+            pitch: 25,
+            heading: vehicleHeading,
+            zoom: 17,
+          },
+          { duration: 800 }
+        );
+      }
       return;
     }
 
@@ -352,7 +419,7 @@ export default function ActiveJobScreen() {
       edgePadding: { top: 96, right: 48, bottom: 280, left: 48 },
       animated: true,
     });
-  }, [riderLocation, pickup, dropoff, navigating]);
+  }, [riderLocation?.latitude, riderLocation?.longitude, pickup, dropoff, navigating, isCameraFollowing]);
 
   if (!order && !justDelivered) {
     return (
@@ -906,6 +973,10 @@ export default function ActiveJobScreen() {
         showsPointsOfInterest={false}
         rotateEnabled={false}
         pitchEnabled={false}
+        onPanDrag={() => {
+          setIsCameraFollowing(false);
+          isCameraFollowingRef.current = false;
+        }}
       >
         {routeCoordinates.length > 0 ? (
           <>
@@ -971,35 +1042,78 @@ export default function ActiveJobScreen() {
         ) : null}
       </MapView>
 
-      {/* Top Floating Controls */}
-      <View style={[styles.topControlsRow, { top: insets.top + spacing.sm }]} pointerEvents="box-none">
-        <Pressable
-          onPress={() => router.back()}
-          style={styles.floatingRoundBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <Ionicons name="arrow-back" size={20} color={colors.charcoal} />
-        </Pressable>
+      {/* Turn-by-Turn In-App Navigation HUD */}
+      {navigating && (navProgress || navSteps.length > 0) ? (
+        <InAppNavigationHUD
+          activeStep={navProgress?.activeStep || navSteps[0]}
+          nextStep={navProgress?.nextStep || navSteps[1]}
+          distanceToNextMeters={navProgress?.distanceToNextMeters}
+          remainingDistanceKm={routeMeta.distanceKm}
+          remainingDurationMins={routeMeta.durationMins}
+          isArrived={navProgress?.isArrived}
+          destinationLabel={targetAddress || targetLabel}
+          isCameraFollowing={isCameraFollowing}
+          onBack={() => router.back()}
+          onToggleCameraFollow={() => {
+            setIsCameraFollowing(true);
+            isCameraFollowingRef.current = true;
+            if (riderLocation && mapRef.current) {
+              mapRef.current.animateCamera(
+                {
+                  center: {
+                    latitude: riderLocation.latitude,
+                    longitude: riderLocation.longitude,
+                  },
+                  pitch: 25,
+                  heading: vehicleHeading,
+                  zoom: 17,
+                },
+                { duration: 600 }
+              );
+            }
+          }}
+          onOpenExternalMaps={() => {
+            if (routeTarget) {
+              openExternalNavigation(routeTarget.latitude, routeTarget.longitude, targetAddress || targetLabel);
+            }
+          }}
+          topInset={insets.top + spacing.sm}
+        />
+      ) : (
+        /* Standard Top Floating Controls when navigation HUD is minimized */
+        <View style={[styles.topControlsRow, { top: insets.top + spacing.sm }]} pointerEvents="box-none">
+          <Pressable
+            onPress={() => router.back()}
+            style={styles.floatingRoundBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+          >
+            <Ionicons name="arrow-back" size={20} color={colors.charcoal} />
+          </Pressable>
 
-        {routeMeta.distanceKm ? (
-          <View style={styles.navMetricBadge}>
-            <View style={styles.navMetricDot} />
-            <Text style={styles.navMetricText}>
-              {routeMeta.distanceKm} km {routeMeta.durationMins ? `• ~${routeMeta.durationMins}m` : ''}
-            </Text>
-          </View>
-        ) : null}
+          {routeMeta.distanceKm ? (
+            <View style={styles.navMetricBadge}>
+              <View style={styles.navMetricDot} />
+              <Text style={styles.navMetricText}>
+                {routeMeta.distanceKm} km {routeMeta.durationMins ? `• ~${routeMeta.durationMins}m` : ''}
+              </Text>
+            </View>
+          ) : null}
 
-        <Pressable
-          onPress={handleRecenterMap}
-          style={styles.floatingRoundBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Center map"
-        >
-          <Ionicons name="navigate" size={19} color="#10B981" />
-        </Pressable>
-      </View>
+          <Pressable
+            onPress={() => {
+              setIsCameraFollowing(true);
+              isCameraFollowingRef.current = true;
+              handleRecenterMap();
+            }}
+            style={styles.floatingRoundBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Center map"
+          >
+            <Ionicons name="navigate" size={19} color="#10B981" />
+          </Pressable>
+        </View>
+      )}
 
       {/* Location Permission Warning Banner */}
       {!locationPermissionGranted && (
@@ -1168,6 +1282,28 @@ export default function ActiveJobScreen() {
                 >
                   {unreadChatCount > 0 ? `${unreadChatCount} New` : 'Chat'}
                 </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  if (routeTarget) {
+                    openExternalNavigation(
+                      routeTarget.latitude,
+                      routeTarget.longitude,
+                      targetAddress || targetLabel
+                    );
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.quickContactBtn,
+                  styles.quickNavBtn,
+                  pressed && styles.btnPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Open external Google Maps"
+              >
+                <Ionicons name="navigate-outline" size={13} color="#15803D" />
+                <Text style={styles.quickNavText}>Maps</Text>
               </Pressable>
             </View>
           </View>
@@ -1944,6 +2080,8 @@ const styles = StyleSheet.create({
   quickChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
   quickChatText: { fontSize: 11, fontWeight: '700', color: '#0369A1' },
   quickChatHighlight: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
+  quickNavBtn: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
+  quickNavText: { fontSize: 11, fontWeight: '700', color: '#15803D' },
 
   actionArea: { marginTop: 6 },
   offerBtnRow: { flexDirection: 'row', gap: 10 },

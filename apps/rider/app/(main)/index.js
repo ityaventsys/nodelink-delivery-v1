@@ -56,6 +56,8 @@ import {
   formatOrderRef,
   normalizeOrder,
   isActiveJobStatus,
+  broadcastOrderLocation,
+  pingOrderDeliveryLocation,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
@@ -253,6 +255,11 @@ export default function Home() {
       if (position?.coords) {
         setLocation(position.coords);
         pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
+        const activeId = state.activeOrder?.id;
+        if (activeId) {
+          pingOrderDeliveryLocation(activeId, position.coords.latitude, position.coords.longitude).catch(() => {});
+          broadcastOrderLocation(activeId, position.coords).catch(() => {});
+        }
       }
     } catch (_) {
     } finally {
@@ -262,7 +269,7 @@ export default function Home() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
     }
-  }, [riderSession]);
+  }, [riderSession, state.activeOrder?.id]);
 
   // Initial load on mount
   useEffect(() => {
@@ -289,6 +296,11 @@ export default function Home() {
           setLocationGranted(granted);
           if (position?.coords) {
             setLocation(position.coords);
+            const activeId = state.activeOrder?.id;
+            if (activeId) {
+              pingOrderDeliveryLocation(activeId, position.coords.latitude, position.coords.longitude).catch(() => {});
+              broadcastOrderLocation(activeId, position.coords).catch(() => {});
+            }
           }
           setLocationLoading(false);
           if (granted) {
@@ -299,6 +311,11 @@ export default function Home() {
                   return nextPosition.coords;
                 });
                 pingLocation(nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
+                const activeId = state.activeOrder?.id;
+                if (activeId) {
+                  pingOrderDeliveryLocation(activeId, nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
+                  broadcastOrderLocation(activeId, nextPosition.coords).catch(() => {});
+                }
               }
             }).then((sub) => {
               if (mounted) watcher = sub;
@@ -311,7 +328,7 @@ export default function Home() {
         mounted = false;
         watcher?.remove();
       };
-    }, [locationAttempt])
+    }, [locationAttempt, state.activeOrder?.id])
   );
 
   const activeOrder = state.activeOrder;

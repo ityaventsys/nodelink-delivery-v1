@@ -257,7 +257,8 @@ export default function TrackOrderScreen() {
   // anyway — no rider yet, or the delivery's over, both come back empty).
   // Poll interval is a default guess pending the portal confirming the
   // rider app's actual ping cadence — see
-  // supabase/PORTAL_REQUEST_order_lifecycle_and_gps_tracking.md.
+  // Live rider location — subscribes to Supabase Realtime broadcast channel
+  // for instant sub-second courier movement, with 4-second DB RPC fallback.
   const [riderLocation, setRiderLocation] = useState(null);
 
   useEffect(() => {
@@ -268,18 +269,64 @@ export default function TrackOrderScreen() {
     }
 
     let cancelled = false;
+
+    // 1. Supabase Realtime broadcast subscription for sub-second smooth movement
+    const channel = supabase.channel(`order-tracking-${selected.id}`);
+    channel
+      .on('broadcast', { event: 'location' }, ({ payload }) => {
+        if (cancelled) return;
+        if (payload?.latitude && payload?.longitude) {
+          setRiderLocation({
+            lat: payload.latitude,
+            lng: payload.longitude,
+            heading: payload.heading || 0,
+            speed: payload.speed || 0,
+            isStale: false,
+            timestamp: payload.timestamp || Date.now(),
+          });
+        }
+      })
+      .subscribe();
+
+    // 2. Database RPC polling every 4 seconds as fallback
     async function poll() {
       const { location } = await getRiderLocation(selected.id);
-      if (!cancelled) setRiderLocation(location);
+      if (!cancelled && location) {
+        setRiderLocation((prev) => {
+          if (prev?.timestamp && Date.now() - prev.timestamp < 5000) return prev;
+          return {
+            ...location,
+            heading: prev?.heading || 0,
+          };
+        });
+      }
     }
     poll();
-    const interval = setInterval(poll, RIDER_LOCATION_POLL_MS);
+    const interval = setInterval(poll, 4000);
 
     return () => {
       cancelled = true;
       clearInterval(interval);
+      supabase.removeChannel(channel);
     };
   }, [selected?.id, selected?.status]);
+
+  // Dynamic real-time remaining distance and minutes to arrive
+  const remainingDropoffKm = useMemo(() => {
+    if (!riderLocation?.lat || !selected?.dropoff_lat) return null;
+    const d = getHaversineDistanceKm(
+      riderLocation.lat,
+      riderLocation.lng,
+      selected.dropoff_lat,
+      selected.dropoff_lng
+    );
+    return d != null ? Number((d * 1.25).toFixed(1)) : null;
+  }, [riderLocation?.lat, riderLocation?.lng, selected?.dropoff_lat, selected?.dropoff_lng]);
+
+  const liveMinutesLeft = useMemo(() => {
+    if (remainingDropoffKm == null) return null;
+    return Math.max(1, Math.round((remainingDropoffKm / 24) * 60));
+  }, [remainingDropoffKm]);
 
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
@@ -565,12 +612,19 @@ export default function TrackOrderScreen() {
                   <Marker
                     coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
                     title="Your courier"
-                    description={riderLocation.isStale ? 'Location may be out of date' : undefined}
+                    description={
+                      liveMinutesLeft
+                        ? `Arriving in ~${liveMinutesLeft} mins (${remainingDropoffKm || ''} km away)`
+                        : riderLocation.isStale
+                        ? 'Location may be out of date'
+                        : 'Courier en route'
+                    }
                     image={
                       selected.vehicle_type === 'NODESEND'
                         ? require('../../assets/pins/van.png')
                         : require('../../assets/pins/rider.png')
                     }
+                    rotation={riderLocation.heading || 0}
                     anchor={{ x: 0.5, y: 0.5 }}
                     flat={true}
                     zIndex={25}
@@ -580,7 +634,15 @@ export default function TrackOrderScreen() {
             </>
           ) : null}
         </MapView>
-        {routeMeta?.distanceKm ? (
+        {selected?.status === 'in_transit' && riderLocation ? (
+          <View style={[styles.navMetricBadge, styles.navMetricBadgeActive]} pointerEvents="none">
+            <View style={[styles.navMetricDot, styles.navMetricDotPulse]} />
+            <Text style={styles.navMetricText}>
+              {liveMinutesLeft ? `Arriving in ~${liveMinutesLeft}m` : 'In transit'}
+              {remainingDropoffKm ? ` • ${remainingDropoffKm} km` : ''}
+            </Text>
+          </View>
+        ) : routeMeta?.distanceKm ? (
           <View style={styles.navMetricBadge} pointerEvents="none">
             <View style={styles.navMetricDot} />
             <Text style={styles.navMetricText}>
@@ -708,6 +770,16 @@ export default function TrackOrderScreen() {
                 </View>
               </View>
             </View>
+
+            {selected.status === 'in_transit' && (liveMinutesLeft || remainingDropoffKm) ? (
+              <View style={styles.liveEtaBanner}>
+                <View style={styles.liveEtaDot} />
+                <Text style={styles.liveEtaText}>
+                  Courier is en route • {liveMinutesLeft ? `~${liveMinutesLeft} mins away` : ''}
+                  {remainingDropoffKm ? ` (${remainingDropoffKm} km)` : ''}
+                </Text>
+              </View>
+            ) : null}
 
             {isActiveDelivery(selected.status) ? (
               <View style={styles.courierActions}>
@@ -1116,11 +1188,42 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: '#10B981',
   },
+  navMetricDotPulse: {
+    backgroundColor: '#34D399',
+  },
+  navMetricBadgeActive: {
+    backgroundColor: '#064E3B',
+    borderWidth: 1,
+    borderColor: '#059669',
+  },
   navMetricText: {
     fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: 0.3,
+  },
+  liveEtaBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginTop: 12,
+  },
+  liveEtaDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#10B981',
+  },
+  liveEtaText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#065F46',
   },
   sheet: { flex: 1, backgroundColor: colors.bg },
   sheetContent: { padding: 16, paddingBottom: 40 },

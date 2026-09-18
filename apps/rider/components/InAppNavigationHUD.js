@@ -1,0 +1,282 @@
+import React from 'react';
+import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, radius, elevation, typography } from '../lib/theme';
+import { formatManeuverDistance, getManeuverIcon } from '../lib/navigation';
+
+export function InAppNavigationHUD({
+  activeStep,
+  nextStep,
+  distanceToNextMeters,
+  remainingDistanceKm,
+  remainingDurationMins,
+  isArrived,
+  destinationLabel,
+  isCameraFollowing,
+  onToggleCameraFollow,
+  onOpenExternalMaps,
+  onBack,
+  topInset = 48,
+}) {
+  if (isArrived) {
+    return (
+      <View style={[styles.arrivedBanner, { top: topInset }]} pointerEvents="box-none">
+        <View style={styles.arrivedCard}>
+          {onBack && (
+            <Pressable
+              onPress={onBack}
+              style={({ pressed }) => [styles.hudBackBtn, pressed && styles.btnPressed]}
+              accessibilityLabel="Go back"
+              accessibilityRole="button"
+            >
+              <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+            </Pressable>
+          )}
+          <View style={styles.arrivedIconCircle}>
+            <Ionicons name="checkmark-circle" size={28} color="#10B981" />
+          </View>
+          <View style={styles.arrivedTextCol}>
+            <Text style={styles.arrivedTitle}>You Have Arrived!</Text>
+            <Text style={styles.arrivedSubtitle} numberOfLines={1}>
+              {destinationLabel || 'Destination reached'}
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  if (!activeStep) return null;
+
+  const iconName = getManeuverIcon(activeStep.modifier, activeStep.type);
+  const formattedDistance = formatManeuverDistance(distanceToNextMeters);
+
+  return (
+    <>
+      {/* Top Turn-by-Turn Instruction Banner */}
+      <View style={[styles.topBannerContainer, { top: topInset }]} pointerEvents="box-none">
+        <View style={styles.maneuverCard}>
+          {onBack && (
+            <Pressable
+              onPress={onBack}
+              style={({ pressed }) => [styles.hudBackBtn, pressed && styles.btnPressed]}
+              accessibilityLabel="Go back"
+              accessibilityRole="button"
+            >
+              <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+            </Pressable>
+          )}
+
+          {/* Turn Arrow Icon */}
+          <View style={styles.iconCircle}>
+            <Ionicons name={iconName} size={28} color="#FFFFFF" />
+          </View>
+
+          {/* Turn Info */}
+          <View style={styles.maneuverTextCol}>
+            <Text style={styles.distanceText}>{formattedDistance}</Text>
+            <Text style={styles.instructionText} numberOfLines={2}>
+              {activeStep.instruction}
+            </Text>
+          </View>
+
+          {/* External Maps Shortcut */}
+          {onOpenExternalMaps && (
+            <Pressable
+              onPress={onOpenExternalMaps}
+              style={({ pressed }) => [styles.externalMapsBtn, pressed && styles.btnPressed]}
+              accessibilityLabel="Open in Google Maps"
+              accessibilityRole="button"
+            >
+              <Ionicons name="navigate-circle-outline" size={26} color={colors.text.secondary} />
+            </Pressable>
+          )}
+        </View>
+
+        {/* Secondary Next Turn Preview Pill */}
+        {nextStep && (
+          <View style={styles.nextStepPill}>
+            <Text style={styles.nextStepLabel}>Then</Text>
+            <Ionicons
+              name={getManeuverIcon(nextStep.modifier, nextStep.type)}
+              size={13}
+              color={colors.text.secondary}
+            />
+            <Text style={styles.nextStepText} numberOfLines={1}>
+              {nextStep.instruction}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      {/* Floating Re-center Camera Button (when user has panned away) */}
+      {!isCameraFollowing && onToggleCameraFollow && (
+        <View style={styles.recenterContainer} pointerEvents="box-none">
+          <Pressable
+            onPress={onToggleCameraFollow}
+            style={({ pressed }) => [styles.recenterBtn, pressed && styles.btnPressed]}
+            accessibilityLabel="Re-center camera on vehicle"
+            accessibilityRole="button"
+          >
+            <Ionicons name="locate" size={18} color="#10B981" />
+            <Text style={styles.recenterText}>Re-center</Text>
+          </Pressable>
+        </View>
+      )}
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  topBannerContainer: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 100,
+    alignItems: 'center',
+  },
+  maneuverCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1E293B', // Dark slate Uber/Bolt-style high-contrast banner
+    borderRadius: radius.xl,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    width: '100%',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  iconCircle: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: '#10B981', // Brand green maneuver circle
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  maneuverTextCol: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  distanceText: {
+    color: '#10B981',
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  instructionText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 18,
+    marginTop: 1,
+  },
+  externalMapsBtn: {
+    padding: 6,
+    marginLeft: 8,
+  },
+  nextStepPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(30, 41, 59, 0.92)',
+    paddingHorizontal: 12,
+    paddingVertical: 4.5,
+    borderRadius: radius.full,
+    marginTop: 6,
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  nextStepLabel: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  nextStepText: {
+    color: '#E2E8F0',
+    fontSize: 11,
+    fontWeight: '500',
+    maxWidth: 220,
+  },
+  arrivedBanner: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 100,
+  },
+  arrivedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#064E3B',
+    borderRadius: radius.xl,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    elevation: 8,
+    borderWidth: 1.5,
+    borderColor: '#10B981',
+  },
+  arrivedIconCircle: {
+    marginRight: 12,
+  },
+  arrivedTextCol: {
+    flex: 1,
+  },
+  arrivedTitle: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  arrivedSubtitle: {
+    color: '#A7F3D0',
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  recenterContainer: {
+    position: 'absolute',
+    bottom: 240,
+    right: 16,
+    zIndex: 90,
+  },
+  recenterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radius.full,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.18,
+    shadowRadius: 5,
+    elevation: 4,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  recenterText: {
+    color: '#10B981',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  hudBackBtn: {
+    padding: 6,
+    marginRight: 6,
+    marginLeft: -4,
+  },
+  btnPressed: {
+    opacity: 0.75,
+  },
+});

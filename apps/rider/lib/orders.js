@@ -584,14 +584,26 @@ export async function startTrip(orderId) {
 
   let updatedRow = null;
 
-  // 1. First try backend server action (bypasses RLS, eliminates coercion errors)
-  const serverRes = await callOrderServerAction({
-    action: 'start_trip',
-    order_id: orderId,
-  });
+  // 1. Call official database RPC rider_start_transit (0050)
+  try {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('rider_start_transit', {
+      p_order_id: orderId,
+    });
+    if (!rpcErr && rpcData) {
+      updatedRow = rpcData;
+    }
+  } catch (_) {}
 
-  if (serverRes?.ok && serverRes.order) {
-    updatedRow = serverRes.order;
+  // 2. Try backend server action if RPC not yet returned
+  if (!updatedRow) {
+    const serverRes = await callOrderServerAction({
+      action: 'start_trip',
+      order_id: orderId,
+    });
+
+    if (serverRes?.ok && serverRes.order) {
+      updatedRow = serverRes.order;
+    }
   }
 
   // 2. Client-side fallback if server action was unavailable
@@ -842,10 +854,34 @@ export function subscribeToNodeOrders(nodeId, onUpdate) {
 
 let activeTrackingChannel = null;
 let activeTrackingOrderId = null;
+let lastOrderDbPingTime = 0;
+
+/**
+ * Pings the delivery coordinates to the database via rider_delivery_location_ping RPC.
+ * Updates public.orders (rider_last_lat, rider_last_lng, rider_last_ping_at).
+ *
+ * @param {string} orderId
+ * @param {number} lat
+ * @param {number} lng
+ * @returns {Promise<any>}
+ */
+export async function pingOrderDeliveryLocation(orderId, lat, lng) {
+  if (!orderId || lat == null || lng == null) return null;
+  try {
+    const { data, error } = await supabase.rpc('rider_delivery_location_ping', {
+      p_order_id: orderId,
+      p_lat: Number(lat),
+      p_lng: Number(lng),
+    });
+    if (!error) return data;
+  } catch (_) {}
+  return null;
+}
 
 /**
  * Broadcasts the rider's live coordinates to the portal and customer tracking screens
- * over the Supabase Realtime broadcast channel 'order-tracking-<orderId>'.
+ * over the Supabase Realtime broadcast channel 'order-tracking-<orderId>', and persists
+ * them to public.orders table via rider_delivery_location_ping RPC.
  *
  * @param {string} orderId
  * @param {{ latitude: number, longitude: number, heading?: number, speed?: number, timestamp?: number }} coords
@@ -853,6 +889,14 @@ let activeTrackingOrderId = null;
 export async function broadcastOrderLocation(orderId, coords) {
   if (!orderId || !coords?.latitude || !coords?.longitude) return;
 
+  // 1. Persist coordinates to database so portal and customer see fresh GPS ping timestamp
+  const now = Date.now();
+  if (now - lastOrderDbPingTime >= 3000) {
+    lastOrderDbPingTime = now;
+    pingOrderDeliveryLocation(orderId, coords.latitude, coords.longitude).catch(() => {});
+  }
+
+  // 2. Realtime broadcast for sub-second smooth marker tracking
   try {
     if (activeTrackingOrderId !== orderId || !activeTrackingChannel) {
       if (activeTrackingChannel) {
