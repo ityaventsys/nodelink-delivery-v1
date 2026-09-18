@@ -146,6 +146,7 @@ export default function Home() {
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
   const [callTarget, setCallTarget] = useState('sender');
+  const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
 
   const mapRef = useRef(null);
   const hasCenteredOnMount = useRef(false);
@@ -1107,18 +1108,24 @@ export default function Home() {
       {/* ================================================================ */}
       <View style={styles.bottomCardContainer} pointerEvents="box-none">
         {isOnActiveJob ? (
-          /* ------------------------------------------------------------ */
-          /* SCENARIO 1: ACTIVE ORDER CONTROL CARD                        */
-          /* ------------------------------------------------------------ */
-          <View style={[styles.bottomStatusCard, styles.activeJobCard]}>
-            <View style={styles.cardDragHandle} />
-
-            {/* Header: Stage Pill, Ref, and Earning */}
-            <View style={styles.activeJobHeaderRow}>
-              <View style={styles.activeJobBadgeCol}>
+          isJobCardMinimized ? (
+            /* ------------------------------------------------------------ */
+            /* SCENARIO 1A: MINIMIZED ACTIVE ORDER PILL (FULL SCREEN MAP)   */
+            /* ------------------------------------------------------------ */
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setIsJobCardMinimized(false);
+              }}
+              style={[styles.bottomStatusCard, styles.minimizedJobCard]}
+              accessibilityRole="button"
+              accessibilityLabel="Expand active delivery card"
+            >
+              <View style={styles.minimizedLeft}>
                 <View
                   style={[
                     styles.jobStagePill,
+                    styles.minimizedStagePill,
                     activeOrder.status === 'in_transit'
                       ? styles.jobStageGreen
                       : activeOrder.status === 'picked_up'
@@ -1131,87 +1138,158 @@ export default function Home() {
                     {activeOrder.status === 'in_transit'
                       ? 'IN TRANSIT'
                       : activeOrder.status === 'picked_up'
-                      ? 'PACKAGE PICKED UP'
+                      ? 'PICKED UP'
                       : 'HEADING TO PICKUP'}
                   </Text>
                 </View>
-                <Text style={styles.activeJobRefText}>{orderRef}</Text>
-              </View>
-
-              <View style={styles.activeJobEarnBadge}>
-                <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
-                <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
-              </View>
-            </View>
-
-            {/* Stepper Milestone Visualizer */}
-            <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 4 }} />
-
-            {/* Route Summary: Pickup Node & Deliver To Address */}
-            <View style={styles.compactRouteStack}>
-              <View style={styles.compactRouteLine}>
-                <Ionicons name="business" size={14} color="#059669" />
-                <Text style={styles.compactRouteLabel}>Pickup Node:</Text>
-                <Text style={styles.compactRouteValue} numberOfLines={1}>
-                  {pickupNodeName}
+                <Text style={styles.minimizedDestText} numberOfLines={1}>
+                  {activeOrder.status === 'assigned'
+                    ? `To: ${pickupNodeName}`
+                    : `To: ${recipientName || dropoffAddress}`}
                 </Text>
               </View>
-              <View style={styles.compactDeliverToBlock}>
-                <View style={styles.compactDeliverToHeaderRow}>
-                  <Ionicons name="flag" size={14} color="#EA580C" />
-                  <Text style={styles.compactRouteLabel}>Deliver To:</Text>
-                  {recipientName ? (
-                    <Text style={styles.compactRecipientName} numberOfLines={1}>
-                      {recipientName}
-                    </Text>
-                  ) : null}
+
+              <View style={styles.minimizedRight}>
+                <View style={styles.minimizedEarnBadge}>
+                  <Text style={styles.minimizedEarnSub}>Earning</Text>
+                  <Text style={styles.minimizedEarnAmount}>{formatNaira(orderEarning)}</Text>
                 </View>
-                <Text style={styles.compactDeliverToFullAddress}>
-                  {dropoffAddress}
-                </Text>
+                <View style={styles.expandChevronCircle}>
+                  <Ionicons name="chevron-up" size={18} color="#10B981" />
+                </View>
+              </View>
+            </Pressable>
+          ) : (
+            /* ------------------------------------------------------------ */
+            /* SCENARIO 1B: EXPANDED ACTIVE ORDER CONTROL CARD              */
+            /* ------------------------------------------------------------ */
+            <View style={[styles.bottomStatusCard, styles.activeJobCard]}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setIsJobCardMinimized(true);
+                }}
+                style={styles.cardDragHandleArea}
+                accessibilityRole="button"
+                accessibilityLabel="Minimize active delivery card"
+              >
+                <View style={styles.cardDragHandle} />
+              </Pressable>
+
+              {/* Header: Stage Pill, Ref, Earning & Minimize button */}
+              <View style={styles.activeJobHeaderRow}>
+                <View style={styles.activeJobBadgeCol}>
+                  <View
+                    style={[
+                      styles.jobStagePill,
+                      activeOrder.status === 'in_transit'
+                        ? styles.jobStageGreen
+                        : activeOrder.status === 'picked_up'
+                        ? styles.jobStageBlue
+                        : styles.jobStageOrange,
+                    ]}
+                  >
+                    <View style={styles.pulseDotInner} />
+                    <Text style={styles.jobStagePillText}>
+                      {activeOrder.status === 'in_transit'
+                        ? 'IN TRANSIT'
+                        : activeOrder.status === 'picked_up'
+                        ? 'PACKAGE PICKED UP'
+                        : 'HEADING TO PICKUP'}
+                    </Text>
+                  </View>
+                  <Text style={styles.activeJobRefText}>{orderRef}</Text>
+                </View>
+
+                <View style={styles.activeJobHeaderRight}>
+                  <View style={styles.activeJobEarnBadge}>
+                    <Text style={styles.activeJobEarnSub}>Rider Earning</Text>
+                    <Text style={styles.activeJobEarnAmount}>{formatNaira(orderEarning)}</Text>
+                  </View>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setIsJobCardMinimized(true);
+                    }}
+                    style={({ pressed }) => [styles.minimizeCardBtn, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Minimize card to see full map"
+                    hitSlop={8}
+                  >
+                    <Ionicons name="chevron-down" size={18} color="#64748B" />
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Stepper Milestone Visualizer */}
+              <OrderStepper currentStatus={activeOrder.status} style={{ marginVertical: 4 }} />
+
+              {/* Route Summary: Pickup Node & Deliver To Address */}
+              <View style={styles.compactRouteStack}>
+                <View style={styles.compactRouteLine}>
+                  <Ionicons name="business" size={14} color="#059669" />
+                  <Text style={styles.compactRouteLabel}>Pickup Node:</Text>
+                  <Text style={styles.compactRouteValue} numberOfLines={1}>
+                    {pickupNodeName}
+                  </Text>
+                </View>
+                <View style={styles.compactDeliverToBlock}>
+                  <View style={styles.compactDeliverToHeaderRow}>
+                    <Ionicons name="flag" size={14} color="#EA580C" />
+                    <Text style={styles.compactRouteLabel}>Deliver To:</Text>
+                    {recipientName ? (
+                      <Text style={styles.compactRecipientName} numberOfLines={1}>
+                        {recipientName}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text style={styles.compactDeliverToFullAddress}>
+                    {dropoffAddress}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Quick Actions Row: Call Button, Chat Button, View Details Button */}
+              <View style={styles.compactControlsRow}>
+                <Pressable
+                  onPress={() => setCallModalVisible(true)}
+                  style={({ pressed }) => [styles.compactCallBtn, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Call contacts"
+                >
+                  <Ionicons name="call" size={15} color="#065F46" />
+                  <Text style={styles.compactCallBtnText}>Call</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleChatContact}
+                  style={({ pressed }) => [styles.compactChatBtn, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chat with sender"
+                >
+                  <Ionicons name="chatbubble-ellipses" size={15} color="#0369A1" />
+                  <Text style={styles.compactChatBtnText}>Chat</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleOpenActiveJob}
+                  style={({ pressed }) => [styles.compactDetailsBtn, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="View active job details in Jobs console"
+                >
+                  <Ionicons name="arrow-forward-circle" size={16} color="#FFFFFF" />
+                  <Text
+                    style={styles.compactDetailsBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    View Details →
+                  </Text>
+                </Pressable>
               </View>
             </View>
-
-            {/* Quick Actions Row: Call Button, Chat Button, View Details Button */}
-            <View style={styles.compactControlsRow}>
-              <Pressable
-                onPress={() => setCallModalVisible(true)}
-                style={({ pressed }) => [styles.compactCallBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="Call contacts"
-              >
-                <Ionicons name="call" size={15} color="#065F46" />
-                <Text style={styles.compactCallBtnText}>Call</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={handleChatContact}
-                style={({ pressed }) => [styles.compactChatBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="Chat with sender"
-              >
-                <Ionicons name="chatbubble-ellipses" size={15} color="#0369A1" />
-                <Text style={styles.compactChatBtnText}>Chat</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={handleOpenActiveJob}
-                style={({ pressed }) => [styles.compactDetailsBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="View active job details in Jobs console"
-              >
-                <Ionicons name="arrow-forward-circle" size={16} color="#FFFFFF" />
-                <Text
-                  style={styles.compactDetailsBtnText}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.8}
-                >
-                  View Details →
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+          )
         ) : (
           /* ------------------------------------------------------------ */
           /* SCENARIO 2: NO ACTIVE ORDER -> SERVICE NODE STATUS CARD      */
@@ -1679,6 +1757,88 @@ const styles = StyleSheet.create({
   activeJobEarnBadge: { alignItems: 'flex-end' },
   activeJobEarnSub: { fontSize: 10, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
   activeJobEarnAmount: { fontSize: 18, fontWeight: '900', color: '#10B981' },
+
+  // Minimized Active Job Card styles (Full Screen Map View)
+  minimizedJobCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    backgroundColor: '#FFFFFF',
+    borderLeftWidth: 4,
+    borderLeftColor: '#10B981',
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  minimizedLeft: {
+    flex: 1,
+    marginRight: 10,
+  },
+  minimizedStagePill: {
+    marginBottom: 2,
+    alignSelf: 'flex-start',
+  },
+  minimizedDestText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginTop: 2,
+  },
+  minimizedRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  minimizedEarnBadge: {
+    alignItems: 'flex-end',
+  },
+  minimizedEarnSub: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#94A3B8',
+    textTransform: 'uppercase',
+  },
+  minimizedEarnAmount: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#10B981',
+  },
+  expandChevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  cardDragHandleArea: {
+    width: '100%',
+    alignItems: 'center',
+    paddingVertical: 4,
+    marginTop: -8,
+    marginBottom: 4,
+  },
+  activeJobHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  minimizeCardBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
+  },
 
   activeJobPaymentRow: {
     flexDirection: 'row',
