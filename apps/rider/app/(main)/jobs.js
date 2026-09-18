@@ -92,7 +92,7 @@ export default function JobsScreen() {
       // 2. Fetch available orders via rider_available_orders RPC
       const orders = await fetchAvailableOrders(currentNode?.id);
       const availableUnclaimed = orders.filter(
-        (o) => o.status === 'created' || (o.status === 'assigned' && !o.accepted_by_rider_at)
+        (o) => o.status === 'created' || (o.status === 'assigned' && !o.confirmed_by_rider_at)
       );
       setOpenOrders(availableUnclaimed);
     } catch (err) {

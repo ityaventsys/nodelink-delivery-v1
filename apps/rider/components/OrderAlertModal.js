@@ -72,7 +72,7 @@ export function OrderAlertModal() {
       return;
     }
 
-    if (order.accepted_by_rider_at) {
+    if (order.confirmed_by_rider_at) {
       acceptedOrderIds.add(order.id);
       return;
     }
@@ -158,7 +158,7 @@ export function OrderAlertModal() {
             if (
               !acceptedOrderIds.has(order.id) &&
               !declinedOrderIds.has(order.id) &&
-              !order.accepted_by_rider_at
+              !order.confirmed_by_rider_at
             ) {
               triggerOrderOffer(order);
             }
@@ -198,7 +198,7 @@ export function OrderAlertModal() {
                 norm?.id &&
                 !acceptedOrderIds.has(norm.id) &&
                 !declinedOrderIds.has(norm.id) &&
-                !norm.accepted_by_rider_at
+                !norm.confirmed_by_rider_at
               ) {
                 triggerOrderOffer(norm);
               }
@@ -270,7 +270,7 @@ export function OrderAlertModal() {
         ...assignedOrder,
         ...(updated || {}),
         status: 'assigned',
-        accepted_by_rider_at: updated?.accepted_by_rider_at || new Date().toISOString(),
+        confirmed_by_rider_at: updated?.confirmed_by_rider_at || new Date().toISOString(),
       };
 
       setActiveOrder(fullOrder);

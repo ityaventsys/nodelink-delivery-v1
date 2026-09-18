@@ -266,7 +266,7 @@ export function normalizeOrder(row) {
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
     assigned_rider_id: row.assigned_rider_id || null,
-    accepted_by_rider_at: row.accepted_by_rider_at || null,
+    confirmed_by_rider_at: row.confirmed_by_rider_at || null,
     distance_meters: row.distance_meters != null ? Number(row.distance_meters) : null,
     package_weight_kg:
       row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
@@ -436,7 +436,13 @@ export async function fetchActiveOrderForRider(riderId) {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
       const active = data.find(
-        (o) => o.assigned_rider_id === riderId && isActiveJobStatus(o)
+        (o) =>
+          o.assigned_rider_id === riderId &&
+          ['assigned', 'picked_up', 'in_transit'].includes(o.status) &&
+          // 'assigned' covers both "offered, awaiting rider" and "accepted" —
+          // only confirmed_by_rider_at tells them apart. An unconfirmed
+          // offer is NOT an active job yet.
+          (o.status !== 'assigned' || o.confirmed_by_rider_at)
       );
       if (active) {
         const norm = normalizeOrder(active);
@@ -455,7 +461,9 @@ export async function fetchActiveOrderForRider(riderId) {
       .from('orders')
       .select('*, service_nodes:pickup_node_id(id, name)')
       .eq('assigned_rider_id', riderId)
-      .or('status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)')
+      .in('status', ['assigned', 'picked_up', 'in_transit'])
+      // Exclude offers still awaiting the rider's explicit accept.
+      .or('status.neq.assigned,confirmed_by_rider_at.not.is.null')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -478,7 +486,11 @@ export async function fetchActiveOrderForRider(riderId) {
     const cached = await SecureStore.getItemAsync(ACTIVE_ORDER_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && isActiveJobStatus(parsed)) {
+      if (
+        parsed &&
+        ['assigned', 'picked_up', 'in_transit'].includes(parsed.status) &&
+        (parsed.status !== 'assigned' || parsed.confirmed_by_rider_at)
+      ) {
         return parsed;
       }
     }
@@ -489,7 +501,7 @@ export async function fetchActiveOrderForRider(riderId) {
 
 /**
  * Accepts an order via the portal RPC 'rider_accept_order(p_order_id)'.
- * Validates the rider is checked in, marks accepted_by_rider_at = now(),
+ * Validates the rider is checked in, marks confirmed_by_rider_at = now(),
  * and releases other competing offers.
  *
  * @param {string} orderId
@@ -517,8 +529,12 @@ export async function acceptOrder(orderId) {
     ...(data && typeof data === 'object' ? data : {}),
     id: orderId,
     status: 'assigned',
-    accepted_by_rider_at: new Date().toISOString(),
   };
+  // The RPC response usually carries the real `confirmed_by_rider_at` it just
+  // set — only fall back to an optimistic local stamp if it didn't come back.
+  if (!merged.confirmed_by_rider_at) {
+    merged.confirmed_by_rider_at = new Date().toISOString();
+  }
 
   return normalizeOrder(merged);
 }
@@ -649,7 +665,7 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
       .update({
         status: 'created',
         assigned_rider_id: null,
-        accepted_by_rider_at: null,
+        confirmed_by_rider_at: null,
         updated_at: new Date().toISOString(),
       })
       .eq('id', orderId);
