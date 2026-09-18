@@ -38,13 +38,11 @@ import {
   acceptOrder,
   formatOrderRef,
   broadcastOrderLocation,
-  pingOrderDeliveryLocation,
   stopOrderTracking,
   normalizeOrder,
   fetchActiveOrderForRider,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
-import { pingLocation } from '../lib/presence';
 import { formatKobo, calculateOrderSplit } from '../lib/payments';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
 import { session } from '../lib/session';
@@ -120,6 +118,7 @@ export default function ActiveJobScreen() {
   const [isCameraFollowing, setIsCameraFollowing] = useState(true);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showFullAddresses, setShowFullAddresses] = useState(false);
+  const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
 
   // Modals
   const [callModalVisible, setCallModalVisible] = useState(false);
@@ -298,9 +297,11 @@ export default function ActiveJobScreen() {
       setLocationPermissionGranted(granted);
       if (position?.coords) {
         setRiderLocation(position.coords);
-        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
         if (currentOrderId) {
-          pingOrderDeliveryLocation(currentOrderId, position.coords.latitude, position.coords.longitude).catch(() => {});
+          // broadcastOrderLocation persists to orders.rider_last_lat/lng (throttled
+          // 3s internally) via rider_delivery_location_ping AND broadcasts over
+          // Realtime — a single call covers both the portal/customer DB read and
+          // the live map marker, so there's no separate ping call needed here.
           broadcastOrderLocation(currentOrderId, position.coords).catch(() => {});
         }
       }
@@ -312,9 +313,7 @@ export default function ActiveJobScreen() {
               if (prev) prevLocationRef.current = prev;
               return currentCoords;
             });
-            pingLocation(currentCoords.latitude, currentCoords.longitude).catch(() => {});
             if (currentOrderId) {
-              pingOrderDeliveryLocation(currentOrderId, currentCoords.latitude, currentCoords.longitude).catch(() => {});
               broadcastOrderLocation(currentOrderId, currentCoords).catch(() => {});
             }
 
@@ -785,7 +784,7 @@ export default function ActiveJobScreen() {
         ...order,
         ...(updated || {}),
         status: 'assigned',
-        confirmed_by_rider_at: updated?.confirmed_by_rider_at || new Date().toISOString(),
+        accepted_by_rider_at: updated?.accepted_by_rider_at || new Date().toISOString(),
       };
       setLocalOrder(nextOrder);
       setActiveOrder(nextOrder);
@@ -1139,7 +1138,71 @@ export default function ActiveJobScreen() {
 
       {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
       <View style={styles.bottomCardContainer} pointerEvents="box-none">
+        {isJobCardMinimized ? (
+          /* ------------------------------------------------------------ */
+          /* MINIMIZED ACTIVE ORDER PILL (FULL SCREEN MAP)                */
+          /* ------------------------------------------------------------ */
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setIsJobCardMinimized(false);
+            }}
+            style={styles.minimizedJobCard}
+            accessibilityRole="button"
+            accessibilityLabel="Expand active delivery card"
+          >
+            <View style={styles.minimizedLeft}>
+              <View
+                style={[
+                  styles.stagePill,
+                  styles.minimizedStagePill,
+                  status === 'in_transit'
+                    ? styles.stagePillGreen
+                    : status === 'picked_up'
+                    ? styles.stagePillBlue
+                    : styles.stagePillOrange,
+                ]}
+              >
+                <View style={styles.pulseDot} />
+                <Text style={styles.stagePillText}>
+                  {status === 'in_transit'
+                    ? 'IN TRANSIT'
+                    : status === 'picked_up'
+                    ? 'PICKED UP'
+                    : 'HEADING TO PICKUP'}
+                </Text>
+              </View>
+              <Text style={styles.minimizedDestText} numberOfLines={1}>
+                {status === 'assigned'
+                  ? `To: ${pickupNodeName}`
+                  : `To: ${recipientName || dropoffAddress}`}
+              </Text>
+            </View>
+
+            <View style={styles.minimizedRight}>
+              <View style={styles.minimizedEarnBadge}>
+                <Text style={styles.earningSub}>Earning</Text>
+                <Text style={styles.minimizedEarnAmount}>{formatNaira(rawEarning)}</Text>
+              </View>
+              <View style={styles.expandChevronCircle}>
+                <Ionicons name="chevron-up" size={18} color="#10B981" />
+              </View>
+            </View>
+          </Pressable>
+        ) : (
         <View style={styles.activeDeliveryCard}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setIsJobCardMinimized(true);
+            }}
+            style={styles.cardDragHandleArea}
+            accessibilityRole="button"
+            accessibilityLabel="Minimize active delivery card"
+          >
+            <View style={styles.cardDragHandle} />
+          </Pressable>
+
           {/* Header Row: Stage Pill + Order Ref + Rider Net Earning */}
           <View style={styles.activeCardHeaderRow}>
             <View style={styles.activeBadgeGroup}>
@@ -1165,9 +1228,23 @@ export default function ActiveJobScreen() {
               <Text style={styles.orderRefText}>{orderRef}</Text>
             </View>
 
-            <View style={styles.earningBadge}>
-              <Text style={styles.earningSub}>Rider Earning</Text>
-              <Text style={styles.earningAmount}>{formatNaira(rawEarning)}</Text>
+            <View style={styles.activeCardHeaderRight}>
+              <View style={styles.earningBadge}>
+                <Text style={styles.earningSub}>Rider Earning</Text>
+                <Text style={styles.earningAmount}>{formatNaira(rawEarning)}</Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setIsJobCardMinimized(true);
+                }}
+                style={({ pressed }) => [styles.minimizeCardBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Minimize card to see full map"
+                hitSlop={8}
+              >
+                <Ionicons name="chevron-down" size={18} color="#64748B" />
+              </Pressable>
             </View>
           </View>
 
@@ -1452,6 +1529,7 @@ export default function ActiveJobScreen() {
             )}
           </View>
         </View>
+        )}
       </View>
 
       {/* Uniform Contact Call Modal */}
@@ -1954,6 +2032,88 @@ const styles = StyleSheet.create({
   },
   earningSub: { fontSize: 10, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
   earningAmount: { fontSize: 18, fontWeight: '900', color: '#10B981' },
+  activeCardHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  minimizeCardBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardDragHandleArea: {
+    width: '100%',
+    alignItems: 'center',
+    paddingVertical: 4,
+    marginTop: -6,
+    marginBottom: 6,
+  },
+  cardDragHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+  },
+
+  // Minimized Active Job Card styles (Full Screen Map View)
+  minimizedJobCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    backgroundColor: '#FFFFFF',
+    borderLeftWidth: 4,
+    borderLeftColor: '#10B981',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  minimizedLeft: {
+    flex: 1,
+    marginRight: 10,
+  },
+  minimizedStagePill: {
+    marginBottom: 2,
+  },
+  minimizedDestText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginTop: 2,
+  },
+  minimizedRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  minimizedEarnBadge: {
+    alignItems: 'flex-end',
+  },
+  minimizedEarnAmount: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#10B981',
+  },
+  expandChevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
 
   paymentBadge: {
     flexDirection: 'row',

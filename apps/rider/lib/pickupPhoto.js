@@ -181,26 +181,12 @@ export async function uploadPickupPhoto(orderId, localUri, customMime) {
       upsert: false,
     });
 
-  const base64 = await FileSystem.readAsStringAsync(localUri, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-
-  const { data, error } = await supabase.functions.invoke('rider-auth', {
-    body: {
-      action: 'upload_pickup_photo',
-      order_id: orderId,
-      base64,
-      content_type: mimeType,
-    },
-  });
-
-  if (error || !data?.ok) {
-    const message = data?.error || error?.message || 'Storage error';
-    console.error('[PickupPhoto] Storage upload failed:', message);
-    throw new Error(`Could not upload pickup photo: ${message}`);
+  if (uploadError) {
+    console.error('[PickupPhoto] Storage upload failed:', uploadError);
+    throw new Error(`Could not upload pickup photo: ${uploadError.message || 'Storage error'}`);
   }
 
-  return data.path;
+  return storagePath;
 }
 
 /**

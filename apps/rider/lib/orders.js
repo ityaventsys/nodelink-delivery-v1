@@ -266,7 +266,7 @@ export function normalizeOrder(row) {
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
     assigned_rider_id: row.assigned_rider_id || null,
-    confirmed_by_rider_at: row.confirmed_by_rider_at || null,
+    accepted_by_rider_at: row.accepted_by_rider_at || null,
     distance_meters: row.distance_meters != null ? Number(row.distance_meters) : null,
     package_weight_kg:
       row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
@@ -436,13 +436,7 @@ export async function fetchActiveOrderForRider(riderId) {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
       const active = data.find(
-        (o) =>
-          o.assigned_rider_id === riderId &&
-          ['assigned', 'picked_up', 'in_transit'].includes(o.status) &&
-          // 'assigned' covers both "offered, awaiting rider" and "accepted" —
-          // only confirmed_by_rider_at tells them apart. An unconfirmed
-          // offer is NOT an active job yet.
-          (o.status !== 'assigned' || o.confirmed_by_rider_at)
+        (o) => o.assigned_rider_id === riderId && isActiveJobStatus(o)
       );
       if (active) {
         const norm = normalizeOrder(active);
@@ -461,9 +455,7 @@ export async function fetchActiveOrderForRider(riderId) {
       .from('orders')
       .select('*, service_nodes:pickup_node_id(id, name)')
       .eq('assigned_rider_id', riderId)
-      .in('status', ['assigned', 'picked_up', 'in_transit'])
-      // Exclude offers still awaiting the rider's explicit accept.
-      .or('status.neq.assigned,confirmed_by_rider_at.not.is.null')
+      .or('status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -486,11 +478,7 @@ export async function fetchActiveOrderForRider(riderId) {
     const cached = await SecureStore.getItemAsync(ACTIVE_ORDER_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (
-        parsed &&
-        ['assigned', 'picked_up', 'in_transit'].includes(parsed.status) &&
-        (parsed.status !== 'assigned' || parsed.confirmed_by_rider_at)
-      ) {
+      if (parsed && isActiveJobStatus(parsed)) {
         return parsed;
       }
     }
@@ -501,7 +489,7 @@ export async function fetchActiveOrderForRider(riderId) {
 
 /**
  * Accepts an order via the portal RPC 'rider_accept_order(p_order_id)'.
- * Validates the rider is checked in, marks confirmed_by_rider_at = now(),
+ * Validates the rider is checked in, marks accepted_by_rider_at = now(),
  * and releases other competing offers.
  *
  * @param {string} orderId
@@ -530,10 +518,10 @@ export async function acceptOrder(orderId) {
     id: orderId,
     status: 'assigned',
   };
-  // The RPC response usually carries the real `confirmed_by_rider_at` it just
+  // The RPC response usually carries the real `accepted_by_rider_at` it just
   // set — only fall back to an optimistic local stamp if it didn't come back.
-  if (!merged.confirmed_by_rider_at) {
-    merged.confirmed_by_rider_at = new Date().toISOString();
+  if (!merged.accepted_by_rider_at) {
+    merged.accepted_by_rider_at = new Date().toISOString();
   }
 
   return normalizeOrder(merged);
@@ -582,48 +570,22 @@ export async function startTrip(orderId) {
 
   await ensureRiderSession().catch(() => {});
 
-  let updatedRow = null;
+  // Sole path: the validated RPC checks the caller is this order's
+  // assigned_rider_id and that it's currently 'picked_up' before flipping it
+  // to 'in_transit'. Do not fall back to an unvalidated raw table update on
+  // error — that would silently override a legitimate rejection (wrong
+  // status, not your order) instead of surfacing it.
+  const { data, error } = await supabase.rpc('rider_start_transit', {
+    p_order_id: orderId,
+  });
 
-  // 1. Call official database RPC rider_start_transit (0050)
-  try {
-    const { data: rpcData, error: rpcErr } = await supabase.rpc('rider_start_transit', {
-      p_order_id: orderId,
-    });
-    if (!rpcErr && rpcData) {
-      updatedRow = rpcData;
-    }
-  } catch (_) {}
-
-  // 2. Try backend server action if RPC not yet returned
-  if (!updatedRow) {
-    const serverRes = await callOrderServerAction({
-      action: 'start_trip',
-      order_id: orderId,
-    });
-
-    if (serverRes?.ok && serverRes.order) {
-      updatedRow = serverRes.order;
-    }
+  if (error) {
+    throw new Error(error.message || 'Could not start trip.');
   }
 
-  // 2. Client-side fallback if server action was unavailable
-  if (!updatedRow) {
-    const { data, error } = await supabase
-      .from('orders')
-      .update({
-        status: 'in_transit',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', orderId)
-      .select()
-      .maybeSingle();
+  let updatedRow = data && typeof data === 'object' ? data : null;
 
-    if (!error && data) {
-      updatedRow = data;
-    }
-  }
-
-  // If row still wasn't returned by select due to RLS, fetch or construct
+  // If the RPC's row wasn't usable for some reason, fetch or construct
   if (!updatedRow) {
     const { data: fetched } = await supabase
       .from('orders')
@@ -677,7 +639,7 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
       .update({
         status: 'created',
         assigned_rider_id: null,
-        confirmed_by_rider_at: null,
+        accepted_by_rider_at: null,
         updated_at: new Date().toISOString(),
       })
       .eq('id', orderId);

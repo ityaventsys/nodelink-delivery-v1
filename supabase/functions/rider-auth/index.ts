@@ -419,65 +419,6 @@ Deno.serve(async (req) => {
       }
     }
 
-    // Relays the pickup-photo upload through the service role instead of the
-    // client posting a raw Blob straight to Storage — the same fix already
-    // applied to chat voice/file uploads (see upload_chat_attachment above):
-    // React Native's fetch has a well-known flakiness sending large Blob
-    // bodies, which surfaces as StorageUnknownError "Network request failed"
-    // even when the rest of the app's network calls succeed fine.
-    if (action === "upload_pickup_photo") {
-      const orderId = body.order_id || body.orderId;
-      const base64Data = body.base64;
-      const contentType = body.content_type || body.contentType || "image/jpeg";
-      const ext = (contentType.split("/")[1] || "jpg").toLowerCase();
-
-      if (!orderId || !base64Data) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id and base64 are required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      try {
-        const binaryStr = atob(base64Data);
-        const bytes = new Uint8Array(binaryStr.length);
-        for (let i = 0; i < binaryStr.length; i++) {
-          bytes[i] = binaryStr.charCodeAt(i);
-        }
-
-        const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
-        if (bytes.length > MAX_PHOTO_BYTES) {
-          return new Response(
-            JSON.stringify({ ok: false, error: "Photo exceeds maximum allowed size (8 MB)." }),
-            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        const path = `${orderId}/${crypto.randomUUID()}.${ext}`;
-
-        const { error: uploadErr } = await supabaseAdmin.storage
-          .from("pickup-photos")
-          .upload(path, bytes, { contentType, upsert: false });
-
-        if (uploadErr) {
-          return new Response(
-            JSON.stringify({ ok: false, error: uploadErr.message }),
-            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        return new Response(
-          JSON.stringify({ ok: true, path }),
-          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      } catch (err: any) {
-        return new Response(
-          JSON.stringify({ ok: false, error: err?.message || "Upload processing failed." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-    }
-
     if (action === "get_storage_signed_url") {
       const bucket = body.bucket || "chat-files";
       const path = body.path;
@@ -948,11 +889,7 @@ Deno.serve(async (req) => {
         .from("orders")
         .select("*")
         .eq("assigned_rider_id", riderId)
-        .in("status", ["assigned", "picked_up", "in_transit"])
-        // 'assigned' covers both "offered, awaiting rider" and "accepted" —
-        // only confirmed_by_rider_at tells them apart. An unconfirmed offer
-        // is not an active job yet.
-        .or("status.neq.assigned,confirmed_by_rider_at.not.is.null")
+        .or("status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)")
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -1023,41 +960,6 @@ Deno.serve(async (req) => {
         .from("orders")
         .update({
           status: "picked_up",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", orderId)
-        .select()
-        .maybeSingle();
-
-      if (updateErr) {
-        return new Response(
-          JSON.stringify({ ok: false, error: updateErr.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      return new Response(
-        JSON.stringify({ ok: true, order: updatedOrd }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // =========================================================================
-    // START TRIP (Update status to 'in_transit')
-    // =========================================================================
-    if (action === "start_trip") {
-      const orderId = body.order_id || body.orderId;
-      if (!orderId) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      const { data: updatedOrd, error: updateErr } = await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "in_transit",
           updated_at: new Date().toISOString(),
         })
         .eq("id", orderId)
@@ -1156,7 +1058,7 @@ Deno.serve(async (req) => {
         .update({
           status: "created",
           assigned_rider_id: null,
-          confirmed_by_rider_at: null,
+          accepted_by_rider_at: null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", orderId);
