@@ -24,11 +24,21 @@ import { OrderStepper } from '../components/OrderStepper';
 import { StatusPill } from '../components/StatusPill';
 import { EmptyState } from '../components/EmptyState';
 import { ContactCallModal } from '../components/ContactCallModal';
+import { JobSwitcher } from '../components/JobSwitcher';
+import { OtherJobMarkers } from '../components/OtherJobMarkers';
 import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
 import { PickupPhotoModal } from '../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../lib/pickupPhoto';
 import { createSupportTicket, findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
-import { getState, subscribe, updateActiveStatus, setActiveOrder } from '../lib/riderState';
+import {
+  getState,
+  subscribe,
+  updateActiveStatus,
+  setActiveOrder,
+  removeJob,
+  selectJob,
+  getJobsAwaitingPickup,
+} from '../lib/riderState';
 import {
   startTrip,
   markPickedUp,
@@ -40,7 +50,7 @@ import {
   broadcastOrderLocation,
   stopOrderTracking,
   normalizeOrder,
-  fetchActiveOrderForRider,
+  fetchActiveOrdersForRider,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
 import { formatKobo, calculateOrderSplit } from '../lib/payments';
@@ -185,10 +195,13 @@ export default function ActiveJobScreen() {
   }, [riderLocation?.latitude, riderLocation?.longitude, riderLocation?.heading, routeCoordinates]);
 
   useEffect(() => {
-    if (state.activeOrder) {
+    // Once a delivery is completed the summary screen owns localOrder —
+    // delivering one job of a batch moves the store's selection to the next
+    // job, which must not replace the summary underneath the rider.
+    if (state.activeOrder && !justDelivered) {
       setLocalOrder(state.activeOrder);
     }
-  }, [state.activeOrder]);
+  }, [state.activeOrder, justDelivered]);
 
   // Check if an open support ticket already exists for this order
   useEffect(() => {
@@ -211,8 +224,9 @@ export default function ActiveJobScreen() {
         session.get().then((sess) => {
           if (!isMounted) return;
           if (sess?.riderId) {
-            fetchActiveOrderForRider(sess.riderId).then((active) => {
-              if (active && active.id === targetOrderId && isMounted) {
+            fetchActiveOrdersForRider(sess.riderId).then((jobs) => {
+              const active = jobs.find((j) => j.id === targetOrderId);
+              if (active && isMounted) {
                 setLocalOrder(active);
                 setActiveOrder(active);
               }
@@ -227,6 +241,13 @@ export default function ActiveJobScreen() {
   }, [localOrder, params?.orderId]);
 
   useEffect(() => subscribe(setState), []);
+
+  // Opened for a specific job (e.g. from the Jobs list while holding several):
+  // make it the selected one so this screen, chat and calls all target it.
+  useEffect(() => {
+    const targetId = params?.orderId;
+    if (targetId && getState().activeOrder?.id !== targetId) selectJob(targetId);
+  }, [params?.orderId]);
 
   // Poll / check unread customer messages for active order
   useEffect(() => {
@@ -291,6 +312,12 @@ export default function ActiveJobScreen() {
     let subscription;
 
     const currentOrderId = (localOrder || state.activeOrder)?.id;
+    // Broadcast to every held job's tracking channel (batch) — falling back to
+    // this screen's order if the store hasn't hydrated the list yet.
+    const trackedIds = () => {
+      const held = getState().activeJobs.map((j) => j.id);
+      return held.length > 0 ? held : currentOrderId ? [currentOrderId] : [];
+    };
 
     requestForegroundLocation().then(({ granted, position }) => {
       if (!mounted) return;
@@ -302,7 +329,7 @@ export default function ActiveJobScreen() {
           // 3s internally) via rider_delivery_location_ping AND broadcasts over
           // Realtime — a single call covers both the portal/customer DB read and
           // the live map marker, so there's no separate ping call needed here.
-          broadcastOrderLocation(currentOrderId, position.coords).catch(() => {});
+          broadcastOrderLocation(trackedIds(), position.coords).catch(() => {});
         }
       }
       if (granted) {
@@ -314,7 +341,7 @@ export default function ActiveJobScreen() {
               return currentCoords;
             });
             if (currentOrderId) {
-              broadcastOrderLocation(currentOrderId, currentCoords).catch(() => {});
+              broadcastOrderLocation(trackedIds(), currentCoords).catch(() => {});
             }
 
             // Real-time turn-by-turn navigation progression & arrival detection
@@ -525,6 +552,17 @@ export default function ActiveJobScreen() {
       setActiveOrder(nextOrder);
       updateActiveStatus('picked_up');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+      // Batch: stay at the node until every accepted job is loaded.
+      const nextToLoad = getJobsAwaitingPickup().find((j) => j.id !== order.id);
+      if (nextToLoad) {
+        selectJob(nextToLoad.id);
+        setLocalOrder(nextToLoad);
+        Alert.alert(
+          'Parcel loaded',
+          'Stay at the node — you have another parcel to pick up before you leave.'
+        );
+      }
     } catch (err) {
       console.error('[ActiveJob] Pickup confirmation failed:', err);
       Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
@@ -535,6 +573,29 @@ export default function ActiveJobScreen() {
 
   const handleStartTripAction = async () => {
     if (updatingStatus || !order?.id) return;
+
+    // Validation message, not a disabled button: don't leave the node with
+    // accepted parcels still unloaded.
+    const stillToLoad = getJobsAwaitingPickup().filter((j) => j.id !== order.id);
+    if (stillToLoad.length > 0) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert(
+        'Load your other parcels first',
+        `You still have ${stillToLoad.length} accepted parcel${stillToLoad.length === 1 ? '' : 's'} to pick up at the node.`,
+        [
+          { text: 'Not now', style: 'cancel' },
+          {
+            text: 'Go to next parcel',
+            onPress: () => {
+              selectJob(stillToLoad[0].id);
+              setLocalOrder(stillToLoad[0]);
+            },
+          },
+        ]
+      );
+      return;
+    }
+
     setUpdatingStatus(true);
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -559,10 +620,9 @@ export default function ActiveJobScreen() {
     const nextOrder = { ...order, status: 'delivered' };
     setCompletedOrder(nextOrder);
     setLocalOrder(nextOrder);
-    updateActiveStatus('delivered');
     setNavigating(false);
     setJustDelivered(true);
-    setActiveOrder(null);
+    removeJob(order.id);
     if (order?.id) {
       resolveTicketsForOrder(
         order.id,
@@ -730,7 +790,7 @@ export default function ActiveJobScreen() {
         }
       }
 
-      setActiveOrder(null);
+      removeJob(order.id);
       setCancelCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
 
@@ -764,7 +824,7 @@ export default function ActiveJobScreen() {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       await rejectOrder(order.id, fullReason);
-      setActiveOrder(null);
+      removeJob(order.id);
       setDeclineCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       router.replace('/(main)/jobs');
@@ -931,11 +991,21 @@ export default function ActiveJobScreen() {
           ) : null}
 
           <View style={styles.celebrateActions}>
+            {state.activeJobs.length > 0 ? (
+              <Button
+                onPress={() => router.replace('/(main)')}
+                variant="primary"
+                style={styles.celebrateBtn}
+                icon={<Ionicons name="navigate" size={18} color="#FFF" />}
+              >
+                {`Continue to next delivery (${state.activeJobs.length} left)`}
+              </Button>
+            ) : null}
             <Button
               onPress={() => router.replace('/(main)/jobs')}
-              variant="primary"
+              variant={state.activeJobs.length > 0 ? 'secondary' : 'primary'}
               style={styles.celebrateBtn}
-              icon={<Ionicons name="briefcase-outline" size={18} color="#FFF" />}
+              icon={<Ionicons name="briefcase-outline" size={18} color={state.activeJobs.length > 0 ? '#0F172A' : '#FFF'} />}
             >
               Return to Jobs
             </Button>
@@ -1039,6 +1109,9 @@ export default function ActiveJobScreen() {
             zIndex={20}
           />
         ) : null}
+
+        {/* Other jobs in the batch (up to 3 held at once) */}
+        <OtherJobMarkers jobs={state.activeJobs} selectedId={order?.id} />
       </MapView>
 
       {/* Turn-by-Turn In-App Navigation HUD */}
@@ -1202,6 +1275,16 @@ export default function ActiveJobScreen() {
           >
             <View style={styles.cardDragHandle} />
           </Pressable>
+
+          <JobSwitcher
+            jobs={state.activeJobs}
+            selectedId={order?.id}
+            onSelect={(id) => {
+              selectJob(id);
+              const next = getState().activeJobs.find((j) => j.id === id);
+              if (next) setLocalOrder(next);
+            }}
+          />
 
           {/* Header Row: Stage Pill + Order Ref + Rider Net Earning */}
           <View style={styles.activeCardHeaderRow}>

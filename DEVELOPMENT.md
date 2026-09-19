@@ -262,7 +262,7 @@ The full branded look (icon + "NodeLink" + "We connect, we deliver") comes from 
 
 Expo has **no** adaptive-icon padding key. Padding is baked into the PNG itself.
 
-Icon / splash / adaptive changes need a **new native build** (`npx expo prebuild --clean && npx expo run:android`) — `app.json` changes alone don't propagate into an already-generated `android/` folder.
+Icon / splash / adaptive changes need a **new native build** (`npx expo prebuild --clean --platform android && npx expo run:android`) — `app.json` changes alone don't propagate into an already-generated `android/` folder.
 
 **Dev-client builds don't fully replicate the real splash screen** — this is stated directly in Expo's own docs (true since SDK 52's Android 12 splash changes), not something to debug further if it looks slightly off locally. The accurate test is a release/preview build (EAS).
 

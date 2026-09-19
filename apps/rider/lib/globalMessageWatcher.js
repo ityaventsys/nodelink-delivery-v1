@@ -86,11 +86,14 @@ export function startGlobalMessageWatcher(riderId) {
           return;
         }
 
-        // Resolve order ID for navigation
-        const activeOrder = getState().activeOrder;
-        let targetOrderId = activeOrder?.id || null;
+        // Resolve the order this message belongs to. With several held jobs
+        // (batching, migration 0062) the selected job is NOT necessarily the
+        // one being messaged, so resolve from the message's thread first and
+        // only fall back to the selected job when there's no thread to look up.
+        const { activeOrder, activeJobs } = getState();
+        let targetOrderId = null;
 
-        if (!targetOrderId && msg.thread_id) {
+        if (msg.thread_id) {
           if (threadOrderCache.has(msg.thread_id)) {
             targetOrderId = threadOrderCache.get(msg.thread_id);
           } else {
@@ -106,9 +109,9 @@ export function startGlobalMessageWatcher(riderId) {
               }
             } catch (_) {}
           }
-        } else if (targetOrderId && msg.thread_id) {
-          threadOrderCache.set(msg.thread_id, targetOrderId);
         }
+        if (!targetOrderId) targetOrderId = activeOrder?.id || null;
+        const targetJob = activeJobs.find((j) => j.id === targetOrderId) || activeOrder;
 
         // Format message preview
         let preview = msg.body || 'New message received';
@@ -116,7 +119,7 @@ export function startGlobalMessageWatcher(riderId) {
         else if (msg.kind === 'file' || msg.kind === 'image') preview = '📎 Photo / File attachment';
 
         const isAgent = msg.sender_role === 'agent' || msg.sender_type === 'agent';
-        const senderLabel = isAgent ? 'Node Agent' : (activeOrder?.customer_name || 'Customer');
+        const senderLabel = isAgent ? 'Node Agent' : (targetJob?.customer_name || 'Customer');
 
         // Post system notification (triggers notification handler + playMessageChime)
         Notifications.scheduleNotificationAsync({

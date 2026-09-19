@@ -1,7 +1,16 @@
+// A rider can hold up to MAX_RIDER_BATCH_JOBS jobs at once (portal migration
+// 0062 — pricing_config.max_rider_batch_jobs). `activeJobs` is the list of
+// held jobs; `activeOrder` is always the *selected* one (or null), so the
+// single-job screens (home card, active-job, chat, calls) keep working
+// against the selected job unchanged and only the switcher touches
+// selection. The server enforces the real cap — this is a display constant.
+export const MAX_RIDER_BATCH_JOBS = 3;
+
 let state = {
   isOnDuty: false,
   currentNode: null,
   activeOrder: null,
+  activeJobs: [],
   openOrders: [],
 };
 
@@ -17,6 +26,7 @@ export function getState() {
     isOnDuty: state.isOnDuty,
     currentNode: state.currentNode,
     activeOrder: state.activeOrder ? { ...state.activeOrder } : null,
+    activeJobs: state.activeJobs.map((o) => ({ ...o })),
     openOrders: state.openOrders.map((o) => ({ ...o })),
   };
 }
@@ -24,6 +34,25 @@ export function getState() {
 export function subscribe(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+// Keeps `activeOrder` pointing at the selected job's latest data.
+function syncSelected(preferredId) {
+  const jobs = state.activeJobs;
+  const keepId = preferredId ?? state.activeOrder?.id;
+  const selected = jobs.find((j) => j.id === keepId) || jobs[0] || null;
+  state.activeOrder = selected ? { ...selected } : null;
+}
+
+function upsertJob(order) {
+  const idx = state.activeJobs.findIndex((j) => j.id === order.id);
+  if (idx === -1) {
+    state.activeJobs = [...state.activeJobs, { ...order }];
+  } else {
+    const next = state.activeJobs.slice();
+    next[idx] = { ...next[idx], ...order };
+    state.activeJobs = next;
+  }
 }
 
 export function checkInToNode(node) {
@@ -34,14 +63,14 @@ export function checkInToNode(node) {
 }
 
 export function goOffDuty() {
-  if (state.activeOrder) return;
+  if (state.activeJobs.length > 0) return;
   state.isOnDuty = false;
   state.currentNode = null;
   emit();
 }
 
 export function checkOut() {
-  if (state.activeOrder) return false;
+  if (state.activeJobs.length > 0) return false;
   state.isOnDuty = false;
   state.currentNode = null;
   emit();
@@ -53,26 +82,78 @@ export function setOpenOrders(orders) {
   emit();
 }
 
+/**
+ * Replace the whole held-jobs list (e.g. after a sync from the server).
+ * The current selection is kept if that job is still held. An empty list
+ * clears everything.
+ */
+export function setActiveJobs(jobs) {
+  const list = Array.isArray(jobs) ? jobs.filter((j) => j && j.id) : [];
+  state.activeJobs = list.map((j) => ({ ...j }));
+  syncSelected();
+  emit();
+}
+
+/**
+ * Add or update ONE job and make it the selected one. Passing null/undefined
+ * clears ALL held jobs — to drop a single job (delivered, cancelled,
+ * declined) use removeJob(id), or a lone `setActiveOrder(null)` would wipe
+ * the rest of the batch.
+ */
 export function setActiveOrder(order) {
-  state.activeOrder = order ? { ...order } : null;
+  if (!order) {
+    state.activeJobs = [];
+    state.activeOrder = null;
+    emit();
+    return;
+  }
+  upsertJob(order);
+  syncSelected(order.id);
+  emit();
+}
+
+export function selectJob(orderId) {
+  if (!orderId || !state.activeJobs.some((j) => j.id === orderId)) return;
+  syncSelected(orderId);
+  emit();
+}
+
+/** Drop one job from the held list; selection moves to the next job. */
+export function removeJob(orderId) {
+  if (!orderId) return;
+  const wasSelected = state.activeOrder?.id === orderId;
+  state.activeJobs = state.activeJobs.filter((j) => j.id !== orderId);
+  syncSelected(wasSelected ? undefined : state.activeOrder?.id);
   emit();
 }
 
 export function claimOrder(claimedOrder) {
   if (!claimedOrder) return null;
   state.openOrders = state.openOrders.filter((o) => o.id !== claimedOrder.id);
-  state.activeOrder = { ...claimedOrder, status: 'assigned' };
+  upsertJob({ ...claimedOrder, status: 'assigned' });
+  syncSelected(claimedOrder.id);
   emit();
   return state.activeOrder;
 }
 
+/** Update the SELECTED job's status. 'delivered' removes it from the list. */
 export function updateActiveStatus(nextStatus) {
-  if (!state.activeOrder) return;
-  state.activeOrder = { ...state.activeOrder, status: nextStatus };
+  const selectedId = state.activeOrder?.id;
+  if (!selectedId) return;
   if (nextStatus === 'delivered') {
-    state.activeOrder = null;
+    removeJob(selectedId);
+    return;
   }
+  state.activeJobs = state.activeJobs.map((j) =>
+    j.id === selectedId ? { ...j, status: nextStatus } : j
+  );
+  syncSelected(selectedId);
   emit();
+}
+
+/** Held jobs still waiting to be loaded at the node (accepted, not picked up). */
+export function getJobsAwaitingPickup() {
+  return state.activeJobs.filter((j) => j.status === 'assigned');
 }
 
 export function getOpenOrdersForCurrentNode() {

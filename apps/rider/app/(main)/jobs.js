@@ -25,13 +25,13 @@ import {
   subscribe,
   claimOrder as claimOrderState,
   setOpenOrders,
-  setActiveOrder,
+  setActiveJobs,
+  MAX_RIDER_BATCH_JOBS,
 } from '../../lib/riderState';
 import {
   fetchAvailableOrders,
-  fetchActiveOrderForRider,
+  fetchActiveOrdersForRider,
   acceptOrder,
-  subscribeToNodeOrders,
   isActiveJobStatus,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
@@ -51,7 +51,11 @@ export default function JobsScreen() {
 
   const currentNode = state.currentNode;
   const activeOrder = state.activeOrder;
+  const activeJobs = state.activeJobs;
   const openOrders = state.openOrders;
+  // Room for more? The server also hides orders that can't join this batch
+  // (rider_available_orders), so what's listed below is safe to try.
+  const canTakeMore = activeJobs.length < MAX_RIDER_BATCH_JOBS;
 
   useEffect(() => {
     session.get().then(setRiderSession);
@@ -78,14 +82,11 @@ export default function JobsScreen() {
       // 1. Sync active order if session is present
       const currentRiderSession = await session.get();
       if (currentRiderSession?.riderId) {
-        const liveActive = await fetchActiveOrderForRider(currentRiderSession.riderId);
-        if (liveActive) {
-          setActiveOrder(liveActive);
-        } else {
-          const currentOrder = getState().activeOrder;
-          if (!currentOrder || !isActiveJobStatus(currentOrder)) {
-            setActiveOrder(null);
-          }
+        const liveJobs = await fetchActiveOrdersForRider(currentRiderSession.riderId);
+        if (liveJobs.length > 0) {
+          setActiveJobs(liveJobs);
+        } else if (!getState().activeJobs.some(isActiveJobStatus)) {
+          setActiveJobs([]);
         }
       }
 
@@ -119,14 +120,11 @@ export default function JobsScreen() {
     return () => clearInterval(timer);
   }, [loadJobs]);
 
-  // Real-time subscription to orders at the checked-in node
-  useEffect(() => {
-    if (!currentNode?.id) return;
-    const unsubscribe = subscribeToNodeOrders(currentNode.id, () => {
-      loadJobs();
-    });
-    return unsubscribe;
-  }, [currentNode?.id, loadJobs]);
+  // (No realtime subscription on the node's orders: open `created` orders are
+  // invisible to a rider under RLS, so realtime can't deliver them — only
+  // rider_available_orders() can, hence the poll above. A `pickup_node_id`
+  // subscription would only fire on the rider's OWN held orders, i.e. on
+  // every GPS ping, and reload this list each time.)
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -189,14 +187,16 @@ export default function JobsScreen() {
           <View>
             <Text style={styles.title}>Jobs</Text>
             <Text style={styles.subtitle}>
-              {activeOrder
+              {activeJobs.length > 1
+                ? `${activeJobs.length} deliveries assigned to you`
+                : activeOrder
                 ? 'Delivery assigned to you'
                 : currentNode
                   ? currentNode.name
                   : 'Check in to see deliveries'}
             </Text>
           </View>
-          {currentNode && !activeOrder ? (
+          {currentNode && canTakeMore ? (
             <View style={styles.countBadge}>
               <Text style={styles.countText}>{openOrders.length} open</Text>
             </View>
@@ -244,63 +244,75 @@ export default function JobsScreen() {
           </Pressable>
         </View>
 
-        {/* 1. If rider has an assigned / active order: show clean active notice & JobCard with 'Open job' */}
-        {activeOrder ? (
+        {/* 1. Jobs the rider already holds (up to 3): each with 'Open job' */}
+        {activeJobs.length > 0 ? (
           <View style={styles.activeSection}>
             <View style={styles.activeNotice}>
               <Ionicons
-                name={activeOrder.status === 'in_transit' ? 'navigate' : 'bicycle'}
+                name={activeOrder?.status === 'in_transit' ? 'navigate' : 'bicycle'}
                 size={18}
                 color={colors.orange}
               />
               <Text style={styles.activeNoticeText}>
-                {activeOrder.status === 'in_transit'
-                  ? 'Delivery in transit · Tap "Open job" to manage trip & routing'
-                  : 'Delivery assigned to you · Tap "Open job" to start trip'}
+                {activeJobs.length > 1
+                  ? `${activeJobs.length} of ${MAX_RIDER_BATCH_JOBS} jobs · Tap "Open job" to manage each delivery`
+                  : activeOrder?.status === 'in_transit'
+                    ? 'Delivery in transit · Tap "Open job" to manage trip & routing'
+                    : 'Delivery assigned to you · Tap "Open job" to start trip'}
               </Text>
             </View>
 
-            <JobCard
-              order={activeOrder}
-              showClaim={false}
-              onOpen={handleOpenActiveJob}
-            />
+            {activeJobs.map((job) => (
+              <JobCard key={job.id} order={job} showClaim={false} onOpen={handleOpenActiveJob} />
+            ))}
           </View>
-        ) : !currentNode ? (
-          <Card variant="elevated">
-            <EmptyState
-              icon="location-outline"
-              iconColor={colors.green}
-              title="Check in to see jobs"
-              body="Check in at a service node on Home to view real-time deliveries."
-              actionLabel="Go to Home"
-              onAction={() => router.push('/(main)')}
-            />
-          </Card>
+        ) : null}
+
+        {/* 2. Open orders — hidden once the rider's batch is full */}
+        {activeJobs.length > 0 && !canTakeMore ? null : !currentNode ? (
+          activeJobs.length > 0 ? null : (
+            <Card variant="elevated">
+              <EmptyState
+                icon="location-outline"
+                iconColor={colors.green}
+                title="Check in to see jobs"
+                body="Check in at a service node on Home to view real-time deliveries."
+                actionLabel="Go to Home"
+                onAction={() => router.push('/(main)')}
+              />
+            </Card>
+          )
         ) : loading ? (
           <View>
             <JobCardSkeleton />
             <JobCardSkeleton />
           </View>
         ) : openOrders.length === 0 ? (
-          <Card variant="elevated">
-            <EmptyState
-              icon="cube-outline"
-              iconColor={colors.muted}
-              title={`No open jobs at ${currentNode.name}`}
-              body="When customers place deliveries from this service node, they will appear here in real time."
-            />
-          </Card>
+          activeJobs.length > 0 ? null : (
+            <Card variant="elevated">
+              <EmptyState
+                icon="cube-outline"
+                iconColor={colors.muted}
+                title={`No open jobs at ${currentNode.name}`}
+                body="When customers place deliveries from this service node, they will appear here in real time."
+              />
+            </Card>
+          )
         ) : (
-          openOrders.map((order) => (
-            <JobCard
-              key={order.id}
-              order={order}
-              onClaim={handleClaim}
-              claiming={claimingId === order.id}
-              showClaim
-            />
-          ))
+          <>
+            {activeJobs.length > 0 ? (
+              <Text style={styles.moreJobsLabel}>Add another delivery</Text>
+            ) : null}
+            {openOrders.map((order) => (
+              <JobCard
+                key={order.id}
+                order={order}
+                onClaim={handleClaim}
+                claiming={claimingId === order.id}
+                showClaim
+              />
+            ))}
+          </>
         )}
       </ScrollView>
       <ActiveZoneModal visible={zoneModalVisible} onClose={() => setZoneModalVisible(false)} />
@@ -327,6 +339,15 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
   },
   countText: { color: colors.green, fontSize: 13, fontWeight: '700' },
+  moreJobsLabel: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginTop: spacing.md,
+    marginBottom: spacing.sm,
+  },
   zonePrefContainer: {
     flexDirection: 'row',
     alignItems: 'center',

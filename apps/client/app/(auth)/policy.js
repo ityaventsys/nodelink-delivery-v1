@@ -51,7 +51,7 @@ const SECTIONS = [
       "Pack and seal the parcel. The rider may take photos of the sealed parcel — that photo is the condition record.",
       'Be present or leave an authorised person. Waiting beyond the free wait window may add a fee.',
       "Give the receiver's working Nigerian number — delivery OTP is sent to that number.",
-      "The rider marks Delivered only after the receiver enters the 4-digit OTP (required for high-value; default on for all NodeLink orders).",
+      "The rider marks Delivered only after the receiver enters the 6-digit OTP (required for high-value; default on for all NodeLink orders).",
       'Wrong address, unreachable receiver, or a refused parcel can be returned at extra charge or held per support instructions.',
       'You must not ask the rider to break this policy (open the bag to hide contents, skip OTP, carry cash).',
     ],
@@ -65,7 +65,7 @@ const SECTIONS = [
         `higher. Indirect loss (lost profit, delay cost, sentimental value) is not paid.`,
     ],
     bullets: [
-      'Report in the app within 2 hours of the incident or of the failed delivery status.',
+      'Report in the app, or to your node agent in person or by phone, within 2 hours of the incident or of the failed delivery status.',
       'Claims target SLA: 5 business days for a first decision.',
       'No payout if the item was prohibited, undeclared high-value, unsealed, or damaged because of your packing.',
       'No payout if you skip OTP and later claim non-delivery, except proven app failure.',
@@ -128,11 +128,12 @@ export default function PolicyScreen() {
         </View>
 
         <Text style={styles.title}>Customer Risk & Acceptable Use Policy</Text>
-        <Text style={styles.meta}>Version 1.0 · September 2026</Text>
+        <Text style={styles.meta}>Version 1.1 · September 2026</Text>
 
         <View style={styles.introCard}>
           <Text style={styles.intro}>
-            By creating an order in the NodeLink customer app you accept this policy. NodeLink
+            By creating an order in the NodeLink app, or by having one created for you at a NodeLink
+            service node, you accept this policy. NodeLink
             connects you with verified independent dispatch couriers. We are a matching platform — not a
             freight insurer by default.
           </Text>

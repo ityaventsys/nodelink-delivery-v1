@@ -3,8 +3,11 @@ import { supabase } from './supabaseClient';
 
 // Bump this whenever NodeLink_Customer_Risk_Policy.pdf changes — re-prompts
 // every customer, even ones who already accepted an earlier version.
-// Matches the PDF's own "Version 1.0" header.
-export const POLICY_VERSION = '1.0';
+// Matches the PDF's own version header.
+// 1.1 (2026-09-19): delivery OTP corrected from "4-digit" to "6-digit" (§ receiver
+// OTP wording) to match the implemented 6-digit code — bumped so every customer,
+// including ones who accepted 1.0, is re-prompted with the corrected text.
+export const POLICY_VERSION = '1.1';
 
 // Same storage mechanism supabaseClient.js already uses for the session
 // (expo-secure-store) — no new dependency, and it's the fast, always-

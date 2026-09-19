@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import { setActiveOrder } from './riderState';
+import { setActiveOrder, removeJob } from './riderState';
 import { ensureRiderSession } from './authSession';
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://kkwixixyzoywomnlbijm.supabase.co';
@@ -23,6 +23,28 @@ async function callOrderServerAction(payload) {
     return { ok: false, error: err?.message };
   }
 }
+
+// Every `orders` column the apps may read. Migration 0068 (2026-09-19) revoked
+// table-level SELECT on `orders` and granted column-level SELECT on everything
+// EXCEPT `delivery_pin_hash`, so `select('*')` / `select()` now fails with
+// "permission denied for table orders" — always name columns. A NEW orders
+// column isn't readable until the portal grants it; if a screen gets
+// "permission denied" for a column that exists, that's why — tell the portal.
+// PIN issue/verify/resend go through RPCs, never through this table.
+export const ORDER_COLUMNS =
+  'id, customer_id, pickup_node_id, pickup_label, pickup_lat, pickup_lng, dropoff_label, ' +
+  'dropoff_lat, dropoff_lng, receiver_phone, price_kobo, status, assigned_rider_id, ' +
+  'created_at, updated_at, package_weight_kg, package_type, package_description, ' +
+  'package_photo_url, payment_status, rider_earning_kobo, platform_commission_kobo, ' +
+  'paid_at, paid_by, payout_method, payout_reference, confirmed_by_rider_at, ' +
+  'accepted_by_rider_at, reference, payment_method, commission_kobo, delivery_option, ' +
+  'rbt_route_mins, rbt_band, rbt_mins, rbt_latest_arrival_at, dropoff_zone, ' +
+  'zone_commission_discount_pct, package_length_cm, package_width_cm, package_height_cm, ' +
+  'chargeable_kg, dimensions_missing, cargo_card, option_base_kobo, cargo_surcharge_kobo, ' +
+  'modifiers_kobo, delivery_pin_generated_at, delivery_pin_verified_at, ' +
+  'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
+  'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
+  'vehicle_type, created_by_agent_id, sender_verification_id';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -378,7 +400,7 @@ export async function fetchOpenOrdersForNode(nodeId) {
 
   const { data, error } = await supabase
     .from('orders')
-    .select('*')
+    .select(ORDER_COLUMNS)
     .eq('pickup_node_id', nodeId)
     .eq('status', 'created')
     .is('assigned_rider_id', null)
@@ -397,94 +419,112 @@ export async function fetchOpenOrdersForNode(nodeId) {
 
 const ACTIVE_ORDER_CACHE_KEY = 'nodelink_active_order_cache_v1';
 
+const ACTIVE_ORDERS_CACHE_KEY = 'nodelink_active_orders_cache_v1';
+
 /**
- * Fetches the active delivery order assigned to a specific rider.
- * Statuses: 'picked_up', 'in_transit', or 'assigned' only once accepted
- * (accepted_by_rider_at set) — a bare offer is not an active job.
+ * Fetches ALL jobs this rider currently holds (accepted+assigned, picked_up,
+ * in_transit) — up to pricing_config.max_rider_batch_jobs (3), migration 0062.
+ * Oldest-accepted first, so job order is stable across syncs.
  *
- * @param {string} riderId - UUID of the rider
- * @returns {Promise<Object|null>}
+ * Source of truth is `rider_available_orders()` (rows with assigned_rider_id
+ * = me). The old `get_active_order` server action only returns ONE order, so
+ * it's deliberately not used here.
+ *
+ * @param {string} riderId
+ * @returns {Promise<Array>} [] when the rider holds nothing (confirmed by the
+ *   server). Falls back to a direct query, then a local cache, when offline.
  */
-export async function fetchActiveOrderForRider(riderId) {
-  if (!riderId) return null;
+export async function fetchActiveOrdersForRider(riderId) {
+  if (!riderId) return [];
 
-  // 1. Try server action first (bypasses RLS, gets complete order + client details)
-  try {
-    const serverRes = await callOrderServerAction({
-      action: 'get_active_order',
-      rider_id: riderId,
-    });
-    if (serverRes?.ok && serverRes.order) {
-      const norm = normalizeOrder(serverRes.order);
-      try {
-        const SecureStore = await import('expo-secure-store');
-        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
-      } catch (_) {}
-      return norm;
-    } else if (serverRes?.ok && serverRes.order === null) {
-      // Confirmed by backend that no active delivery is in progress
-      try {
-        const SecureStore = await import('expo-secure-store');
-        await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
-      } catch (_) {}
-      return null;
-    }
-  } catch (_) {}
+  const byAccepted = (a, b) =>
+    new Date(a.accepted_by_rider_at || a.created_at || 0) -
+    new Date(b.accepted_by_rider_at || b.created_at || 0);
 
-  // 2. Try to obtain active order from rider_available_orders()
+  const cacheList = async (list) => {
+    try {
+      const SecureStore = await import('expo-secure-store');
+      if (list.length === 0) {
+        await SecureStore.deleteItemAsync(ACTIVE_ORDERS_CACHE_KEY);
+      } else {
+        await SecureStore.setItemAsync(
+          ACTIVE_ORDERS_CACHE_KEY,
+          JSON.stringify(list.map(compactOrderForCache))
+        );
+      }
+    } catch (_) {}
+  };
+
+  // 1. rider_available_orders — includes every order assigned to this rider.
   try {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
-      const active = data.find(
-        (o) => o.assigned_rider_id === riderId && isActiveJobStatus(o)
-      );
-      if (active) {
-        const norm = normalizeOrder(active);
-        try {
-          const SecureStore = await import('expo-secure-store');
-          await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
-        } catch (_) {}
-        return norm;
-      }
+      const list = data
+        .filter((o) => o.assigned_rider_id === riderId && isActiveJobStatus(o))
+        .map(normalizeOrder)
+        .filter(Boolean)
+        .sort(byAccepted);
+      await cacheList(list);
+      return list;
     }
   } catch (_) {}
 
-  // 2. Direct query fallback
+  // 2. Direct query fallback (no limit — a batch is several rows).
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('*, service_nodes:pickup_node_id(id, name)')
+      .select(`${ORDER_COLUMNS}, service_nodes:pickup_node_id(id, name)`)
       .eq('assigned_rider_id', riderId)
       .or('status.in.(picked_up,in_transit),and(status.eq.assigned,accepted_by_rider_at.not.is.null)')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!error && data) {
-      const norm = normalizeOrder(data);
-      try {
-        const SecureStore = await import('expo-secure-store');
-        await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
-      } catch (_) {}
-      return norm;
+      .order('accepted_by_rider_at', { ascending: true });
+    if (!error && Array.isArray(data)) {
+      const list = data.map(normalizeOrder).filter(Boolean).sort(byAccepted);
+      await cacheList(list);
+      return list;
     }
   } catch (netErr) {
-    console.warn('[Orders] Network error checking active order, checking local cache:', netErr?.message);
+    console.warn('[Orders] Network error checking active orders, checking local cache:', netErr?.message);
   }
 
-  // 3. Fallback to cached active order if network failed/timed out
+  // 3. Offline: cached list.
   try {
     const SecureStore = await import('expo-secure-store');
-    const cached = await SecureStore.getItemAsync(ACTIVE_ORDER_CACHE_KEY);
+    const cached = await SecureStore.getItemAsync(ACTIVE_ORDERS_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && isActiveJobStatus(parsed)) {
-        return parsed;
-      }
+      if (Array.isArray(parsed)) return parsed.filter(isActiveJobStatus);
     }
   } catch (_) {}
 
-  return null;
+  return [];
+}
+
+/**
+ * One `rider_available_orders()` call split into what the rider HOLDS
+ * (accepted jobs) and what they've merely been OFFERED (assigned to them,
+ * not yet accepted — these expire server-side after ~2–3 min, migration
+ * 0067, and several can arrive at once, 0066).
+ *
+ * @param {string} riderId
+ * @returns {Promise<{ jobs: Array, offers: Array }|null>} null when the call
+ *   failed (offline etc.) — callers should keep what they have, NOT treat it
+ *   as "everything was withdrawn".
+ */
+export async function fetchRiderJobsAndOffers(riderId) {
+  if (!riderId) return null;
+  try {
+    const { data, error } = await supabase.rpc('rider_available_orders');
+    if (error || !Array.isArray(data)) return null;
+    const mine = data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean);
+    return {
+      jobs: mine.filter(isActiveJobStatus),
+      offers: mine
+        .filter((o) => o.status === 'assigned' && !o.accepted_by_rider_at)
+        .sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0)),
+    };
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -496,6 +536,33 @@ export async function fetchActiveOrderForRider(riderId) {
  * @param {string} [riderId] - Fallback rider ID if RPC is not available
  * @returns {Promise<Object>}
  */
+/**
+ * Maps the two batching refusals from rider_accept_order (migration 0062) to
+ * rider-friendly text + a `code`, so screens can react without re-matching
+ * strings. Anything else keeps the server's message.
+ */
+export function toAcceptError(error) {
+  const raw = error?.message || 'Could not accept order.';
+  let err;
+  if (raw.includes('maximum number of jobs in progress')) {
+    err = new Error('You already have the maximum of 3 jobs. Finish one before accepting another.');
+    err.code = 'BATCH_FULL';
+  } else if (raw.includes('already taken') || raw.includes('no longer available')) {
+    // Offer lapsed (migration 0067 withdraws unanswered offers after ~2 min)
+    // and another rider now holds it.
+    err = new Error('This job is no longer available — another rider took it.');
+    err.code = 'TAKEN';
+  } else if (raw.includes('not in the same zone or on the same route')) {
+    err = new Error(
+      "This order isn't in the same zone or on the same route as the jobs you're carrying."
+    );
+    err.code = 'BATCH_INCOMPATIBLE';
+  } else {
+    err = new Error(raw);
+  }
+  return err;
+}
+
 export async function acceptOrder(orderId) {
   if (!orderId) throw new Error('Order ID is required.');
 
@@ -509,7 +576,7 @@ export async function acceptOrder(orderId) {
   });
 
   if (error) {
-    throw new Error(error.message || 'Could not accept order.');
+    throw toAcceptError(error);
   }
 
   const merged = {
@@ -589,7 +656,7 @@ export async function startTrip(orderId) {
   if (!updatedRow) {
     const { data: fetched } = await supabase
       .from('orders')
-      .select('*')
+      .select(ORDER_COLUMNS)
       .eq('id', orderId)
       .maybeSingle();
     updatedRow = fetched || { id: orderId, status: 'in_transit' };
@@ -628,21 +695,10 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
     rider_id: riderId,
   });
 
-  // 2. Also run client RPC / direct update fallbacks
+  // 2. Also release it through the RPC (direct table updates were dropped with
+  //    the old open policies — portal 0035 — and matched no rows).
   try {
     await supabase.rpc('rider_reject_order', { p_order_id: orderId });
-  } catch (_) {}
-
-  try {
-    await supabase
-      .from('orders')
-      .update({
-        status: 'created',
-        assigned_rider_id: null,
-        accepted_by_rider_at: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', orderId);
   } catch (_) {}
 
   // 3. Record to local cancelled list for Trips history
@@ -652,8 +708,8 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
     reason,
   });
 
-  // 4. Immediately clear active order in rider state and local cache
-  setActiveOrder(null);
+  // 4. Immediately drop just this job from rider state (others in the batch stay)
+  removeJob(orderId);
   try {
     const SecureStore = await import('expo-secure-store');
     await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
@@ -700,7 +756,7 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
   if (!updatedRow) {
     const { data: fetchRow } = await supabase
       .from('orders')
-      .select('*')
+      .select(ORDER_COLUMNS)
       .eq('id', orderId)
       .maybeSingle();
     updatedRow = fetchRow || { id: orderId, status: 'picked_up', package_pickup_photo_path: pickupPhotoPath };
@@ -751,27 +807,16 @@ export async function updateOrderStatus(orderId, nextStatus, meta) {
     }
   }
 
+  // No direct `orders` update here: RLS has no UPDATE policy (portal 0035), so
+  // it matched no rows. Status changes go through the RPCs / rider-auth actions.
   if (!updatedRow) {
-    const { data, error } = await supabase
-      .from('orders')
-      .update({
-        status: nextStatus,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', orderId)
-      .select()
-      .maybeSingle();
-
-    if (error) {
-      console.warn(`[Orders] Direct update to ${nextStatus} error:`, error.message);
-    }
-    updatedRow = data || { id: orderId, status: nextStatus };
+    updatedRow = { id: orderId, status: nextStatus };
   }
 
   const norm = normalizeOrder({ ...updatedRow, status: nextStatus });
 
   if (nextStatus === 'delivered') {
-    setActiveOrder(null);
+    removeJob(orderId);
     try {
       const SecureStore = await import('expo-secure-store');
       await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
@@ -814,8 +859,10 @@ export function subscribeToNodeOrders(nodeId, onUpdate) {
   };
 }
 
-let activeTrackingChannel = null;
-let activeTrackingOrderId = null;
+// One broadcast channel per held order — each client listens on its own
+// 'order-tracking-<orderId>'. The DB ping below is a single call: the
+// server updates every picked_up/in_transit order this rider holds (0062).
+const trackingChannels = new Map(); // orderId -> realtime channel
 let lastOrderDbPingTime = 0;
 
 /**
@@ -845,54 +892,64 @@ export async function pingOrderDeliveryLocation(orderId, lat, lng) {
  * over the Supabase Realtime broadcast channel 'order-tracking-<orderId>', and persists
  * them to public.orders table via rider_delivery_location_ping RPC.
  *
- * @param {string} orderId
+ * @param {string|string[]} orderIds - one held order id, or all held ids (batch)
  * @param {{ latitude: number, longitude: number, heading?: number, speed?: number, timestamp?: number }} coords
  */
-export async function broadcastOrderLocation(orderId, coords) {
-  if (!orderId || !coords?.latitude || !coords?.longitude) return;
+export async function broadcastOrderLocation(orderIds, coords) {
+  const ids = (Array.isArray(orderIds) ? orderIds : [orderIds]).filter(Boolean);
+  if (ids.length === 0 || !coords?.latitude || !coords?.longitude) return;
 
-  // 1. Persist coordinates to database so portal and customer see fresh GPS ping timestamp
+  // 1. Persist coordinates once — any held order id works, the server fans
+  //    it out to every order the rider holds.
   const now = Date.now();
   if (now - lastOrderDbPingTime >= 3000) {
     lastOrderDbPingTime = now;
-    pingOrderDeliveryLocation(orderId, coords.latitude, coords.longitude).catch(() => {});
+    pingOrderDeliveryLocation(ids[0], coords.latitude, coords.longitude).catch(() => {});
   }
 
-  // 2. Realtime broadcast for sub-second smooth marker tracking
-  try {
-    if (activeTrackingOrderId !== orderId || !activeTrackingChannel) {
-      if (activeTrackingChannel) {
-        supabase.removeChannel(activeTrackingChannel);
-      }
-      activeTrackingOrderId = orderId;
-      activeTrackingChannel = supabase.channel(`order-tracking-${orderId}`);
-      activeTrackingChannel.subscribe();
+  // 2. Drop channels for orders no longer held.
+  for (const [id, channel] of trackingChannels) {
+    if (!ids.includes(id)) {
+      supabase.removeChannel(channel);
+      trackingChannels.delete(id);
     }
-
-    await activeTrackingChannel.send({
-      type: 'broadcast',
-      event: 'location',
-      payload: {
-        orderId,
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-        heading: coords.heading || 0,
-        speed: coords.speed || 0,
-        timestamp: coords.timestamp || Date.now(),
-      },
-    });
-  } catch (err) {
-    // Non-blocking broadcast
   }
+
+  // 3. Realtime broadcast to each order's channel for sub-second marker tracking.
+  await Promise.all(
+    ids.map(async (orderId) => {
+      try {
+        let channel = trackingChannels.get(orderId);
+        if (!channel) {
+          channel = supabase.channel(`order-tracking-${orderId}`);
+          channel.subscribe();
+          trackingChannels.set(orderId, channel);
+        }
+        await channel.send({
+          type: 'broadcast',
+          event: 'location',
+          payload: {
+            orderId,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            heading: coords.heading || 0,
+            speed: coords.speed || 0,
+            timestamp: coords.timestamp || Date.now(),
+          },
+        });
+      } catch (err) {
+        // Non-blocking broadcast
+      }
+    })
+  );
 }
 
 /**
- * Cleanly unmounts and removes the live tracking channel for an order.
+ * Cleanly unmounts and removes all live tracking channels.
  */
 export function stopOrderTracking() {
-  if (activeTrackingChannel) {
-    supabase.removeChannel(activeTrackingChannel);
-    activeTrackingChannel = null;
-    activeTrackingOrderId = null;
+  for (const channel of trackingChannels.values()) {
+    supabase.removeChannel(channel);
   }
+  trackingChannels.clear();
 }
