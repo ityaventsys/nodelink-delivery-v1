@@ -3,6 +3,8 @@ import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, Animated, StyleSheet, Easing } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
+import * as Font from 'expo-font';
+import { Ionicons } from '@expo/vector-icons';
 import { colors } from '@nodelink/shared';
 import { OrderDraftProvider } from '../lib/orderDraft';
 import { ToastProvider } from '../lib/toast';
@@ -26,7 +28,13 @@ const BOUNCE_MS = 650;
 
 export default function RootLayout() {
   const router = useRouter();
-  const [showBrandedSplash, setShowBrandedSplash] = useState(true);
+  const [splashTimerDone, setSplashTimerDone] = useState(false);
+  const [iconsReady, setIconsReady] = useState(false);
+  // Hold the branded splash until the icon font is registered too — every
+  // <Ionicons> in the app renders blank/"?" if it paints before the font is
+  // loaded (mirrors apps/rider/app/index.js). A failed load must not trap
+  // the user on the splash, so it still counts as "ready".
+  const showBrandedSplash = !(splashTimerDone && iconsReady);
   const scale = useRef(new Animated.Value(0.6)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const glow = useRef(new Animated.Value(0)).current;
@@ -34,6 +42,12 @@ export default function RootLayout() {
   useEffect(() => {
     return startOrderWatcher(router);
   }, [router]);
+
+  useEffect(() => {
+    Font.loadAsync(Ionicons.font)
+      .catch((err) => console.warn('Icon font failed to load', err))
+      .finally(() => setIconsReady(true));
+  }, []);
 
   useEffect(() => {
     Animated.parallel([
@@ -69,7 +83,7 @@ export default function RootLayout() {
       ).start();
     });
 
-    const timer = setTimeout(() => setShowBrandedSplash(false), MIN_BRANDED_SPLASH_MS);
+    const timer = setTimeout(() => setSplashTimerDone(true), MIN_BRANDED_SPLASH_MS);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
