@@ -29,7 +29,7 @@ export const DELIVERY_OPTIONS = [
   {
     value: 'INSTANT',
     label: 'Instant',
-    hint: 'Fastest — matched now',
+    hint: 'Arrives in minutes',
     detail: 'Up to 25kg',
     enabled: true,
   },
