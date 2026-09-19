@@ -1,9 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ActivityIndicator, ScrollView, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import StatusPill from '../../components/StatusPill';
@@ -48,6 +50,13 @@ export default function PickupScreen() {
   const [error, setError] = useState(null);
   const [savedAddress, setSavedAddress] = useState(null); // client's saved business address, if any
   const [addressLookupDone, setAddressLookupDone] = useState(false);
+  // Map is full screen with the sheet floating over it (mirrors the rider
+  // home screen). The sheet can collapse to a pill to reveal the whole map.
+  const [sheetMinimized, setSheetMinimized] = useState(false);
+  const [sheetHeight, setSheetHeight] = useState(0);
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const sheetMaxHeight = Math.round(windowHeight * 0.55);
 
   // The customer's saved business address is the default pickup point —
   // create_order sends it as-is unless they override the pin below for this
@@ -148,6 +157,33 @@ export default function PickupScreen() {
 
       setNode(found ?? null);
 
+      // Zoom so the whole geofence circle (plus the pin) is on screen —
+      // at the default street-level zoom a small radius is only a few dozen
+      // px wide and the pins swallow it. Skipped when the nearest node is
+      // far away, so the map stays on the pin rather than zooming out to
+      // a distant node.
+      if (
+        found &&
+        found.latitude != null &&
+        found.longitude != null &&
+        found.geofence_radius_meters > 0 &&
+        found.distance_meters <= 2000
+      ) {
+        const r = found.geofence_radius_meters;
+        const dLat = r / 111320;
+        const dLng = r / (111320 * Math.cos((found.latitude * Math.PI) / 180));
+        mapRef.current?.fitToCoordinates(
+          [
+            { latitude: found.latitude + dLat, longitude: found.longitude },
+            { latitude: found.latitude - dLat, longitude: found.longitude },
+            { latitude: found.latitude, longitude: found.longitude + dLng },
+            { latitude: found.latitude, longitude: found.longitude - dLng },
+            { latitude, longitude },
+          ],
+          { edgePadding: { top: 60, right: 60, bottom: 60, left: 60 }, animated: true }
+        );
+      }
+
       // service_nodes.latitude/longitude are nullable on the portal side
       // (a node can exist before its geofence is set) — within_geofence
       // can only be meaningfully true if the node actually has coordinates.
@@ -212,6 +248,9 @@ export default function PickupScreen() {
       <MapView
         ref={mapRef}
         style={styles.map}
+        // Keeps animateToRegion/centering on the part of the map that isn't
+        // hidden behind the floating sheet.
+        mapPadding={{ top: 0, right: 0, bottom: sheetHeight, left: 0 }}
         provider={PROVIDER_GOOGLE}
         initialRegion={NIGERIA_WIDE_REGION}
         onMapReady={() => setMapReady(true)}
@@ -231,7 +270,7 @@ export default function PickupScreen() {
             coordinate={{ latitude: node.latitude, longitude: node.longitude }}
             title={node.node_name}
             description="NodeLink Service Node"
-            image={require('../../assets/pins/node.png')}
+            image={require('../../assets/pins/node-sm.png')}
             anchor={{ x: 0.5, y: 0.5 }}
             zIndex={5}
           />
@@ -241,111 +280,169 @@ export default function PickupScreen() {
             coordinate={pin}
             title="Pickup point"
             description={draft.pickupLabel || 'Collect package here'}
-            image={require('../../assets/pins/pickup.png')}
+            image={require('../../assets/pins/pickup-sm.png')}
             anchor={{ x: 0.5, y: 0.9 }}
             zIndex={10}
           />
         ) : null}
       </MapView>
-      <View style={styles.sheet}>
-        <View style={styles.dragHandle} />
-        <View style={styles.sheetHeader}>
-          <Text style={styles.title}>Pickup location</Text>
-          <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
-        </View>
-
-        <View style={styles.actionsRow}>
+      <View
+        style={[styles.sheet, sheetMinimized && styles.sheetMin]}
+        onLayout={(e) => setSheetHeight(Math.round(e.nativeEvent.layout.height))}
+      >
+        {sheetMinimized ? (
           <Pressable
-            style={({ pressed }) => [styles.pillBtn, pressed && styles.pillBtnPressed]}
-            onPress={handleUseMyLocation}
-            disabled={locating}
+            style={styles.minimizedRow}
+            onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setSheetMinimized(false);
+          }}
+            accessibilityRole="button"
+            accessibilityLabel="Expand pickup details"
           >
-            {locating ? (
-              <ActivityIndicator size="small" color={colors.blue} />
-            ) : (
-              <>
-                <Ionicons name="navigate" size={15} color={colors.blue} />
-                <Text style={styles.pillBtnText}>Use my location</Text>
-              </>
-            )}
+            <View style={styles.minimizedIconWrap}>
+              {checkingNode ? (
+                <ActivityIndicator size="small" color={colors.blue} />
+              ) : (
+                <Ionicons
+                  name={ready ? 'checkmark-circle' : pin ? 'alert-circle' : 'location'}
+                  size={20}
+                  color={ready ? colors.green : pin ? colors.orange : colors.blue}
+                />
+              )}
+            </View>
+            <View style={styles.minimizedTextCol}>
+              <Text style={styles.addressLabel}>PICKUP POINT</Text>
+              <Text style={styles.addr} numberOfLines={1}>
+                {draft.pickupLabel || 'Drop a pin on the map'}
+              </Text>
+            </View>
+            <View style={styles.expandChevronCircle}>
+              <Ionicons name="chevron-up" size={18} color="#10B981" />
+            </View>
           </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.pillBtnSecondary, pressed && styles.pillBtnPressed]}
-            onPress={() => router.push('/(main)/send-elsewhere')}
-          >
-            <Ionicons name="swap-horizontal" size={15} color={colors.charcoal} />
-            <Text style={styles.pillBtnSecondaryText}>Send from elsewhere</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.addressCard}>
-          <View style={styles.addressIconWrap}>
-            <Ionicons name="location" size={20} color={colors.blue} />
-          </View>
-          <View style={styles.addressTextCol}>
-            <Text style={styles.addressLabel}>PICKUP POINT</Text>
-            <Text style={styles.addr} numberOfLines={2}>
-              {draft.pickupLabel || 'Drop a pin on the map'}
-            </Text>
-          </View>
-        </View>
-
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-
-        {/* Node status / geofence badge */}
-        {checkingNode ? (
-          <View style={[styles.statusBox, styles.statusBoxLoading]}>
-            <ActivityIndicator size="small" color={colors.muted} />
-            <Text style={styles.statusBoxText}>Checking nearest service node…</Text>
-          </View>
-        ) : node && !nodeHasGeofence ? (
-          <View style={[styles.statusBox, styles.statusBoxWarning]}>
-            <Ionicons name="alert-circle" size={16} color={colors.orange} />
-            <Text style={styles.statusBoxWarningText}>
-              Nearest node ({node.node_name}) has no active radius configured.
-            </Text>
-          </View>
-        ) : node && nodeHasGeofence ? (
-          <View style={[styles.statusBox, ready ? styles.statusBoxSuccess : styles.statusBoxWarning]}>
-            <Ionicons
-              name={ready ? 'checkmark-circle' : 'alert-circle'}
-              size={16}
-              color={ready ? colors.green : colors.orange}
-            />
-            <Text style={ready ? styles.statusBoxSuccessText : styles.statusBoxWarningText}>
-              {ready
-                ? `Inside ${node.node_name} (${Math.round(node.distance_meters)}m)`
-                : `Outside ${node.node_name} (${Math.round(node.distance_meters)}m away)`}
-            </Text>
-          </View>
-        ) : outsideNode ? (
-          <View style={[styles.statusBox, styles.statusBoxWarning]}>
-            <Ionicons name="alert-circle" size={16} color={colors.orange} />
-            <Text style={styles.statusBoxWarningText}>No active service node found near this point.</Text>
-          </View>
         ) : (
-          <View style={[styles.statusBox, styles.statusBoxWarning]}>
-            <Ionicons name="information-circle" size={16} color={colors.orange} />
-            <Text style={styles.statusBoxWarningText}>Must be inside a service node to continue</Text>
-          </View>
+          <>
+            <Pressable
+              onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setSheetMinimized(true);
+          }}
+              style={styles.handleArea}
+              accessibilityRole="button"
+              accessibilityLabel="Minimize pickup details to see full map"
+            >
+              <View style={styles.dragHandle} />
+              <View style={styles.minimizeBtn}>
+                <Ionicons name="chevron-down" size={18} color="#64748B" />
+              </View>
+            </Pressable>
+            <ScrollView
+              style={{ maxHeight: sheetMaxHeight, flexGrow: 0 }}
+              contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + 16 }]}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+                <View style={styles.sheetHeader}>
+                  <Text style={styles.title}>Pickup location</Text>
+                  <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
+                </View>
+
+                <View style={styles.actionsRow}>
+                  <Pressable
+                    style={({ pressed }) => [styles.pillBtn, pressed && styles.pillBtnPressed]}
+                    onPress={handleUseMyLocation}
+                    disabled={locating}
+                  >
+                    {locating ? (
+                      <ActivityIndicator size="small" color={colors.blue} />
+                    ) : (
+                      <>
+                        <Ionicons name="navigate" size={15} color={colors.blue} />
+                        <Text style={styles.pillBtnText}>Use my location</Text>
+                      </>
+                    )}
+                  </Pressable>
+
+                  <Pressable
+                    style={({ pressed }) => [styles.pillBtnSecondary, pressed && styles.pillBtnPressed]}
+                    onPress={() => router.push('/(main)/send-elsewhere')}
+                  >
+                    <Ionicons name="swap-horizontal" size={15} color={colors.charcoal} />
+                    <Text style={styles.pillBtnSecondaryText}>Send from elsewhere</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.addressCard}>
+                  <View style={styles.addressIconWrap}>
+                    <Ionicons name="location" size={20} color={colors.blue} />
+                  </View>
+                  <View style={styles.addressTextCol}>
+                    <Text style={styles.addressLabel}>PICKUP POINT</Text>
+                    <Text style={styles.addr} numberOfLines={2}>
+                      {draft.pickupLabel || 'Drop a pin on the map'}
+                    </Text>
+                  </View>
+                </View>
+
+                {error ? <Text style={styles.error}>{error}</Text> : null}
+
+                {/* Node status / geofence badge */}
+                {checkingNode ? (
+                  <View style={[styles.statusBox, styles.statusBoxLoading]}>
+                    <ActivityIndicator size="small" color={colors.muted} />
+                    <Text style={styles.statusBoxText}>Checking nearest service node…</Text>
+                  </View>
+                ) : node && !nodeHasGeofence ? (
+                  <View style={[styles.statusBox, styles.statusBoxWarning]}>
+                    <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                    <Text style={styles.statusBoxWarningText}>
+                      Nearest node ({node.node_name}) has no active radius configured.
+                    </Text>
+                  </View>
+                ) : node && nodeHasGeofence ? (
+                  <View style={[styles.statusBox, ready ? styles.statusBoxSuccess : styles.statusBoxWarning]}>
+                    <Ionicons
+                      name={ready ? 'checkmark-circle' : 'alert-circle'}
+                      size={16}
+                      color={ready ? colors.green : colors.orange}
+                    />
+                    <Text style={ready ? styles.statusBoxSuccessText : styles.statusBoxWarningText}>
+                      {ready
+                        ? `Inside ${node.node_name} (${Math.round(node.distance_meters)}m)`
+                        : `Outside ${node.node_name} (${Math.round(node.distance_meters)}m away)`}
+                    </Text>
+                  </View>
+                ) : outsideNode ? (
+                  <View style={[styles.statusBox, styles.statusBoxWarning]}>
+                    <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                    <Text style={styles.statusBoxWarningText}>No active service node found near this point.</Text>
+                  </View>
+                ) : (
+                  <View style={[styles.statusBox, styles.statusBoxWarning]}>
+                    <Ionicons name="information-circle" size={16} color={colors.orange} />
+                    <Text style={styles.statusBoxWarningText}>Must be inside a service node to continue</Text>
+                  </View>
+                )}
+
+                {nodeHasGeofence && riderCount != null ? (
+                  <StatusPill
+                    label={ridersLabel(riderCount)}
+                    variant={riderCount > 0 ? 'green' : 'muted'}
+                    pulse={riderCount > 0}
+                    icon={<Ionicons name="bicycle" size={13} color={riderCount > 0 ? '#16A34A' : '#64748B'} />}
+                  />
+                ) : null}
+
+                <Button
+                  label="Confirm pickup"
+                  disabled={!ready}
+                  onPress={() => setOptionSheetOpen(true)}
+                  style={styles.confirmBtn}
+                />
+            </ScrollView>
+          </>
         )}
-
-        {nodeHasGeofence && riderCount != null ? (
-          <StatusPill
-            label={ridersLabel(riderCount)}
-            variant={riderCount > 0 ? 'green' : 'muted'}
-            pulse={riderCount > 0}
-            icon={<Ionicons name="bicycle" size={13} color={riderCount > 0 ? '#16A34A' : '#64748B'} />}
-          />
-        ) : null}
-
-        <Button
-          label="Confirm pickup"
-          disabled={!ready}
-          onPress={() => setOptionSheetOpen(true)}
-          style={styles.confirmBtn}
-        />
       </View>
 
       <DeliveryOptionSheet
@@ -364,14 +461,17 @@ export default function PickupScreen() {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.charcoal },
-  map: { flex: 1 },
+  map: { ...StyleSheet.absoluteFillObject },
   sheet: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 35,
+    overflow: 'hidden',
     backgroundColor: colors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    padding: 22,
-    paddingBottom: 36,
-    gap: 12,
     borderTopWidth: 1,
     borderColor: colors.borderLight,
     shadowColor: '#0F172A',
@@ -380,13 +480,64 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: -4 },
     elevation: 6,
   },
+  sheetMin: {
+    left: 16,
+    right: 16,
+    bottom: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderLeftWidth: 4,
+    borderLeftColor: '#10B981',
+  },
+  sheetContent: { paddingHorizontal: 22, paddingTop: 4, gap: 12 },
+  handleArea: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 36,
+    marginTop: 8,
+  },
   dragHandle: {
     width: 40,
     height: 4,
     borderRadius: 2,
     backgroundColor: colors.borderStrong,
-    alignSelf: 'center',
-    marginBottom: 4,
+  },
+  minimizeBtn: {
+    position: 'absolute',
+    right: 18,
+    top: 4,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  minimizedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  minimizedIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  minimizedTextCol: { flex: 1 },
+  expandChevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
   sheetHeader: {
     marginBottom: 2,

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import {
   ORDER_STATUSES,
   TERMINAL_ORDER_STATUSES,
@@ -114,6 +116,12 @@ export default function TrackOrderScreen() {
   const [ordersError, setOrdersError] = useState(null);
   const [selectedId, setSelectedId] = useState(initialOrderId ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Bottom sheet: half-height by default, collapses to a compact pill so the
+  // full-screen map is unobstructed (mirrors the rider home job card).
+  const [sheetMinimized, setSheetMinimized] = useState(false);
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const sheetMaxHeight = Math.round(windowHeight * 0.5);
 
   const [routeCoords, setRouteCoords] = useState([]);
   const [routeIsFallback, setRouteIsFallback] = useState(false);
@@ -258,10 +266,15 @@ export default function TrackOrderScreen() {
   useEffect(() => {
     if (routeCoords.length < 2 || !mapRef.current) return;
     mapRef.current.fitToCoordinates(routeCoords, {
-      edgePadding: { top: 64, right: 48, bottom: 64, left: 48 },
+      edgePadding: {
+        top: 110, // order picker floats over the top of the map
+        right: 48,
+        bottom: (sheetMinimized ? 96 : sheetMaxHeight) + 24,
+        left: 48,
+      },
       animated: true,
     });
-  }, [routeCoords]);
+  }, [routeCoords, sheetMinimized, sheetMaxHeight]);
 
   // Live rider location — polls order_rider_location while the order is
   // picked_up/in_transit (the RPC only returns a row in that window
@@ -659,6 +672,64 @@ export default function TrackOrderScreen() {
         ) : null}
       </View>
 
+      <View
+        style={[
+          styles.sheetContainer,
+          sheetMinimized ? styles.sheetContainerMin : { maxHeight: sheetMaxHeight },
+          { paddingBottom: Math.max(insets.bottom, 12) },
+        ]}
+      >
+      {sheetMinimized ? (
+        <Pressable
+          style={styles.minimizedRow}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setSheetMinimized(false);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Expand order details"
+        >
+          <View style={styles.minimizedLeft}>
+            <View style={styles.minimizedTopRow}>
+              {selected ? (
+                <StatusPill
+                  label={ORDER_STATUS_LABELS[status] || status}
+                  variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
+                  pulse={!isTerminal && status !== 'delivered'}
+                  size="sm"
+                />
+              ) : null}
+            </View>
+            <Text style={styles.minimizedTitle} numberOfLines={1}>
+              {selected
+                ? status === 'in_transit' && liveMinutesLeft
+                  ? `Arriving in ~${liveMinutesLeft} mins`
+                  : orderLabel(selected)
+                : loadingOrders
+                  ? 'Loading orders…'
+                  : 'No order selected'}
+            </Text>
+          </View>
+          <View style={styles.expandChevronCircle}>
+            <Ionicons name="chevron-up" size={18} color="#10B981" />
+          </View>
+        </Pressable>
+      ) : (
+      <>
+      <Pressable
+        onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setSheetMinimized(true);
+          }}
+        style={styles.sheetHandleArea}
+        accessibilityRole="button"
+        accessibilityLabel="Minimize order details to see full map"
+      >
+        <View style={styles.sheetHandle} />
+        <View style={styles.minimizeBtn}>
+          <Ionicons name="chevron-down" size={18} color="#64748B" />
+        </View>
+      </Pressable>
       <ScrollView
         style={styles.sheet}
         contentContainerStyle={styles.sheetContent}
@@ -1113,6 +1184,9 @@ export default function TrackOrderScreen() {
           </Pressable>
         ) : null}
       </ScrollView>
+      </>
+      )}
+      </View>
     </View>
   );
 }
@@ -1120,23 +1194,25 @@ export default function TrackOrderScreen() {
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.bg },
   pickerWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    zIndex: 10,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderLight,
+    paddingTop: 12,
+    zIndex: 40,
   },
   pickerButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: colors.bg,
+    backgroundColor: 'rgba(255, 255, 255, 0.98)',
     borderRadius: radius.md,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderWidth: 1,
     borderColor: colors.border,
+    ...elevation.md,
   },
   pickerIcon: {
     width: 28,
@@ -1167,13 +1243,12 @@ const styles = StyleSheet.create({
   pickerRowText: { color: colors.charcoal, fontSize: 14, fontWeight: '600' },
   pickerRowSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
   mapWrap: {
-    position: 'relative',
-    height: 260,
+    ...StyleSheet.absoluteFillObject,
   },
   map: { flex: 1 },
   navMetricBadge: {
     position: 'absolute',
-    top: 14,
+    top: 76,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
@@ -1232,8 +1307,71 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#065F46',
   },
-  sheet: { flex: 1, backgroundColor: colors.bg },
-  sheetContent: { padding: 16, paddingBottom: 40 },
+  sheetContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 35,
+    backgroundColor: colors.bg,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: 'rgba(226, 232, 240, 0.9)',
+    overflow: 'hidden',
+    ...elevation.lg,
+  },
+  sheetContainerMin: {
+    left: 16,
+    right: 16,
+    bottom: 12,
+    borderRadius: 20,
+    borderBottomWidth: 1,
+    paddingBottom: 0,
+  },
+  sheetHandleArea: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 32,
+  },
+  sheetHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#CBD5E1' },
+  minimizeBtn: {
+    position: 'absolute',
+    right: 14,
+    top: 2,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  minimizedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderLeftWidth: 4,
+    borderLeftColor: '#10B981',
+    backgroundColor: '#FFFFFF',
+  },
+  minimizedLeft: { flex: 1, marginRight: 10 },
+  minimizedTopRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+  minimizedTitle: { fontSize: 14, fontWeight: '800', color: '#1E293B' },
+  expandChevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  sheet: { flexGrow: 0, backgroundColor: colors.bg },
+  sheetContent: { padding: 16, paddingTop: 4, paddingBottom: 16 },
   routeNote: {
     color: colors.muted,
     fontSize: 12,
