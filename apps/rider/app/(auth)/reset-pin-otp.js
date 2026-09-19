@@ -16,6 +16,8 @@ import { colors, spacing, radius } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { BrandText } from '../../components/BrandText';
 import { PinField } from '../../components/Field';
+import { PasteCodeButton } from '../../components/PasteCodeButton';
+import { useSmsOtp } from '../../lib/otpInput';
 import { supabase } from '../../lib/supabaseClient';
 
 const RESEND_SECONDS = 30;
@@ -30,6 +32,17 @@ export default function ResetPinOtp() {
   const [lockoutCooldown, setLockoutCooldown] = useState(0);
   const [error, setError] = useState('');
   const [resent, setResent] = useState('');
+  const [smsListenKey, setSmsListenKey] = useState(0);
+
+  // Android: fills the boxes from an incoming SMS after the user taps "Allow"
+  // on the system consent sheet. Re-armed on resend (one message per start).
+  useSmsOtp(
+    (smsCode) => {
+      setCode(smsCode);
+      setError('');
+    },
+    { length: 6, enabled: !loading, restartKey: smsListenKey }
+  );
 
   useEffect(() => {
     if (lockoutCooldown <= 0) return undefined;
@@ -138,6 +151,7 @@ export default function ResetPinOtp() {
       if (edgeData?.ok) {
         setResent('A new verification code has been dispatched.');
         setCooldown(RESEND_SECONDS);
+        setSmsListenKey((k) => k + 1);
         if (__DEV__ && edgeData.dev_code) {
           setCode(edgeData.dev_code);
         }
@@ -164,6 +178,7 @@ export default function ResetPinOtp() {
 
       setResent('A new verification code has been dispatched.');
       setCooldown(RESEND_SECONDS);
+      setSmsListenKey((k) => k + 1);
       if (__DEV__) {
         setCode(newCode);
       }
@@ -218,6 +233,14 @@ export default function ResetPinOtp() {
               }}
               length={6}
               mask={false}
+            />
+            <PasteCodeButton
+              onPaste={(c) => {
+                setCode(c);
+                setError('');
+              }}
+              onInvalid={setError}
+              disabled={loading}
             />
 
             {error ? (

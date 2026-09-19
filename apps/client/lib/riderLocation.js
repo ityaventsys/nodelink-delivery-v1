@@ -10,7 +10,13 @@ export const RIDER_LOCATION_POLL_MS = 20000; // default guess — see the
 // portal doc's open question on matching the rider app's actual ping cadence
 
 /**
- * @returns {Promise<{ location: { lat: number, lng: number, lastPingAt: string, isStale: boolean } | null, error: string | null }>}
+ * `hasOtherJobs` / `stopsBeforeYou` (portal 0066): the rider is carrying other
+ * jobs, and roughly how many of them they'll deliver BEFORE this order. It is
+ * an ESTIMATE (nearest-dropoff-first, straight-line, from the last GPS ping) —
+ * word it as "about N stops", never as an exact number or a time. Absent on
+ * older servers → false / null.
+ *
+ * @returns {Promise<{ location: { lat: number, lng: number, lastPingAt: string, isStale: boolean, hasOtherJobs: boolean, stopsBeforeYou: number | null } | null, error: string | null }>}
  */
 export async function getRiderLocation(orderId) {
   const { data, error } = await supabase.rpc('order_rider_location', { p_order_id: orderId });
@@ -27,6 +33,8 @@ export async function getRiderLocation(orderId) {
       lng: row.lng,
       lastPingAt: row.last_ping_at,
       isStale: row.is_gps_stale,
+      hasOtherJobs: row.rider_has_other_jobs === true,
+      stopsBeforeYou: Number.isFinite(row.stops_before_you) ? row.stops_before_you : null,
     },
     error: null,
   };

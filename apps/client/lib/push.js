@@ -1,11 +1,26 @@
 import { Platform } from 'react-native';
+import { router } from 'expo-router';
 import messaging from '@react-native-firebase/messaging';
 import { registerDeviceToken } from './calls';
 import RNCallKeep, { setupCallKeep } from './callKeep';
 import { showIncomingCallNotification, showMissedCallNotification } from './incomingCallNotification';
 import { showOrderStatusNotification } from './orderStatusNotification';
+import { orderNotificationRoute } from './orderNotificationRoute';
 
 const ORDER_STATUS_TYPES = ['order_delivered', 'order_failed'];
+
+// Tap on an order push that FCM itself displayed (app backgrounded/killed —
+// notifee never sees these, so lib/orderWatcher.js can't route them).
+function openOrderFromPush(remoteMessage) {
+  if (!ORDER_STATUS_TYPES.includes(remoteMessage?.data?.type)) return;
+  const route = orderNotificationRoute(remoteMessage.data);
+  if (!route) return;
+  try {
+    router.push(route);
+  } catch (e) {
+    console.warn('[push] order notification navigation failed:', e?.message || e);
+  }
+}
 
 // Android only for now (2026-09-14 product decision — iOS needs PushKit/
 // APNs, a separate build, not started). Gets a real FCM registration token
@@ -38,6 +53,14 @@ export async function initPush() {
   } catch (e) {
     console.warn('[push] getToken failed:', e?.message || e);
   }
+
+  messaging().onNotificationOpenedApp(openOrderFromPush);
+  messaging()
+    .getInitialNotification()
+    .then((initial) => {
+      if (initial) setTimeout(() => openOrderFromPush(initial), 500);
+    })
+    .catch(() => {});
 
   messaging().onTokenRefresh(async (token) => {
     const { error } = await registerDeviceToken({ token, platform: 'android', kind: 'fcm' });

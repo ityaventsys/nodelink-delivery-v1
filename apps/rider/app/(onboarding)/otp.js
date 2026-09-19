@@ -5,6 +5,8 @@ import { router } from 'expo-router';
 import { colors, spacing } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { PinField } from '../../components/Field';
+import { PasteCodeButton } from '../../components/PasteCodeButton';
+import { useSmsOtp } from '../../lib/otpInput';
 import { verifyOtp } from '../../lib/onboarding/otp';
 import { startOnboarding } from '../../lib/onboarding/phone';
 import { onboardingStore } from '../../lib/onboardingStore';
@@ -21,6 +23,18 @@ export default function Otp() {
   const [lockoutCooldown, setLockoutCooldown] = useState(0);
   const [error, setError] = useState('');
   const [resent, setResent] = useState('');
+  const [smsListenKey, setSmsListenKey] = useState(0);
+
+  // Android: fills the boxes from an incoming SMS after the user taps "Allow"
+  // on the system consent sheet. Re-armed on resend, since the listener
+  // handles one message per start.
+  useSmsOtp(
+    (smsCode) => {
+      setCode(smsCode);
+      setError('');
+    },
+    { length: 6, enabled: !loading, restartKey: smsListenKey }
+  );
 
   useEffect(() => {
     if (lockoutCooldown <= 0) return undefined;
@@ -68,8 +82,9 @@ export default function Otp() {
       const state = await onboardingStore.get();
       if (!state.phone) throw new Error('Missing phone number');
       await startOnboarding(state.phone);
-      setResent('New code sent. Check your WhatsApp.');
+      setResent('New code sent. Check your messages.');
       setCooldown(RESEND_SECONDS);
+      setSmsListenKey((k) => k + 1);
     } catch (err) {
       console.warn(err);
       setError(err?.message || 'Could not resend the code. Try again shortly.');
@@ -82,7 +97,7 @@ export default function Otp() {
     <ScrollView style={styles.wrap} contentContainerStyle={styles.content}>
       <View style={styles.header}>
         <Text style={styles.title}>Verify phone</Text>
-        <Text style={styles.sub}>Enter the 6-digit code sent to your WhatsApp</Text>
+        <Text style={styles.sub}>Enter the 6-digit code sent by SMS to your phone</Text>
       </View>
 
       <PinField
@@ -94,6 +109,14 @@ export default function Otp() {
         }}
         length={6}
         mask={false}
+      />
+      <PasteCodeButton
+        onPaste={(c) => {
+          setCode(c);
+          setError('');
+        }}
+        onInvalid={setError}
+        disabled={loading}
       />
 
       {error ? (

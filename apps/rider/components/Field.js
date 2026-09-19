@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { View, Text, TextInput, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, radius } from '@nodelink/shared';
+import { extractOtp } from '../lib/otpInput';
 
 export function Field({
   label,
@@ -142,9 +143,16 @@ export function PinField({
         <TextInput
           ref={inputRef}
           value={digits}
-          onChangeText={(t) => onChangeText(String(t).replace(/\D/g, '').slice(0, length))}
+          onChangeText={(t) => {
+            const raw = String(t);
+            // A single typed digit appends; anything longer is a paste.
+            const typed = raw.length === digits.length + 1 && /^\d+$/.test(raw);
+            onChangeText(typed ? raw.slice(0, length) : extractOtp(raw, length));
+          }}
           keyboardType="number-pad"
-          maxLength={length}
+          // No maxLength: native truncation would cut a pasted message
+          // ("Your code is 123456") to its first 6 characters before
+          // extractOtp() ever sees the digits. extractOtp caps the value.
           style={styles.pinOverlay}
           caretHidden
           textContentType="oneTimeCode"

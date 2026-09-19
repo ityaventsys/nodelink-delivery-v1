@@ -14,6 +14,7 @@ import {
 } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
+import { ORDER_COLUMNS } from '../../lib/orderColumns';
 import { getRoutePolyline } from '../../lib/placesProxy';
 import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
@@ -27,6 +28,8 @@ import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
+import RateRiderPrompt from '../../components/RateRiderPrompt';
+import { formatRiderRating } from '../../lib/ratings';
 
 function naira(kobo) {
   if (kobo == null) return '—';
@@ -74,7 +77,12 @@ const NIGERIA_WIDE_REGION = {
 };
 
 // Select full order details including package specs, price, vehicle type, and pickup verification photo
-const ORDER_COLUMNS = '*';
+// Named columns only — `select('*')` on orders is denied since portal migration 0068.
+
+// Columns the rider's GPS ping rewrites on every tick — not a "real" change.
+const PING_ONLY_COLUMNS = new Set(['rider_last_lat', 'rider_last_lng', 'rider_last_ping_at', 'updated_at']);
+const sameValue = (a, b) =>
+  a === b || (typeof a === 'object' && a !== null && JSON.stringify(a) === JSON.stringify(b));
 
 const MILESTONE_META = {
   created: {
@@ -179,9 +187,25 @@ export default function TrackOrderScreen() {
         { event: '*', schema: 'public', table: 'orders' },
         (payload) => {
           if (payload.eventType === 'UPDATE' && payload.new) {
-            setOrders((prev) =>
-              prev.map((o) => (o.id === payload.new.id ? { ...o, ...payload.new } : o))
-            );
+            // rider_delivery_location_ping updates `orders` every few seconds
+            // per delivering order (portal 0069), so this fires constantly.
+            // Ignore updates that only moved the GPS/timestamp columns —
+            // location comes from order_rider_location + the broadcast
+            // channel, and replacing `selected` here would re-run the route
+            // fetch and re-render the whole screen on every ping. The
+            // payload only carries columns the customer may read (never
+            // delivery_pin_hash) and `old` holds just the id, so compare
+            // against what we already have.
+            setOrders((prev) => {
+              const current = prev.find((o) => o.id === payload.new.id);
+              if (current) {
+                const meaningful = Object.keys(payload.new).some(
+                  (k) => !PING_ONLY_COLUMNS.has(k) && !sameValue(payload.new[k], current[k])
+                );
+                if (!meaningful) return prev;
+              }
+              return prev.map((o) => (o.id === payload.new.id ? { ...o, ...payload.new } : o));
+            });
           } else if (payload.eventType === 'INSERT' && payload.new) {
             setOrders((prev) => [payload.new, ...prev.filter((o) => o.id !== payload.new.id)]);
           }
@@ -284,11 +308,15 @@ export default function TrackOrderScreen() {
   // Live rider location — subscribes to Supabase Realtime broadcast channel
   // for instant sub-second courier movement, with 4-second DB RPC fallback.
   const [riderLocation, setRiderLocation] = useState(null);
+  // Batch info (portal 0066) — kept apart from riderLocation because a fresh
+  // realtime broadcast replaces that object and carries no batch fields.
+  const [batchInfo, setBatchInfo] = useState(null);
 
   useEffect(() => {
     const trackable = selected && ['picked_up', 'in_transit'].includes(selected.status);
     if (!trackable) {
       setRiderLocation(null);
+      setBatchInfo(null);
       return;
     }
 
@@ -316,6 +344,10 @@ export default function TrackOrderScreen() {
     async function poll() {
       const { location } = await getRiderLocation(selected.id);
       if (!cancelled && location) {
+        setBatchInfo({
+          hasOtherJobs: location.hasOtherJobs,
+          stopsBeforeYou: location.stopsBeforeYou,
+        });
         setRiderLocation((prev) => {
           if (prev?.timestamp && Date.now() - prev.timestamp < 5000) return prev;
           return {
@@ -351,6 +383,17 @@ export default function TrackOrderScreen() {
     if (remainingDropoffKm == null) return null;
     return Math.max(1, Math.round((remainingDropoffKm / 24) * 60));
   }, [remainingDropoffKm]);
+
+  // Stops the courier likely has before this order. The straight-line ETA
+  // above assumes they come straight here, so hedge it when they don't.
+  const stopsAhead = batchInfo?.stopsBeforeYou ?? (batchInfo?.hasOtherJobs ? 1 : 0);
+  const etaHedge = stopsAhead > 0 ? ' or more' : '';
+  const batchNote =
+    stopsAhead > 0
+      ? `Your courier has about ${stopsAhead} stop${stopsAhead === 1 ? '' : 's'} before yours`
+      : batchInfo?.hasOtherJobs
+        ? 'Your courier is carrying other parcels — yours is next'
+        : null;
 
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
@@ -638,7 +681,7 @@ export default function TrackOrderScreen() {
                     title="Your courier"
                     description={
                       liveMinutesLeft
-                        ? `Arriving in ~${liveMinutesLeft} mins (${remainingDropoffKm || ''} km away)`
+                        ? `Arriving in ~${liveMinutesLeft} mins${etaHedge} (${remainingDropoffKm || ''} km away)`
                         : riderLocation.isStale
                         ? 'Location may be out of date'
                         : 'Courier en route'
@@ -658,7 +701,7 @@ export default function TrackOrderScreen() {
           <View style={[styles.navMetricBadge, styles.navMetricBadgeActive]} pointerEvents="none">
             <View style={[styles.navMetricDot, styles.navMetricDotPulse]} />
             <Text style={styles.navMetricText}>
-              {liveMinutesLeft ? `Arriving in ~${liveMinutesLeft}m` : 'In transit'}
+              {liveMinutesLeft ? `Arriving in ~${liveMinutesLeft}m${stopsAhead > 0 ? '+' : ''}` : 'In transit'}
               {remainingDropoffKm ? ` • ${remainingDropoffKm} km` : ''}
             </Text>
           </View>
@@ -703,7 +746,7 @@ export default function TrackOrderScreen() {
             <Text style={styles.minimizedTitle} numberOfLines={1}>
               {selected
                 ? status === 'in_transit' && liveMinutesLeft
-                  ? `Arriving in ~${liveMinutesLeft} mins`
+                  ? `Arriving in ~${liveMinutesLeft} mins${etaHedge}`
                   : orderLabel(selected)
                 : loadingOrders
                   ? 'Loading orders…'
@@ -776,6 +819,23 @@ export default function TrackOrderScreen() {
           </View>
         </View>
 
+        {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
+        {selected?.payment_method === 'cash' && !isTerminal ? (
+          <View style={styles.codBanner}>
+            <View style={styles.codIconWrap}>
+              <Ionicons name="cash-outline" size={18} color="#B45309" />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.codTitle}>Cash on delivery</Text>
+              <Text style={styles.codText}>
+                {selected.price_kobo != null
+                  ? `The receiver pays ${naira(selected.price_kobo)} in cash to the courier on delivery.`
+                  : 'The receiver pays the courier in cash on delivery.'}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         {loadingOrders && orders.length === 0 ? (
           <View style={styles.skeletonContainer}>
             <View style={styles.skeletonBanner}>
@@ -829,10 +889,15 @@ export default function TrackOrderScreen() {
                     </Text>
                     <StatusPill label="COURIER" variant="green" size="sm" />
                   </View>
-                  <View style={styles.courierRatingPill}>
-                    <Ionicons name="star" size={11} color="#F59E0B" />
-                    <Text style={styles.courierRatingText}>4.9</Text>
-                  </View>
+                  {formatRiderRating(riderInfo?.rating) ? (
+                    <View style={styles.courierRatingPill}>
+                      <Ionicons name="star" size={11} color="#F59E0B" />
+                      <Text style={styles.courierRatingText}>
+                        {formatRiderRating(riderInfo.rating)}
+                        {riderInfo.rating_count === 0 ? ' · New' : ''}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 <View style={styles.courierVehicleRow}>
@@ -853,8 +918,9 @@ export default function TrackOrderScreen() {
               <View style={styles.liveEtaBanner}>
                 <View style={styles.liveEtaDot} />
                 <Text style={styles.liveEtaText}>
-                  Courier is en route • {liveMinutesLeft ? `~${liveMinutesLeft} mins away` : ''}
+                  Courier is en route • {liveMinutesLeft ? `~${liveMinutesLeft} mins away${etaHedge}` : ''}
                   {remainingDropoffKm ? ` (${remainingDropoffKm} km)` : ''}
+                  {batchNote ? `\n${batchNote}` : ''}
                 </Text>
               </View>
             ) : null}
@@ -949,6 +1015,8 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
+
         {/* Pickup Verification Photo Card */}
         {selected && (photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status)) ? (
           <View style={styles.photoCard}>
@@ -1038,6 +1106,13 @@ export default function TrackOrderScreen() {
                   <Text style={styles.detailsValue}>{selected.package_weight_kg} kg</Text>
                 </View>
               ) : null}
+
+              <View style={styles.detailsRow}>
+                <Text style={styles.detailsLabel}>Payment</Text>
+                <Text style={styles.detailsValue}>
+                  {selected.payment_method === 'cash' ? 'Cash on delivery' : 'Paid online'}
+                </Text>
+              </View>
 
               {selected.price_kobo != null ? (
                 <View style={styles.detailsRow}>
@@ -1284,6 +1359,28 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: 0.3,
   },
+  codBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  codIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  codTitle: { fontSize: 13, fontWeight: '800', color: '#92400E' },
+  codText: { fontSize: 12, fontWeight: '600', color: '#B45309', marginTop: 1 },
   liveEtaBanner: {
     flexDirection: 'row',
     alignItems: 'center',

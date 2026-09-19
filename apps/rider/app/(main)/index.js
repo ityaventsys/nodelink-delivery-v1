@@ -38,7 +38,13 @@ import {
   checkInToNode,
   checkOut as clearLocalCheckOut,
   setActiveOrder,
+  setActiveJobs,
+  removeJob,
+  selectJob,
+  getJobsAwaitingPickup,
 } from '../../lib/riderState';
+import { JobSwitcher } from '../../components/JobSwitcher';
+import { OtherJobMarkers } from '../../components/OtherJobMarkers';
 import { presenceStore } from '../../lib/presenceStore';
 import { fetchActiveNodes } from '../../lib/nodes';
 import {
@@ -48,7 +54,7 @@ import {
 } from '../../lib/location';
 import { checkIn as checkInPresence, checkOut as checkOutPresence, pingLocation } from '../../lib/presence';
 import {
-  fetchActiveOrderForRider,
+  fetchActiveOrdersForRider,
   updateOrderStatus,
   startTrip,
   markPickedUp,
@@ -168,9 +174,9 @@ export default function Home() {
           .catch(() => {});
       }
       if (sess?.riderId) {
-        fetchActiveOrderForRider(sess.riderId)
-          .then((active) => {
-            if (active) setActiveOrder(active);
+        fetchActiveOrdersForRider(sess.riderId)
+          .then((jobs) => {
+            if (jobs.length > 0) setActiveJobs(jobs);
           })
           .catch(() => {});
 
@@ -201,14 +207,8 @@ export default function Home() {
 
     const syncActiveJob = async () => {
       try {
-        const active = await fetchActiveOrderForRider(riderSession.riderId);
-        if (isMounted) {
-          if (active) {
-            setActiveOrder(active);
-          } else {
-            setActiveOrder(null);
-          }
-        }
+        const jobs = await fetchActiveOrdersForRider(riderSession.riderId);
+        if (isMounted) setActiveJobs(jobs);
       } catch (_) {}
     };
 
@@ -217,7 +217,7 @@ export default function Home() {
       isMounted = false;
       clearInterval(timer);
     };
-  }, [riderSession?.riderId, state.activeOrder?.status]);
+  }, [riderSession?.riderId, state.activeOrder?.status, state.activeJobs.length]);
 
   // 3. UNIFIED FULL PAGE REFRESH (Refreshes GPS, Nodes, Active Orders, Presence)
   const reloadFullPage = useCallback(async (isManual = false) => {
@@ -242,10 +242,8 @@ export default function Home() {
     try {
       const sess = riderSession || (await session.get());
       if (sess?.riderId) {
-        const active = await fetchActiveOrderForRider(sess.riderId);
-        if (active) {
-          setActiveOrder(active);
-        }
+        const jobs = await fetchActiveOrdersForRider(sess.riderId);
+        if (jobs.length > 0) setActiveJobs(jobs);
       }
     } catch (_) {}
 
@@ -256,10 +254,12 @@ export default function Home() {
       if (position?.coords) {
         setLocation(position.coords);
         pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
-        const activeId = state.activeOrder?.id;
-        if (activeId) {
-          pingOrderDeliveryLocation(activeId, position.coords.latitude, position.coords.longitude).catch(() => {});
-          broadcastOrderLocation(activeId, position.coords).catch(() => {});
+        const heldIds = getState().activeJobs.map((j) => j.id);
+        if (heldIds.length > 0) {
+          // One ping keeps every held order's dot live (server fans it out);
+          // broadcast goes to each order's own tracking channel.
+          pingOrderDeliveryLocation(heldIds[0], position.coords.latitude, position.coords.longitude).catch(() => {});
+          broadcastOrderLocation(heldIds, position.coords).catch(() => {});
         }
       }
     } catch (_) {
@@ -270,7 +270,7 @@ export default function Home() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
     }
-  }, [riderSession, state.activeOrder?.id]);
+  }, [riderSession, state.activeJobs.length]);
 
   // Initial load on mount
   useEffect(() => {
@@ -297,10 +297,10 @@ export default function Home() {
           setLocationGranted(granted);
           if (position?.coords) {
             setLocation(position.coords);
-            const activeId = state.activeOrder?.id;
-            if (activeId) {
-              pingOrderDeliveryLocation(activeId, position.coords.latitude, position.coords.longitude).catch(() => {});
-              broadcastOrderLocation(activeId, position.coords).catch(() => {});
+            const heldIds = getState().activeJobs.map((j) => j.id);
+            if (heldIds.length > 0) {
+              pingOrderDeliveryLocation(heldIds[0], position.coords.latitude, position.coords.longitude).catch(() => {});
+              broadcastOrderLocation(heldIds, position.coords).catch(() => {});
             }
           }
           setLocationLoading(false);
@@ -312,10 +312,10 @@ export default function Home() {
                   return nextPosition.coords;
                 });
                 pingLocation(nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
-                const activeId = state.activeOrder?.id;
-                if (activeId) {
-                  pingOrderDeliveryLocation(activeId, nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
-                  broadcastOrderLocation(activeId, nextPosition.coords).catch(() => {});
+                const heldIds = getState().activeJobs.map((j) => j.id);
+                if (heldIds.length > 0) {
+                  pingOrderDeliveryLocation(heldIds[0], nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
+                  broadcastOrderLocation(heldIds, nextPosition.coords).catch(() => {});
                 }
               }
             }).then((sub) => {
@@ -329,7 +329,7 @@ export default function Home() {
         mounted = false;
         watcher?.remove();
       };
-    }, [locationAttempt, state.activeOrder?.id])
+    }, [locationAttempt, state.activeJobs.length])
   );
 
   const activeOrder = state.activeOrder;
@@ -590,6 +590,18 @@ export default function Home() {
       setActiveOrder(updated || { ...activeOrder, status: 'picked_up', package_pickup_photo_path: photoPath });
       setPickupPhotoUri(null);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+      // Batch: stay at the node until every accepted job is loaded (the
+      // server only checks the rider out after the LAST accepted pickup).
+      // Jump to the next parcel still waiting to be picked up.
+      const nextToLoad = getJobsAwaitingPickup().find((j) => j.id !== activeOrder.id);
+      if (nextToLoad) {
+        selectJob(nextToLoad.id);
+        Alert.alert(
+          'Parcel loaded',
+          'Stay at the node — you have another parcel to pick up before you leave.'
+        );
+      }
     } catch (err) {
       console.error('[HomeScreen] Pickup error:', err);
       Alert.alert('Pickup Error', err?.message || 'Could not mark order as picked up.');
@@ -600,6 +612,23 @@ export default function Home() {
 
   const handleStartTripAction = async () => {
     if (!activeOrder?.id || updatingJob) return;
+
+    // Validation message rather than a disabled button (house style): don't
+    // leave the node with accepted parcels still unloaded.
+    const stillToLoad = getJobsAwaitingPickup().filter((j) => j.id !== activeOrder.id);
+    if (stillToLoad.length > 0) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert(
+        'Load your other parcels first',
+        `You still have ${stillToLoad.length} accepted parcel${stillToLoad.length === 1 ? '' : 's'} to pick up at the node.`,
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Go to next parcel', onPress: () => selectJob(stillToLoad[0].id) },
+        ]
+      );
+      return;
+    }
+
     setUpdatingJob(true);
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -626,7 +655,7 @@ export default function Home() {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       await cancelAcceptedOrder(activeOrder.id, selectedCancelReason);
-      setActiveOrder(null);
+      removeJob(activeOrder.id);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       Alert.alert('Order Cancelled', 'The delivery order has been released back to the node queue.');
     } catch (err) {
@@ -921,6 +950,9 @@ export default function Home() {
                 accessibilityHint="Tap to view dropoff details"
               />
             ) : null}
+
+            {/* Other jobs in the batch (up to 3 held at once) */}
+            <OtherJobMarkers jobs={state.activeJobs} selectedId={activeOrder.id} />
           </>
         ) : (
           /* -------------------------------------------------------- */
@@ -1143,6 +1175,9 @@ export default function Home() {
                   </Text>
                 </View>
                 <Text style={styles.minimizedDestText} numberOfLines={1}>
+                  {state.activeJobs.length > 1
+                    ? `Job ${state.activeJobs.findIndex((j) => j.id === activeOrder.id) + 1}/${state.activeJobs.length} · `
+                    : ''}
                   {activeOrder.status === 'assigned'
                     ? `To: ${pickupNodeName}`
                     : `To: ${recipientName || dropoffAddress}`}
@@ -1175,6 +1210,12 @@ export default function Home() {
               >
                 <View style={styles.cardDragHandle} />
               </Pressable>
+
+              <JobSwitcher
+                jobs={state.activeJobs}
+                selectedId={activeOrder.id}
+                onSelect={selectJob}
+              />
 
               {/* Header: Stage Pill, Ref, Earning & Minimize button */}
               <View style={styles.activeJobHeaderRow}>

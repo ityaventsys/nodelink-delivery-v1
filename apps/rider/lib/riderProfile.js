@@ -1,4 +1,6 @@
 import { session } from './session';
+import { supabase } from './supabaseClient';
+import { ensureRiderSession } from './authSession';
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://kkwixixyzoywomnlbijm.supabase.co';
 const ANON_KEY =
@@ -29,6 +31,31 @@ async function callRiderAuthApi(payload) {
 }
 
 /**
+ * The rider's own score (portal migration 0065 `rider_my_rating()` — needs the
+ * rider's Supabase auth session). `rating` already includes the 4.0 starting
+ * weight, so a brand-new rider reads 4.0 with `rating_count: 0`. Returns null
+ * on any failure so callers keep showing "unknown", never a made-up number.
+ *
+ * @returns {Promise<{ rating: number, rating_count: number }|null>}
+ */
+export async function fetchRiderRating() {
+  try {
+    await ensureRiderSession();
+    const { data, error } = await supabase.rpc('rider_my_rating');
+    if (error) {
+      console.warn('[riderProfile] rider_my_rating failed:', error.message);
+      return null;
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (row?.rating == null) return null;
+    return { rating: Number(row.rating), rating_count: Number(row.rating_count) || 0 };
+  } catch (err) {
+    console.warn('[riderProfile] rider_my_rating error:', err?.message);
+    return null;
+  }
+}
+
+/**
  * Fetches the authentic, live rider profile from the production database
  * via rider-auth Edge Function (which bypasses client RLS).
  *
@@ -41,6 +68,7 @@ async function callRiderAuthApi(payload) {
  *   full_name: string|null,
  *   phone: string|null,
  *   rating: number|null,
+ *   rating_count: number|null,
  *   status: string,
  *   completed_trips: number
  * }>}
@@ -58,6 +86,7 @@ export async function fetchRiderLiveProfile(riderId, phone) {
       full_name: null,
       phone: null,
       rating: null,
+      rating_count: null,
       status: 'offline',
       completed_trips: 0,
     };
@@ -84,7 +113,9 @@ export async function fetchRiderLiveProfile(riderId, phone) {
         });
       }
 
-      return profile;
+      // The edge function doesn't return rating — the RPC is the source.
+      const live = await fetchRiderRating();
+      return { ...profile, rating: live?.rating ?? null, rating_count: live?.rating_count ?? null };
     }
   } catch (err) {
     console.warn('[riderProfile] Error fetching live profile:', err?.message);
@@ -98,6 +129,7 @@ export async function fetchRiderLiveProfile(riderId, phone) {
     full_name: sess?.name || null,
     phone: targetPhone,
     rating: null,
+    rating_count: null,
     status: 'active',
     completed_trips: 0,
   };

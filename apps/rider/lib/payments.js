@@ -331,11 +331,18 @@ export async function fetchTripHistory(pFrom, pTo) {
     }
   } catch (_) {}
 
+  // Order metadata only (reference, payment method). This query used to also
+  // select `payment_mode` / `dropoff_address`, which don't exist on `orders`, so
+  // it errored silently and ordersMap was always empty — and a "build trips
+  // from raw orders when my_trip_history is empty" fallback hung off it that
+  // never ran. That fallback is removed rather than revived: it would list
+  // every visible order (incl. in-progress ones) as a trip with an estimated
+  // earning.
   let ordersMap = {};
   try {
     const { data: ords } = await supabase
       .from('orders')
-      .select('id, reference, reference_id, payment_method, payment_mode, price_kobo, status, dropoff_label, dropoff_address, created_at, updated_at')
+      .select('id, reference, reference_id, payment_method, price_kobo, status, dropoff_label, created_at, updated_at')
       .order('created_at', { ascending: false })
       .limit(60);
 
@@ -343,25 +350,6 @@ export async function fetchTripHistory(pFrom, pTo) {
       ords.forEach((o) => {
         ordersMap[o.id] = o;
       });
-
-      if (trips.length === 0) {
-        trips = ords.map((o) => {
-          const split = calculateOrderSplit(o.price_kobo);
-          const isCash = o.payment_method === 'cash' || o.payment_mode === 'cash' || o.payment_mode === 'pod';
-          return {
-            order_id: o.id,
-            dropoff_label: o.dropoff_label || o.dropoff_address || 'Delivery destination',
-            order_status: o.status,
-            price_kobo: o.price_kobo,
-            rider_earning_kobo: split.riderEarningKobo,
-            payment_status: o.status === 'delivered' ? 'unpaid' : 'unpaid',
-            paid_at: null,
-            confirmed_by_rider_at: null,
-            created_at: o.created_at,
-            payment_method: isCash ? 'cash' : 'online',
-          };
-        });
-      }
     }
   } catch (_) {}
 
@@ -370,8 +358,6 @@ export async function fetchTripHistory(pFrom, pTo) {
     const isCash =
       ordMeta.payment_method === 'cash' ||
       t.payment_method === 'cash' ||
-      ordMeta.payment_mode === 'pod' ||
-      ordMeta.payment_mode === 'cash' ||
       t.payment_mode === 'pod' ||
       t.payment_mode === 'cash';
 

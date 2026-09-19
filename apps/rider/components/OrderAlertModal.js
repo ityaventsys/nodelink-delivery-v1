@@ -6,6 +6,7 @@ import {
   Modal,
   Pressable,
   Animated,
+  Alert,
 } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -13,21 +14,31 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, formatNaira } from '../lib/payments';
-import { formatOrderRef, rejectOrder, acceptOrder, normalizeOrder, fetchActiveOrderForRider, isActiveJobStatus } from '../lib/orders';
-import { setActiveOrder, getState } from '../lib/riderState';
+import { formatOrderRef, rejectOrder, acceptOrder, fetchRiderJobsAndOffers } from '../lib/orders';
+import { setActiveOrder, setActiveJobs, removeJob, getState, MAX_RIDER_BATCH_JOBS } from '../lib/riderState';
 import { session } from '../lib/session';
-import { supabase } from '../lib/supabaseClient';
 import {
   subscribeToAssignedOrders,
   startOrderAlertRinger,
   stopOrderAlertRinger,
 } from '../lib/notifications';
 
-const OFFER_TIMEOUT_SECS = 45;
+// Matches the server: an offer nobody answers is withdrawn after 2 minutes
+// (portal migration 0067 — cron runs every minute, so it can live ~2–3 min).
+// A withdrawn offer is never re-offered to the same rider.
+const OFFER_TIMEOUT_SECS = 120;
+const POLL_MS = 5000;
 
-// Module-level deduplication sets to permanently ignore already handled orders in this session
+// Module-level sets so an order is never re-alerted in this session
 const acceptedOrderIds = new Set();
 const declinedOrderIds = new Set();
+// Offers that ran out their clock (or were swiped away) — don't ring again.
+const lapsedOrderIds = new Set();
+// When each offer was first seen, so its countdown survives being queued.
+const offerFirstSeen = new Map();
+
+const formatCountdown = (secs) =>
+  `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
 export function OrderAlertModal() {
   const [assignedOrder, setAssignedOrder] = useState(null);
@@ -35,76 +46,139 @@ export function OrderAlertModal() {
   const [accepting, setAccepting] = useState(false);
   const [declining, setDeclining] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(OFFER_TIMEOUT_SECS);
+  const [queuedCount, setQueuedCount] = useState(0);
 
   const timerRef = useRef(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const progressAnim = useRef(new Animated.Value(1)).current;
   const riderIdRef = useRef(null);
-  const isPresentingRef = useRef(false);
+  const presentingIdRef = useRef(null); // offer currently on screen
+  const queueRef = useRef([]); // further offers waiting their turn
+  const acceptingRef = useRef(false);
+  // Long-lived effects/timers call through here so they always see the
+  // latest closures without re-subscribing.
+  const api = useRef({});
 
-  const dismissModal = useCallback(() => {
-    stopOrderAlertRinger();
+  // Several offers can arrive at once (auto-offer, migration 0066): one popup
+  // at a time, the rest queue behind it, each on its own clock.
+  api.current.stopTimer = () => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    isPresentingRef.current = false;
+  };
+
+  api.current.closeAndAdvance = () => {
+    stopOrderAlertRinger();
+    api.current.stopTimer();
+    presentingIdRef.current = null;
     setVisible(false);
     setAssignedOrder(null);
-  }, []);
+    api.current.presentNext();
+  };
 
-  const triggerOrderOffer = useCallback((order) => {
-    if (!order?.id) return;
-    if (isPresentingRef.current && assignedOrder?.id === order.id) return;
+  api.current.presentNext = () => {
+    const next = queueRef.current.shift();
+    setQueuedCount(queueRef.current.length);
+    if (next) api.current.presentOffer(next);
+  };
 
-    // 1. Never re-alert for orders already accepted or declined
-    if (acceptedOrderIds.has(order.id) || declinedOrderIds.has(order.id)) {
+  api.current.presentOffer = (order) => {
+    if (!offerFirstSeen.has(order.id)) offerFirstSeen.set(order.id, Date.now());
+    const firstSeen = offerFirstSeen.get(order.id);
+    const remainingAt = () =>
+      Math.max(0, OFFER_TIMEOUT_SECS - Math.floor((Date.now() - firstSeen) / 1000));
+
+    const remaining = remainingAt();
+    if (remaining <= 0) {
+      // Waited in the queue past its own deadline — the server has (or is
+      // about to have) withdrawn it.
+      lapsedOrderIds.add(order.id);
+      api.current.presentNext();
       return;
     }
 
-    // 2. Check rider's current active delivery state
-    const currentState = getState();
-    if (currentState.activeOrder) {
-      if (currentState.activeOrder.id === order.id) {
-        acceptedOrderIds.add(order.id);
-      }
-      // Never interrupt a rider on an active delivery with offer popups
-      return;
-    }
-
-    if (order.accepted_by_rider_at) {
-      acceptedOrderIds.add(order.id);
-      return;
-    }
-
-    isPresentingRef.current = true;
+    presentingIdRef.current = order.id;
     setAssignedOrder(order);
     setVisible(true);
-    setSecondsLeft(OFFER_TIMEOUT_SECS);
-
+    setSecondsLeft(remaining);
     startOrderAlertRinger().catch(() => {});
 
-    progressAnim.setValue(1);
+    progressAnim.setValue(remaining / OFFER_TIMEOUT_SECS);
     Animated.timing(progressAnim, {
       toValue: 0,
-      duration: OFFER_TIMEOUT_SECS * 1000,
+      duration: remaining * 1000,
       useNativeDriver: false,
     }).start();
 
-    if (timerRef.current) clearInterval(timerRef.current);
-    const startTime = Date.now();
+    api.current.stopTimer();
     timerRef.current = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startTime) / 1000);
-      const remaining = Math.max(0, OFFER_TIMEOUT_SECS - elapsed);
-      setSecondsLeft(remaining);
-
-      if (remaining <= 0) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-        dismissModal();
+      const left = remainingAt();
+      setSecondsLeft(left);
+      if (left <= 0) {
+        lapsedOrderIds.add(order.id);
+        api.current.closeAndAdvance();
       }
     }, 1000);
-  }, [assignedOrder?.id, dismissModal, progressAnim]);
+  };
+
+  // Entry point for a newly seen offer (realtime or poll).
+  api.current.enqueueOffer = (order) => {
+    if (!order?.id || order.accepted_by_rider_at) return;
+    if (
+      acceptedOrderIds.has(order.id) ||
+      declinedOrderIds.has(order.id) ||
+      lapsedOrderIds.has(order.id)
+    ) {
+      return;
+    }
+    // A rider can carry up to MAX_RIDER_BATCH_JOBS at once (0062) and the
+    // matcher offers compatible jobs to riders already holding one — so only
+    // a job we already hold, or a full batch, suppresses the popup.
+    const held = getState().activeJobs;
+    if (held.some((j) => j.id === order.id)) {
+      acceptedOrderIds.add(order.id);
+      return;
+    }
+    if (held.length >= MAX_RIDER_BATCH_JOBS) return;
+
+    if (presentingIdRef.current === order.id) return;
+    if (queueRef.current.some((o) => o.id === order.id)) return;
+
+    if (presentingIdRef.current) {
+      queueRef.current.push(order);
+      setQueuedCount(queueRef.current.length);
+    } else {
+      api.current.presentOffer(order);
+    }
+  };
+
+  // Reconcile with the server's list of pending offers: drop any offer it has
+  // withdrawn (expired, or released because it no longer fits the batch —
+  // 0066/0067) and pick up new ones.
+  api.current.syncOffers = (serverOffers) => {
+    const liveIds = new Set(serverOffers.map((o) => o.id));
+
+    if (queueRef.current.some((o) => !liveIds.has(o.id))) {
+      queueRef.current = queueRef.current.filter((o) => liveIds.has(o.id));
+      setQueuedCount(queueRef.current.length);
+    }
+
+    const presenting = presentingIdRef.current;
+    if (presenting && !liveIds.has(presenting) && !acceptingRef.current) {
+      lapsedOrderIds.add(presenting);
+      api.current.closeAndAdvance();
+    }
+
+    serverOffers.forEach((o) => api.current.enqueueOffer(o));
+  };
+
+  const dismissModal = useCallback(() => {
+    // Back-button / swipe away: don't ring for this offer again. It stays
+    // claimable from the Jobs tab until the server withdraws it.
+    if (presentingIdRef.current) lapsedOrderIds.add(presentingIdRef.current);
+    api.current.closeAndAdvance();
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -131,98 +205,52 @@ export function OrderAlertModal() {
     let pollInterval = null;
     let isMounted = true;
 
-    const syncRiderAndListen = async () => {
+    const poll = async () => {
+      const riderId = riderIdRef.current;
+      if (!isMounted || !riderId) return;
+      const res = await fetchRiderJobsAndOffers(riderId);
+      if (!isMounted || !res) return; // offline: keep what we have
+
+      setActiveJobs(res.jobs);
+      res.jobs.forEach((j) => acceptedOrderIds.add(j.id));
+      // Batch full → nothing can be offered/accepted; anything queued is moot.
+      api.current.syncOffers(res.jobs.length >= MAX_RIDER_BATCH_JOBS ? [] : res.offers);
+    };
+
+    const start = async () => {
       try {
         const sess = await session.get();
         const riderId = sess?.riderId;
         if (!riderId || !isMounted) return;
         riderIdRef.current = riderId;
 
-        // 1. Check if rider is already executing an active delivery
-        const active = await fetchActiveOrderForRider(riderId);
-        if (active && isActiveJobStatus(active)) {
-          setActiveOrder(active);
-          acceptedOrderIds.add(active.id);
-          stopOrderAlertRinger();
-          dismissModal();
-        }
-
         if (!unsubscribe) {
-          unsubscribe = subscribeToAssignedOrders(riderId, (order) => {
-            if (!isMounted || !order?.id) return;
-            const current = getState();
-            if (current.activeOrder) {
-              acceptedOrderIds.add(order.id);
-              return;
-            }
-            if (
-              !acceptedOrderIds.has(order.id) &&
-              !declinedOrderIds.has(order.id) &&
-              !order.accepted_by_rider_at
-            ) {
-              triggerOrderOffer(order);
-            }
+          // Realtime on `orders` (portal 0069) is a HINT, not the data: its
+          // payload is missing the joined fields rider_available_orders()
+          // returns (e.g. estimated_rider_earning_kobo, customer details), so
+          // presenting from it could show the wrong earning. Just poll now.
+          // It can't tell us an offer was withdrawn either (filters match the
+          // NEW row) — the 5 s poll stays for that.
+          unsubscribe = subscribeToAssignedOrders(riderId, () => {
+            if (isMounted) poll();
           });
         }
 
-        const checkForOffer = async () => {
-          if (!isMounted || isPresentingRef.current) return;
-          const currentState = getState();
-          // Skip polling if rider is already executing an active delivery in memory
-          if (currentState.activeOrder && isActiveJobStatus(currentState.activeOrder)) {
-            acceptedOrderIds.add(currentState.activeOrder.id);
-            return;
-          }
-
-          // Verify with server before treating any order as a new offer
-          const currentActive = await fetchActiveOrderForRider(riderId);
-          if (currentActive && isActiveJobStatus(currentActive)) {
-            setActiveOrder(currentActive);
-            acceptedOrderIds.add(currentActive.id);
-            return;
-          }
-
-          try {
-            const { data, error } = await supabase
-              .from('orders')
-              .select('*')
-              .eq('assigned_rider_id', riderId)
-              .eq('status', 'assigned')
-              .order('created_at', { ascending: false })
-              .limit(1)
-              .maybeSingle();
-
-            if (!error && data && isMounted) {
-              const norm = normalizeOrder(data);
-              if (
-                norm?.id &&
-                !acceptedOrderIds.has(norm.id) &&
-                !declinedOrderIds.has(norm.id) &&
-                !norm.accepted_by_rider_at
-              ) {
-                triggerOrderOffer(norm);
-              }
-            }
-          } catch (_) {}
-        };
-
-        checkForOffer();
-
-        if (!pollInterval) {
-          pollInterval = setInterval(checkForOffer, 5000);
-        }
+        poll();
+        pollInterval = setInterval(poll, POLL_MS);
       } catch (_) {}
     };
 
-    syncRiderAndListen();
+    start();
 
     return () => {
       isMounted = false;
       if (unsubscribe) unsubscribe();
       if (pollInterval) clearInterval(pollInterval);
+      api.current.stopTimer();
       stopOrderAlertRinger();
     };
-  }, [triggerOrderOffer]);
+  }, []);
 
   if (!assignedOrder || !visible) return null;
 
@@ -261,6 +289,7 @@ export function OrderAlertModal() {
     if (accepting || !assignedOrder?.id) return;
     const acceptedId = assignedOrder.id;
     acceptedOrderIds.add(acceptedId); // Immediately mark accepted to prevent repeats
+    acceptingRef.current = true;
     setAccepting(true);
     stopOrderAlertRinger();
 
@@ -274,13 +303,17 @@ export function OrderAlertModal() {
       };
 
       setActiveOrder(fullOrder);
-      dismissModal();
+      offerFirstSeen.delete(acceptedId);
+      api.current.closeAndAdvance();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       router.push({ pathname: '/active-job', params: { orderId: fullOrder.id } });
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      dismissModal();
+      api.current.closeAndAdvance();
+      // BATCH_FULL / BATCH_INCOMPATIBLE (0062) or TAKEN (offer lapsed, 0067)
+      Alert.alert('Could not accept order', err?.message || 'This job is no longer available.');
     } finally {
+      acceptingRef.current = false;
       setAccepting(false);
     }
   };
@@ -294,12 +327,13 @@ export function OrderAlertModal() {
 
     try {
       await rejectOrder(declinedId);
-      setActiveOrder(null);
+      removeJob(declinedId); // an offer isn't held, but never clear the rest of the batch
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     } catch (_) {
     } finally {
       setDeclining(false);
-      dismissModal();
+      offerFirstSeen.delete(declinedId);
+      api.current.closeAndAdvance();
     }
   };
 
@@ -331,10 +365,13 @@ export function OrderAlertModal() {
               <View style={styles.kickerRow}>
                 <Text style={styles.kicker}>NEW DELIVERY OFFER</Text>
                 <View style={styles.countdownBadge}>
-                  <Text style={styles.countdownText}>{secondsLeft}s</Text>
+                  <Text style={styles.countdownText}>{formatCountdown(secondsLeft)}</Text>
                 </View>
               </View>
-              <Text style={styles.orderRef}>{orderRef}</Text>
+              <Text style={styles.orderRef}>
+                {orderRef}
+                {queuedCount > 0 ? `  ·  +${queuedCount} more offer${queuedCount === 1 ? '' : 's'}` : ''}
+              </Text>
             </View>
             <View style={styles.earningBadge}>
               <Text style={styles.earningLabel}>YOUR EARNING</Text>

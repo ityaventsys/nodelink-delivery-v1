@@ -10,12 +10,14 @@
     "web": "expo start --web"
   },
   "dependencies": {
+    "@eabdullazyanov/react-native-sms-user-consent": "^1.3.0",
     "@expo/vector-icons": "~14.1.0",
     "@nodelink/shared": "*",
     "@supabase/supabase-js": "^2.57.0",
     "expo": "~53.0.0",
     "expo-av": "~15.1.7",
     "expo-blur": "~14.1.5",
+    "expo-clipboard": "~7.1.5",
     "expo-constants": "~17.1.0",
     "expo-crypto": "~14.1.5",
     "expo-dev-client": "~5.2.4",

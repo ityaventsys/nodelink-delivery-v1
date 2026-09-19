@@ -1,6 +1,7 @@
 import notifee, { EventType } from '@notifee/react-native';
 import { supabase } from './supabaseClient';
 import { showOrderStatusNotification } from './orderStatusNotification';
+import { orderNotificationRoute } from './orderNotificationRoute';
 
 const lastKnownStatusByOrder = new Map();
 
@@ -99,13 +100,10 @@ export function startOrderWatcher(router) {
   // Handle clicking notification in foreground
   const unsubscribeForeground = notifee.onForegroundEvent(({ type, detail }) => {
     if (type === EventType.PRESS) {
-      const orderId = detail.notification?.data?.orderId;
-      if (orderId && router) {
+      const route = orderNotificationRoute(detail.notification?.data);
+      if (route && router) {
         try {
-          router.push({
-            pathname: '/(main)/track-order',
-            params: { orderId: String(orderId) },
-          });
+          router.push(route);
         } catch (e) {
           console.warn('[orderWatcher] Navigation error:', e?.message || e);
         }
@@ -115,14 +113,11 @@ export function startOrderWatcher(router) {
 
   // Handle cold start click
   notifee.getInitialNotification().then((initial) => {
-    if (initial?.notification?.data?.orderId && router) {
-      const orderId = initial.notification.data.orderId;
+    const route = orderNotificationRoute(initial?.notification?.data);
+    if (route && router) {
       setTimeout(() => {
         try {
-          router.push({
-            pathname: '/(main)/track-order',
-            params: { orderId: String(orderId) },
-          });
+          router.push(route);
         } catch (_) {}
       }, 500);
     }

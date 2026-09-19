@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, ScrollView, Pressable } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,6 +9,7 @@ import Field, { PinField } from '../../components/Field';
 import Button from '../../components/Button';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
 import { resolvePostAuthRoute } from '../../lib/policyGate';
+import { extractOtp, useSmsOtp } from '../../lib/otpInput';
 
 const RESEND_COOLDOWN_SECONDS = 30;
 
@@ -19,6 +21,31 @@ export default function VerifyOtpScreen() {
   const [resending, setResending] = useState(false);
   const [error, setError] = useState(null);
   const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
+  const [smsListenKey, setSmsListenKey] = useState(0);
+
+  // Android: fills the boxes from the incoming SMS after the user taps
+  // "Allow" on the system consent sheet. Re-armed on resend (one SMS per listen).
+  useSmsOtp(
+    (smsCode) => {
+      setCode(smsCode);
+      setError(null);
+    },
+    { length: 6, enabled: !verifying, restartKey: smsListenKey }
+  );
+
+  async function handlePaste() {
+    try {
+      const pasted = extractOtp(await Clipboard.getStringAsync(), 6);
+      if (pasted.length === 6) {
+        setCode(pasted);
+        setError(null);
+      } else {
+        setError('Copy the 6-digit code from your message first, then tap Paste.');
+      }
+    } catch (_) {
+      setError('Could not read the clipboard. Type the code instead.');
+    }
+  }
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -51,6 +78,7 @@ export default function VerifyOtpScreen() {
     }
     setCode('');
     setCooldown(RESEND_COOLDOWN_SECONDS);
+    setSmsListenKey((k) => k + 1);
   }
 
   return (
@@ -82,6 +110,11 @@ export default function VerifyOtpScreen() {
               allowToggleMask={false}
               editable={!verifying}
             />
+
+            <Pressable onPress={handlePaste} disabled={verifying} hitSlop={8} style={styles.pasteBtn}>
+              <Ionicons name="clipboard-outline" size={15} color={colors.green} />
+              <Text style={styles.pasteText}>Paste code</Text>
+            </Pressable>
 
             {error ? (
               <View style={styles.errorBox}>
@@ -153,6 +186,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontWeight: '700',
   },
+  pasteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'center',
+    paddingVertical: 4,
+  },
+  pasteText: { color: colors.green, fontSize: 13, fontWeight: '700' },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
