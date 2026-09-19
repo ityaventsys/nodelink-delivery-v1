@@ -28,6 +28,8 @@ import CallButton from '../../components/CallButton';
 import Icon from '../../components/Icon';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
+import RateRiderPrompt from '../../components/RateRiderPrompt';
+import { formatRiderRating } from '../../lib/ratings';
 
 function naira(kobo) {
   if (kobo == null) return '—';
@@ -887,10 +889,15 @@ export default function TrackOrderScreen() {
                     </Text>
                     <StatusPill label="COURIER" variant="green" size="sm" />
                   </View>
-                  <View style={styles.courierRatingPill}>
-                    <Ionicons name="star" size={11} color="#F59E0B" />
-                    <Text style={styles.courierRatingText}>4.9</Text>
-                  </View>
+                  {formatRiderRating(riderInfo?.rating) ? (
+                    <View style={styles.courierRatingPill}>
+                      <Ionicons name="star" size={11} color="#F59E0B" />
+                      <Text style={styles.courierRatingText}>
+                        {formatRiderRating(riderInfo.rating)}
+                        {riderInfo.rating_count === 0 ? ' · New' : ''}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 <View style={styles.courierVehicleRow}>
@@ -1007,6 +1014,8 @@ export default function TrackOrderScreen() {
             )}
           </View>
         ) : null}
+
+        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
 
         {/* Pickup Verification Photo Card */}
         {selected && (photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status)) ? (

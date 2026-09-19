@@ -97,7 +97,7 @@ export default function AccountScreen() {
   const [state, setState] = useState(getState());
   const [signOutLoading, setSignOutLoading] = useState(false);
   const [safetyModalVisible, setSafetyModalVisible] = useState(false);
-  const [stats, setStats] = useState({ completedTrips: 0, rating: null });
+  const [stats, setStats] = useState({ completedTrips: 0, rating: null, ratingCount: null });
 
 
 
@@ -130,6 +130,7 @@ export default function AccountScreen() {
           setStats({
             completedTrips: liveProfile.completed_trips || 0,
             rating: liveProfile.rating != null ? Number(liveProfile.rating).toFixed(1) : null,
+            ratingCount: liveProfile.rating_count ?? null,
           });
         }
       } catch (err) {
@@ -288,9 +289,13 @@ export default function AccountScreen() {
             <View style={styles.statCol}>
               <View style={styles.statIconRow}>
                 <Ionicons name="star" size={12} color="#F59E0B" />
-                <Text style={styles.statVal}>{stats.rating != null ? stats.rating : '5.0'}</Text>
+                <Text style={styles.statVal}>{stats.rating != null ? stats.rating : '—'}</Text>
               </View>
-              <Text style={styles.statLbl}>RATING</Text>
+              <Text style={styles.statLbl}>
+                {stats.ratingCount != null
+                  ? `RATING · ${stats.ratingCount} ${stats.ratingCount === 1 ? 'REVIEW' : 'REVIEWS'}`
+                  : 'RATING'}
+              </Text>
             </View>
 
             <View style={styles.statDivider} />
