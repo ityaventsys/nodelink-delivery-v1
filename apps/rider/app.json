@@ -3,6 +3,7 @@
     "name": "NodeLink Rider",
     "slug": "nodelink-rider",
     "version": "0.1.0",
+    "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-rider",
     "userInterfaceStyle": "light",
@@ -32,7 +33,7 @@
         }
       },
       "adaptiveIcon": {
-        "foregroundImage": "./assets/riderappicon.png",
+        "foregroundImage": "./assets/adaptive-icon-padded.png",
         "backgroundColor": "#000000"
       },
       "permissions": [
@@ -56,7 +57,13 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      "expo-location",
+      [
+        "expo-location",
+        {
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "expo-image-picker",
         {

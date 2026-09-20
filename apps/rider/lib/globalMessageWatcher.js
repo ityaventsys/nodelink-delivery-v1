@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { supabase } from './supabaseClient';
 import { playMessageChime } from './notifications';
 import { getState } from './riderState';
+import { readState as readSosState } from './sos/storage';
 
 let globalWatcherChannel = null;
 let currentAuthUserId = null;
@@ -149,9 +150,19 @@ export function startGlobalMessageWatcher(riderId) {
         schema: 'public',
         table: 'ticket_messages',
       },
-      (payload) => {
+      async (payload) => {
         const msg = payload?.new;
         if (!msg) return;
+
+        // The SOS ticket gets a burst of server-written system notes (alert raised,
+        // pressed again, marked safe, escalated). The rider caused those, so a
+        // banner per note is just noise. Staff replies still notify.
+        if (msg.sender_type === 'system') {
+          try {
+            const sos = await readSosState();
+            if (sos.ticketId && sos.ticketId === msg.ticket_id) return;
+          } catch (_) {}
+        }
 
         // Strictly ignore messages sent by rider themselves
         const isFromRider =
@@ -175,7 +186,10 @@ export function startGlobalMessageWatcher(riderId) {
         } catch (_) {}
 
         // Post system notification
+        // Fixed identifier per ticket: a burst of replies replaces one banner
+        // instead of stacking a new one for each message.
         Notifications.scheduleNotificationAsync({
+          identifier: `ticket-message-${msg.ticket_id}`,
           content: {
             title: 'NodeLink Rider • Node Agent Support',
             subtitle: 'Support Ticket Update',

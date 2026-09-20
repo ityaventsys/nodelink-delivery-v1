@@ -79,34 +79,38 @@ export function InAppNavigationHUD({
               {activeStep.instruction}
             </Text>
           </View>
+        </View>
 
-          {/* External Maps Shortcut */}
+        {/* Next-turn preview + hand-off to Google Maps */}
+        <View style={styles.subRow}>
+          {nextStep ? (
+            <View style={styles.nextStepPill}>
+              <Text style={styles.nextStepLabel}>Then</Text>
+              <Ionicons
+                name={getManeuverIcon(nextStep.modifier, nextStep.type)}
+                size={13}
+                color={colors.text.secondary}
+              />
+              <Text style={styles.nextStepText} numberOfLines={1}>
+                {nextStep.instruction}
+              </Text>
+            </View>
+          ) : (
+            <View />
+          )}
           {onOpenExternalMaps && (
             <Pressable
               onPress={onOpenExternalMaps}
-              style={({ pressed }) => [styles.externalMapsBtn, pressed && styles.btnPressed]}
-              accessibilityLabel="Open in Google Maps"
+              style={({ pressed }) => [styles.googleMapsBtn, pressed && styles.btnPressed]}
+              accessibilityLabel="Navigate with Google Maps"
+              accessibilityHint="Opens Google Maps with voice turn-by-turn to this destination"
               accessibilityRole="button"
             >
-              <Ionicons name="navigate-circle-outline" size={26} color={colors.text.secondary} />
+              <Ionicons name="navigate" size={13} color="#FFFFFF" />
+              <Text style={styles.googleMapsText}>Google Maps</Text>
             </Pressable>
           )}
         </View>
-
-        {/* Secondary Next Turn Preview Pill */}
-        {nextStep && (
-          <View style={styles.nextStepPill}>
-            <Text style={styles.nextStepLabel}>Then</Text>
-            <Ionicons
-              name={getManeuverIcon(nextStep.modifier, nextStep.type)}
-              size={13}
-              color={colors.text.secondary}
-            />
-            <Text style={styles.nextStepText} numberOfLines={1}>
-              {nextStep.instruction}
-            </Text>
-          </View>
-        )}
       </View>
 
       {/* Floating Re-center Camera Button (when user has panned away) */}
@@ -177,9 +181,32 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: 1,
   },
-  externalMapsBtn: {
-    padding: 6,
-    marginLeft: 8,
+  subRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    marginTop: 6,
+  },
+  googleMapsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.full,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 5,
+    elevation: 5,
+  },
+  googleMapsText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   nextStepPill: {
     flexDirection: 'row',
@@ -189,8 +216,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 4.5,
     borderRadius: radius.full,
-    marginTop: 6,
-    alignSelf: 'flex-start',
+    flexShrink: 1,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.08)',
   },
