@@ -268,25 +268,21 @@ export function getNavigationProgress(riderLocation, steps, currentStepIndex, de
 }
 
 /**
- * Launches external native navigation in Google Maps or Waze as an optional fallback.
+ * Hands the trip over to Google Maps turn-by-turn (voice guidance, lane
+ * guidance, alternate routes), starting from the rider's current position.
+ * Falls back to the Google Maps web link, which opens the app when installed
+ * and the browser otherwise.
  */
-export function openExternalNavigation(lat, lng, label) {
+export function openExternalNavigation(lat, lng) {
   if (lat == null || lng == null) return;
-  const encoded = encodeURIComponent(label || 'Delivery Location');
+  const webUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
   const nativeUrl = Platform.select({
-    ios: `maps:0,0?q=${encoded}@${lat},${lng}`,
-    android: `google.navigation:q=${lat},${lng}`,
+    // Opens Google Maps straight into navigation mode.
+    android: `google.navigation:q=${lat},${lng}&mode=d`,
+    ios: `comgooglemaps://?daddr=${lat},${lng}&directionsmode=driving`,
   });
-  const webUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 
-  Linking.canOpenURL(nativeUrl)
-    .then((supported) => {
-      if (supported) {
-        return Linking.openURL(nativeUrl);
-      }
-      return Linking.openURL(webUrl);
-    })
-    .catch(() => {
-      Linking.openURL(webUrl).catch(() => {});
-    });
+  // No canOpenURL pre-check: on Android 11+ / iOS it needs manifest/plist
+  // declarations and reports false even when Google Maps is installed.
+  Linking.openURL(nativeUrl).catch(() => Linking.openURL(webUrl).catch(() => {}));
 }
