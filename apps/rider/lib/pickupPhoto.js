@@ -20,7 +20,7 @@ const BASE64_LOOKUP = (() => {
 // connectivity. Reading the file as base64 and uploading a raw ArrayBuffer
 // sidesteps RN's Blob handling entirely and is the fix Supabase recommends
 // for React Native clients.
-function base64ToArrayBuffer(base64) {
+export function base64ToArrayBuffer(base64) {
   const len = base64.length;
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   const outLength = (len / 4) * 3 - padding;

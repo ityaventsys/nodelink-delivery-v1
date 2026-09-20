@@ -28,6 +28,7 @@ import { checkOut as checkOutPresence } from '../../lib/presence';
 import { supabase } from '../../lib/supabaseClient';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
 import { ensureRiderSession } from '../../lib/authSession';
+import { setSosVisibility, useSosVisibility } from '../../lib/sos/visibility';
 
 function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast = false }) {
   const handlePress = () => {
@@ -56,6 +57,54 @@ function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast 
       </Pressable>
       {!isLast && <View style={styles.divider} />}
     </>
+  );
+}
+
+const SOS_OPTIONS = [
+  { mode: 'auto', label: 'In transit' },
+  { mode: 'always', label: 'Always' },
+  { mode: 'hidden', label: 'Hidden' },
+];
+
+const SOS_HINTS = {
+  auto: 'The SOS button appears only while you are carrying a parcel (picked up or in transit).',
+  always: 'The SOS button stays on screen whenever you are signed in.',
+  hidden: 'The SOS button is hidden. It still appears if an alert is already open.',
+};
+
+function SosVisibilityRow() {
+  const mode = useSosVisibility();
+  return (
+    <View style={styles.sosRow}>
+      <View style={styles.sosHead}>
+        <View style={[styles.rowIconBox, { backgroundColor: '#DC262615' }]}>
+          <Ionicons name="warning-outline" size={20} color="#DC2626" />
+        </View>
+        <View style={styles.rowCopy}>
+          <Text style={styles.rowLabel}>Emergency SOS button</Text>
+          <Text style={styles.rowSubtitle}>{SOS_HINTS[mode]}</Text>
+        </View>
+      </View>
+      <View style={styles.sosSegments} accessibilityRole="radiogroup">
+        {SOS_OPTIONS.map((opt) => {
+          const selected = mode === opt.mode;
+          return (
+            <Pressable
+              key={opt.mode}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setSosVisibility(opt.mode);
+              }}
+              style={[styles.sosSegment, selected && styles.sosSegmentActive]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+            >
+              <Text style={[styles.sosSegmentText, selected && styles.sosSegmentTextActive]}>{opt.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
   );
 }
 
@@ -350,6 +399,12 @@ export default function AccountScreen() {
           />
         </View>
 
+        {/* Section: Security */}
+        <Text style={styles.sectionHeader}>SECURITY</Text>
+        <View style={styles.cardGroup}>
+          <SosVisibilityRow />
+        </View>
+
         {/* Section: Support & Safety */}
         <Text style={styles.sectionHeader}>SUPPORT & OPERATIONS</Text>
         <View style={styles.cardGroup}>
@@ -613,6 +668,20 @@ const styles = StyleSheet.create({
     height: 20,
     backgroundColor: '#DCFCE7',
   },
+
+  /* SOS visibility */
+  sosRow: { paddingVertical: 14, gap: spacing.md },
+  sosHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  sosSegments: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: radius.md,
+    padding: 3,
+  },
+  sosSegment: { flex: 1, paddingVertical: 9, alignItems: 'center', borderRadius: radius.md - 2 },
+  sosSegmentActive: { backgroundColor: colors.white, ...elevation.sm },
+  sosSegmentText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
+  sosSegmentTextActive: { color: '#DC2626', fontWeight: '700' },
 
   /* Section Styles */
   sectionHeader: {
