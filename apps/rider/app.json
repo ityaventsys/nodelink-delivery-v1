@@ -3,6 +3,7 @@
     "name": "NodeLink Rider",
     "slug": "nodelink-rider",
     "version": "0.1.0",
+    "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-rider",
     "userInterfaceStyle": "light",
