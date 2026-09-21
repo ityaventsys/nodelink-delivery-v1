@@ -26,6 +26,12 @@ const empty = {
   dropoffLat: null,
   dropoffLng: null,
   dropoffZone: null, // e.g. "Mpape, Abuja" — best-effort, from /reverse-geocode
+  // The picked place was a whole area ("Maitama", "Wuse Zone 5"), not a street
+  // or landmark. Then dropoffDetail (street / house number / landmark, typed by
+  // the customer) is required, and dropoffLabel() folds it into the address the
+  // rider sees. See lib/addressSpecificity.js.
+  dropoffAreaOnly: false,
+  dropoffDetail: '',
   receiverPhone: '',
   packageType: '',
   packageWeightKg: '',
@@ -45,6 +51,13 @@ const empty = {
   // on confirm, never recomputed (see confirm-price.js).
   scheduledQuote: null, // { route_mins, band, rbt_mins, price_kobo, latest_arrival_at }
 };
+
+/** Address string sent to create_order() and shown to the customer: the
+ * customer's street/landmark detail (if any) in front of the picked place. */
+export function dropoffLabel(draft) {
+  const detail = (draft.dropoffDetail || '').trim();
+  return detail ? `${detail}, ${draft.dropoffAddress}` : draft.dropoffAddress;
+}
 
 export function OrderDraftProvider({ children }) {
   const [draft, setDraft] = useState(empty);

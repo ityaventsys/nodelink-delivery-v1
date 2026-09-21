@@ -152,6 +152,11 @@ Deno.serve(async (req) => {
         placeId: p.placeId,
         mainText: p.structuredFormat?.mainText?.text ?? p.text?.text ?? '',
         secondaryText: p.structuredFormat?.secondaryText?.text ?? '',
+        // Google's place types (e.g. ["sublocality_level_1","political"] for a
+        // whole neighbourhood vs ["route"] / ["establishment"]) — already in
+        // the autocomplete response, no extra call. The client uses them to
+        // tell an area pick from a street/landmark pick.
+        types: p.types ?? [],
       }));
 
     return jsonResponse({ suggestions });
@@ -194,11 +199,18 @@ Deno.serve(async (req) => {
       findComponent('administrative_area_level_1') ??
       null;
 
+    // True when the place has anything below neighbourhood level (a street,
+    // house number, building or named POI). Derived from addressComponents
+    // we already fetch — used as a fallback when autocomplete gave no types.
+    const streetLevelTypes = ['street_number', 'route', 'premise', 'subpremise', 'establishment', 'point_of_interest'];
+    const hasStreetLevel = components.some((c) => c.types?.some((t: string) => streetLevelTypes.includes(t)));
+
     return jsonResponse({
       formattedAddress: data.formattedAddress ?? null,
       latitude: data.location?.latitude ?? null,
       longitude: data.location?.longitude ?? null,
       city,
+      hasStreetLevel,
     });
   }
 

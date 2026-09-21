@@ -23,6 +23,10 @@ export default function CargoScreen() {
       dropoffCity: state.name,
       dropoffLat: state.lat,
       dropoffLng: state.lng,
+      // A state-level pick has no street to detail; clear anything left over
+      // from an earlier dropoff.js pick so it isn't prefixed to this address.
+      dropoffAreaOnly: false,
+      dropoffDetail: '',
     });
   }
 

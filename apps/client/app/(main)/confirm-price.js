@@ -4,7 +4,7 @@ import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
-import { useOrderDraft } from '../../lib/orderDraft';
+import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import { estimateDurationSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
@@ -119,7 +119,7 @@ export default function ConfirmPriceScreen() {
       p_pickup_label: draft.pickupLabel,
       p_pickup_lat: draft.pickupLat,
       p_pickup_lng: draft.pickupLng,
-      p_dropoff_label: draft.dropoffAddress,
+      p_dropoff_label: dropoffLabel(draft),
       p_dropoff_lat: draft.dropoffLat,
       p_dropoff_lng: draft.dropoffLng,
       p_receiver_phone: draft.receiverPhone,
@@ -212,7 +212,7 @@ export default function ConfirmPriceScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.routeLabel}>DROPOFF</Text>
               <Text style={styles.routeAddress} numberOfLines={2}>
-                {draft.dropoffAddress || '—'}
+                {dropoffLabel(draft) || '—'}
               </Text>
               <Text style={styles.contactMeta}>Receiver: {draft.receiverPhone || '—'}</Text>
             </View>
