@@ -107,3 +107,32 @@ export async function getRoutePolyline(originLat, originLng, destLat, destLng) {
     error: null,
   };
 }
+
+/**
+ * Google turn-by-turn route (polyline + maneuver steps) for the rider's
+ * in-app navigation. Separate proxy action from getRoutePolyline because
+ * requesting steps bills at a higher Routes tier.
+ *
+ * @returns {Promise<{ coordinates: {latitude: number, longitude: number}[], steps: Array<{maneuver: string|null, instruction: string|null, distanceMeters: number, durationSeconds: number, startLat: number|null, startLng: number|null}>, distanceMeters: number|null, durationSeconds: number|null, error: string|null }>}
+ */
+export async function getNavigationRoute(originLat, originLng, destLat, destLng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'navigation-route', originLat, originLng, destLat, destLng },
+  });
+  if (error || !data?.encodedPolyline) {
+    return {
+      coordinates: [],
+      steps: [],
+      distanceMeters: null,
+      durationSeconds: null,
+      error: error?.message ?? data?.error ?? 'Could not get navigation route',
+    };
+  }
+  return {
+    coordinates: decodePolyline(data.encodedPolyline),
+    steps: data.steps ?? [],
+    distanceMeters: data.distanceMeters ?? null,
+    durationSeconds: data.durationSeconds ?? null,
+    error: null,
+  };
+}
