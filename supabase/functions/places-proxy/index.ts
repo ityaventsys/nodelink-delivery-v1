@@ -29,6 +29,8 @@
 // per API, not one shared key with all of them enabled — same reasoning,
 // narrower scope.
 
+import { createClient } from 'jsr:@supabase/supabase-js@2';
+
 const GOOGLE_PLACES_SERVER_KEY = Deno.env.get('GOOGLE_PLACES_SERVER_KEY');
 const GOOGLE_ROUTES_SERVER_KEY = Deno.env.get('GOOGLE_ROUTES_SERVER_KEY');
 // Separate key/API from Places (New) above — reverse geocoding lives on the
@@ -36,6 +38,12 @@ const GOOGLE_ROUTES_SERVER_KEY = Deno.env.get('GOOGLE_ROUTES_SERVER_KEY');
 // isn't part of Places (New). Same narrow-scope-per-key convention as the
 // other two: restrict this one (Cloud Console) to just "Geocoding API".
 const GOOGLE_GEOCODING_SERVER_KEY = Deno.env.get('GOOGLE_GEOCODING_SERVER_KEY');
+
+// navigation-route calls one user may make per hour (see
+// 20260921000000_nav_route_rate_limit.sql). A normal leg is 1-2 calls plus a
+// few reroutes, so this only bites on a runaway client. Override with
+// `supabase secrets set NAV_ROUTE_HOURLY_LIMIT=...`.
+const NAV_ROUTE_HOURLY_LIMIT = Number(Deno.env.get('NAV_ROUTE_HOURLY_LIMIT') ?? '40');
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -47,6 +55,42 @@ function jsonResponse(body: unknown, status = 200) {
     status,
     headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
   });
+}
+
+// The platform has already verified the JWT (this function is deployed with
+// default JWT verification), so reading `sub` out of it needs no re-check.
+function userIdFromRequest(req: Request): string | null {
+  try {
+    const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+    const payloadB64 = token?.split('.')[1];
+    if (!payloadB64) return null;
+    const json = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = JSON.parse(json)?.sub;
+    return typeof sub === 'string' ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+// Fails open: if the limiter itself errors (e.g. the migration isn't applied
+// yet), let the call through rather than break rider navigation. The Cloud
+// Console quota on the Routes API is the hard backstop.
+async function withinNavRouteQuota(userId: string): Promise<boolean> {
+  try {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const { data, error } = await admin.rpc('consume_nav_route_quota', {
+      p_user_id: userId,
+      p_limit: NAV_ROUTE_HOURLY_LIMIT,
+    });
+    if (error) {
+      console.error('nav route quota check failed, allowing call', error.message);
+      return true;
+    }
+    return data !== false;
+  } catch (err) {
+    console.error('nav route quota check threw, allowing call', err);
+    return true;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -108,6 +152,11 @@ Deno.serve(async (req) => {
         placeId: p.placeId,
         mainText: p.structuredFormat?.mainText?.text ?? p.text?.text ?? '',
         secondaryText: p.structuredFormat?.secondaryText?.text ?? '',
+        // Google's place types (e.g. ["sublocality_level_1","political"] for a
+        // whole neighbourhood vs ["route"] / ["establishment"]) — already in
+        // the autocomplete response, no extra call. The client uses them to
+        // tell an area pick from a street/landmark pick.
+        types: p.types ?? [],
       }));
 
     return jsonResponse({ suggestions });
@@ -150,11 +199,18 @@ Deno.serve(async (req) => {
       findComponent('administrative_area_level_1') ??
       null;
 
+    // True when the place has anything below neighbourhood level (a street,
+    // house number, building or named POI). Derived from addressComponents
+    // we already fetch — used as a fallback when autocomplete gave no types.
+    const streetLevelTypes = ['street_number', 'route', 'premise', 'subpremise', 'establishment', 'point_of_interest'];
+    const hasStreetLevel = components.some((c) => c.types?.some((t: string) => streetLevelTypes.includes(t)));
+
     return jsonResponse({
       formattedAddress: data.formattedAddress ?? null,
       latitude: data.location?.latitude ?? null,
       longitude: data.location?.longitude ?? null,
       city,
+      hasStreetLevel,
     });
   }
 
@@ -216,6 +272,95 @@ Deno.serve(async (req) => {
       durationSeconds,
       distanceMeters: route.distanceMeters ?? null,
       encodedPolyline: route.polyline?.encodedPolyline ?? null,
+    });
+  }
+
+  // Turn-by-turn route for the rider app's in-app navigation. Kept separate
+  // from `directions` on purpose: routes.legs.steps.* is what moves Compute
+  // Routes out of the cheap Essentials tier, and pricing / track-order call
+  // `directions` far more often than a rider starts navigating.
+  if (payload.action === 'navigation-route') {
+    if (!GOOGLE_ROUTES_SERVER_KEY) {
+      console.error('Missing GOOGLE_ROUTES_SERVER_KEY secret');
+      return jsonResponse({ error: 'server not configured' }, 500);
+    }
+    const { originLat, originLng, destLat, destLng } = payload;
+    if (
+      typeof originLat !== 'number' ||
+      typeof originLng !== 'number' ||
+      typeof destLat !== 'number' ||
+      typeof destLng !== 'number'
+    ) {
+      return jsonResponse({ error: 'originLat, originLng, destLat, destLng are required numbers' }, 400);
+    }
+
+    const userId = userIdFromRequest(req);
+    if (!userId) {
+      return jsonResponse({ error: 'sign-in required' }, 401);
+    }
+    if (!(await withinNavRouteQuota(userId))) {
+      console.warn('navigation-route rate limit hit', userId);
+      return jsonResponse({ error: 'rate limited' }, 429);
+    }
+    // One line per billed call, for counting calls per user in the logs.
+    console.log('navigation-route call', userId);
+
+    const googleRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': GOOGLE_ROUTES_SERVER_KEY,
+        'X-Goog-FieldMask': [
+          'routes.duration',
+          'routes.distanceMeters',
+          'routes.polyline.encodedPolyline',
+          'routes.legs.steps.distanceMeters',
+          'routes.legs.steps.staticDuration',
+          'routes.legs.steps.startLocation',
+          'routes.legs.steps.endLocation',
+          'routes.legs.steps.navigationInstruction',
+        ].join(','),
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
+        destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
+        travelMode: 'DRIVE',
+        // Traffic-aware so the ETA and route choice match what Google Maps
+        // shows the rider (Advanced tier — see billing note above).
+        routingPreference: 'TRAFFIC_AWARE',
+        languageCode: 'en-US',
+        units: 'METRIC',
+      }),
+    });
+
+    if (!googleRes.ok) {
+      const body = await googleRes.text();
+      console.error('Routes navigation-route failed', googleRes.status, body);
+      return jsonResponse({ error: 'directions failed' }, 502);
+    }
+
+    const data = await googleRes.json();
+    const route = data.routes?.[0];
+    const durationSeconds = route?.duration ? parseInt(route.duration, 10) : null;
+
+    if (!route || durationSeconds == null || Number.isNaN(durationSeconds) || !route.polyline?.encodedPolyline) {
+      return jsonResponse({ error: 'no route found' }, 502);
+    }
+
+    const steps = (route.legs ?? []).flatMap((leg: any) => leg.steps ?? []).map((s: any) => ({
+      maneuver: s.navigationInstruction?.maneuver ?? null,
+      instruction: s.navigationInstruction?.instructions ?? null,
+      distanceMeters: s.distanceMeters ?? 0,
+      durationSeconds: s.staticDuration ? parseInt(s.staticDuration, 10) || 0 : 0,
+      startLat: s.startLocation?.latLng?.latitude ?? null,
+      startLng: s.startLocation?.latLng?.longitude ?? null,
+    }));
+
+    return jsonResponse({
+      durationSeconds,
+      distanceMeters: route.distanceMeters ?? null,
+      encodedPolyline: route.polyline.encodedPolyline,
+      steps,
     });
   }
 

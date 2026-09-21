@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
   Image,
   ActivityIndicator,
   TextInput,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ORDER_STATUS_LABELS } from '@nodelink/shared';
@@ -108,6 +109,22 @@ function pointFrom(order, prefix) {
   return lat !== null && lng !== null ? { latitude: lat, longitude: lng } : null;
 }
 
+// Every reroute is a billed Routes call, so rerouting is deliberately slow to
+// trigger and bounded:
+// - only after this many consecutive off-route fixes (one stray fix is GPS jitter)
+const OFF_ROUTE_FIXES_TO_REROUTE = 5;
+// - fixes worse than this accuracy neither count toward, nor reset, that streak
+const REROUTE_MAX_ACCURACY_METERS = 50;
+// - with a cooldown that doubles per reroute on this leg (45s, 90s, 180s...)
+const REROUTE_COOLDOWN_MS = 45000;
+const REROUTE_COOLDOWN_MAX_MS = 180000;
+// - and a hard cap per leg; after it the HUD points the rider at Google Maps
+//   instead. The counter resets once the last fetch is this old.
+const MAX_REROUTES_PER_LEG = 4;
+const REROUTE_RESET_AFTER_MS = 10 * 60 * 1000;
+// How long to wait for the first GPS fix before routing from the pickup instead.
+const NO_FIX_ROUTE_FALLBACK_MS = 10000;
+
 export default function ActiveJobScreen() {
   const params = useLocalSearchParams();
   const [state, setState] = useState(getState());
@@ -125,6 +142,7 @@ export default function ActiveJobScreen() {
   const [navigating, setNavigating] = useState(true);
   const [navSteps, setNavSteps] = useState([]);
   const [navProgress, setNavProgress] = useState(null);
+  const [routeLost, setRouteLost] = useState(false);
   const [isCameraFollowing, setIsCameraFollowing] = useState(true);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showFullAddresses, setShowFullAddresses] = useState(false);
@@ -152,8 +170,13 @@ export default function ActiveJobScreen() {
   const currentRegionRef = useRef(null);
   const prevLocationRef = useRef(null);
   const headingRef = useRef(0);
-  const navStepsRef = useRef([]);
-  const currentStepIndexRef = useRef(0);
+  const navRouteRef = useRef(null);
+  const navProgressRef = useRef(null);
+  const offRouteFixesRef = useRef(0);
+  const rerouteCountRef = useRef(0);
+  const lastRouteFetchRef = useRef(0);
+  const routeRequestRef = useRef(0);
+  const rerouteRef = useRef(null);
   const isCameraFollowingRef = useRef(true);
   const insets = useSafeAreaInsets();
 
@@ -348,12 +371,28 @@ export default function ActiveJobScreen() {
             if (routeTargetRef.current) {
               const progress = getNavigationProgress(
                 currentCoords,
-                navStepsRef.current,
-                currentStepIndexRef.current,
+                navRouteRef.current,
+                navProgressRef.current,
                 routeTargetRef.current
               );
-              currentStepIndexRef.current = progress.currentStepIndex;
+              navProgressRef.current = progress;
               setNavProgress(progress);
+
+              // Off the line for several good fixes in a row → rebuild the
+              // route from where the rider is now (see the reroute limits above).
+              if (!progress.isOffRoute) {
+                offRouteFixesRef.current = 0;
+                setRouteLost(false);
+              } else if (
+                !(currentCoords.accuracy > REROUTE_MAX_ACCURACY_METERS) &&
+                !progress.isArrived &&
+                AppState.currentState === 'active'
+              ) {
+                offRouteFixesRef.current += 1;
+                if (offRouteFixesRef.current >= OFF_ROUTE_FIXES_TO_REROUTE) {
+                  rerouteRef.current?.(currentCoords);
+                }
+              }
 
               if (progress.isArrived && currentOrderId) {
                 const stageKey = `${currentOrderId}-${statusRef.current || 'destination'}`;
@@ -390,31 +429,76 @@ export default function ActiveJobScreen() {
     };
   }, [localOrder?.id, state.activeOrder?.id, locationAttempt]);
 
-  // Fetch turn-by-turn route polyline and navigation steps
-  useEffect(() => {
-    const origin = riderLocation || pickup;
-    if (!origin || !routeTarget) return;
+  // Fetch turn-by-turn route polyline and navigation steps. Also called by the
+  // off-route handler with the rider's current position, hence the request
+  // counter: a slow response for an old origin must not overwrite a newer one.
+  const loadRoute = useCallback((origin, { force = false } = {}) => {
+    const target = routeTargetRef.current;
+    if (!origin || !target) return;
 
-    let mounted = true;
-    fetchNavRoute(origin, routeTarget).then((res) => {
-      if (!mounted) return;
+    const requestId = ++routeRequestRef.current;
+    lastRouteFetchRef.current = Date.now();
+    offRouteFixesRef.current = 0;
+
+    fetchNavRoute(origin, target, { force }).then((res) => {
+      if (requestId !== routeRequestRef.current) return;
       if (res?.coordinates?.length > 0) {
         setRouteCoordinates(res.coordinates);
         setRouteMeta({ distanceKm: res.distanceKm, durationMins: res.durationMins });
       }
-      if (res?.steps?.length > 0) {
+      if (res?.route) {
         setNavSteps(res.steps);
-        navStepsRef.current = res.steps;
-        currentStepIndexRef.current = 0;
-        const initialProgress = getNavigationProgress(origin, res.steps, 0, routeTarget);
+        navRouteRef.current = res.route;
+        navProgressRef.current = null;
+        const initialProgress = getNavigationProgress(origin, res.route, null, target);
+        navProgressRef.current = initialProgress;
         setNavProgress(initialProgress);
       }
     }).catch(() => {});
+  }, []);
 
+  rerouteRef.current = (currentCoords) => {
+    const now = Date.now();
+    if (now - lastRouteFetchRef.current > REROUTE_RESET_AFTER_MS) rerouteCountRef.current = 0;
+
+    if (rerouteCountRef.current >= MAX_REROUTES_PER_LEG) {
+      setRouteLost(true);
+      return;
+    }
+    const cooldown = Math.min(REROUTE_COOLDOWN_MS * 2 ** rerouteCountRef.current, REROUTE_COOLDOWN_MAX_MS);
+    if (now - lastRouteFetchRef.current < cooldown) return;
+
+    rerouteCountRef.current += 1;
+    loadRoute(currentCoords, { force: true });
+  };
+
+  // Initial route for this leg. Waits for the rider's first GPS fix so the
+  // route starts where they actually are (routing from the pickup instead
+  // just triggers an immediate, wasted reroute). Only if there's no fix —
+  // permission denied, or none within a few seconds — does it fall back to
+  // the pickup. fetchNavRoute serves a cached route if the rider is still on
+  // it, so reopening the screen mid-leg doesn't cost a call.
+  const hasRiderLocation = riderLocation != null;
+  useEffect(() => {
+    rerouteCountRef.current = 0;
+    setRouteLost(false);
+    if (!routeTarget) return;
+
+    if (riderLocation) {
+      loadRoute(riderLocation);
+      return () => {
+        routeRequestRef.current++;
+      };
+    }
+    const timer = setTimeout(
+      () => loadRoute(pickup),
+      locationPermissionGranted ? NO_FIX_ROUTE_FALLBACK_MS : 0
+    );
     return () => {
-      mounted = false;
+      clearTimeout(timer);
+      routeRequestRef.current++;
     };
-  }, [status, routeTarget?.latitude, routeTarget?.longitude]);
+  }, [status, routeTarget?.latitude, routeTarget?.longitude, hasRiderLocation]);
 
   // Map camera centering
   useEffect(() => {
@@ -1123,6 +1207,7 @@ export default function ActiveJobScreen() {
           remainingDistanceKm={routeMeta.distanceKm}
           remainingDurationMins={routeMeta.durationMins}
           isArrived={navProgress?.isArrived}
+          routeLost={routeLost}
           destinationLabel={targetAddress || targetLabel}
           isCameraFollowing={isCameraFollowing}
           onBack={() => router.back()}

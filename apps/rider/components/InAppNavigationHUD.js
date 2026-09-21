@@ -11,6 +11,7 @@ export function InAppNavigationHUD({
   remainingDistanceKm,
   remainingDurationMins,
   isArrived,
+  routeLost,
   destinationLabel,
   isCameraFollowing,
   onToggleCameraFollow,
@@ -83,7 +84,14 @@ export function InAppNavigationHUD({
 
         {/* Next-turn preview + hand-off to Google Maps */}
         <View style={styles.subRow}>
-          {nextStep ? (
+          {routeLost ? (
+            <View style={styles.nextStepPill}>
+              <Ionicons name="warning" size={13} color={colors.text.secondary} />
+              <Text style={styles.nextStepText} numberOfLines={1}>
+                Off route — try Google Maps
+              </Text>
+            </View>
+          ) : nextStep ? (
             <View style={styles.nextStepPill}>
               <Text style={styles.nextStepLabel}>Then</Text>
               <Ionicons

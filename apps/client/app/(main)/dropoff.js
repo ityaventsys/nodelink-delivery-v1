@@ -9,6 +9,7 @@ import Button from '../../components/Button';
 import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
 import { estimateDurationSeconds } from '../../lib/routeDuration';
@@ -169,12 +170,14 @@ export default function DropoffScreen() {
     }
   }
 
-  const applyDropoffPoint = (lat, lng, label, city) => {
+  const applyDropoffPoint = (lat, lng, label, city, areaOnly = false) => {
     patch({
       dropoffAddress: label,
       dropoffCity: city ?? '',
       dropoffLat: lat,
       dropoffLng: lng,
+      dropoffAreaOnly: areaOnly,
+      dropoffDetail: '',
       dropoffZone: null,
       quoteKobo: null,
       scheduledQuote: null,
@@ -386,7 +389,7 @@ export default function DropoffScreen() {
     setResolvingDetails(true);
     setPlacesError(null);
 
-    const { formattedAddress, latitude, longitude, city, error } = await getPlaceDetails(
+    const { formattedAddress, latitude, longitude, city, hasStreetLevel, error } = await getPlaceDetails(
       suggestion.placeId,
       sessionTokenRef.current
     );
@@ -397,7 +400,13 @@ export default function DropoffScreen() {
       return;
     }
 
-    applyDropoffPoint(latitude, longitude, formattedAddress || suggestion.mainText, city);
+    applyDropoffPoint(
+      latitude,
+      longitude,
+      formattedAddress || suggestion.mainText,
+      city,
+      isAreaLevelPlace(suggestion.types, hasStreetLevel)
+    );
     sessionTokenRef.current = newSessionToken(); // session ends once details are fetched
   }
 
@@ -409,9 +418,11 @@ export default function DropoffScreen() {
 
   // Strictly gate navigation to confirm-price: all essential fields must be
   // filled and valid. When invalid, button is disabled.
+  const needsDropoffDetail = draft.dropoffAreaOnly && !isDropoffDetailValid(draft.dropoffDetail);
   const canProceed = Boolean(
     draft.nodeId &&
     hasDropoffPoint &&
+    !needsDropoffDetail &&
     hasValidWeight &&
     !overBikeLimit &&
     !underNodeSendLimit &&
@@ -424,6 +435,7 @@ export default function DropoffScreen() {
 
   function validationMessage() {
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
+    if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
     if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
     if (underNodeSendLimit) return `NodeSend is strictly for cargo over ${CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to Bike delivery.`;
@@ -468,11 +480,11 @@ export default function DropoffScreen() {
             ? addressWasPrefilled
               ? 'Where should the rider bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
               : 'Where should the rider bring your package?'
-            : 'Search for a street, area, or landmark'}
+            : 'Search for a street, house or landmark — a whole area (like "Maitama") isn’t enough for a rider to find you'}
         </Text>
 
         <Field
-          placeholder="Search for a street, area, or landmark"
+          placeholder="Search for a street, house or landmark"
           value={query}
           onChangeText={handleQueryChange}
           editable={!resolvingDetails}
@@ -503,6 +515,25 @@ export default function DropoffScreen() {
           <View style={styles.selectedAddressCard}>
             <Ionicons name="checkmark-circle" size={16} color={colors.green} />
             <Text style={styles.chosenText} numberOfLines={2}>{draft.dropoffAddress}</Text>
+          </View>
+        ) : null}
+
+        {draft.dropoffAreaOnly && !resolvingDetails ? (
+          <View style={styles.areaWarning}>
+            <View style={styles.areaWarningHeader}>
+              <Ionicons name="warning-outline" size={16} color={colors.orange} />
+              <Text style={styles.areaWarningTitle}>That’s a whole area, not an address</Text>
+            </View>
+            <Text style={styles.areaWarningBody}>
+              The rider would only be taken to the middle of the area. Add the street, house number or a
+              nearby landmark — or search again and pick a more specific result.
+            </Text>
+            <Field
+              placeholder="e.g. 12 Gana St, opposite Shoprite"
+              value={draft.dropoffDetail}
+              onChangeText={(text) => patch({ dropoffDetail: text })}
+              autoCapitalize="sentences"
+            />
           </View>
         ) : null}
 
@@ -981,6 +1012,18 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     marginTop: 6,
   },
+  areaWarning: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: radius.md,
+    backgroundColor: colors.softOrange,
+    borderWidth: 1,
+    borderColor: colors.orange,
+    gap: 8,
+  },
+  areaWarningHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  areaWarningTitle: { color: colors.charcoal, fontSize: 13, fontWeight: '700' },
+  areaWarningBody: { color: colors.muted, fontSize: 13, lineHeight: 18 },
   chosenText: { color: colors.green, fontSize: 13, fontWeight: '600', flex: 1 },
   estimateCard: {
     backgroundColor: colors.surface,
