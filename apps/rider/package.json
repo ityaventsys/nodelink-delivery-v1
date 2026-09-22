@@ -8,7 +8,11 @@
       "reactNativeDirectoryCheck": {
         "exclude": [
           "@nodelink/shared",
-          "math-intrinsics"
+          "math-intrinsics",
+          "@eabdullazyanov/react-native-sms-user-consent",
+          "react-native-incall-manager",
+          "react-native-webrtc",
+          "expo-av"
         ]
       }
     }

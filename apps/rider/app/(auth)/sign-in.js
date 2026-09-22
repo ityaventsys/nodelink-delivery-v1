@@ -19,6 +19,7 @@ import { Field, PinField } from '../../components/Field';
 import { session } from '../../lib/session';
 import { supabase } from '../../lib/supabaseClient';
 import { registerForPushNotificationsAsync } from '../../lib/notifications';
+import { RIDER_POLICY_VERSION } from '../../constants/policy';
 
 export default function SignIn() {
   const [phone, setPhone] = useState('');
@@ -122,21 +123,44 @@ export default function SignIn() {
         riderInfo.first_name ||
         'Rider Partner';
 
+      // Policy acceptance is durable server-side (riders.policy_agreed_version,
+      // written by policy.js) but local session storage isn't — expo-secure-store
+      // is Keystore-backed on Android and gets wiped on every uninstall, which a
+      // fresh dev/rebuild install almost always is, forcing a re-sign-in right
+      // here. Check what this rider has actually already agreed to instead of
+      // unconditionally clearing it, so a real re-sign-in on an unchanged policy
+      // doesn't re-prompt them.
+      let acceptedPolicyVersion = null;
+      if (resolvedRiderId) {
+        try {
+          const { data: riderRow } = await supabase
+            .from('riders')
+            .select('policy_agreed_version')
+            .eq('id', resolvedRiderId)
+            .maybeSingle();
+          acceptedPolicyVersion = riderRow?.policy_agreed_version || null;
+        } catch (err) {
+          console.warn('[SignIn] Could not check policy agreement status:', err?.message);
+        }
+      }
+
       await session.set({
         accountId: riderInfo.account_id || resolvedRiderId,
         riderId: resolvedRiderId,
         phone: riderInfo.whatsapp_phone || riderInfo.phone || canonicalPhone,
         name: riderName,
         approved: true,
-        acceptedPolicyVersion: null, // Always present policy agreement on sign-in
+        acceptedPolicyVersion,
       });
 
       if (resolvedRiderId) {
         registerForPushNotificationsAsync(resolvedRiderId).catch(() => {});
       }
 
-      // Route to policy screen
-      router.replace('/(auth)/policy');
+      // Only the current policy version counts as accepted — an older
+      // acceptance (or none) still routes through the policy screen, but a
+      // matching one skips straight to dispatch.
+      router.replace(acceptedPolicyVersion === RIDER_POLICY_VERSION ? '/(main)' : '/(auth)/policy');
     } catch (err) {
       console.warn('[SignIn] exception:', err?.message);
       setError(err?.message || 'Unable to sign in. Please check your connection.');
