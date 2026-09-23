@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { supabase } from './supabaseClient';
 import { session } from './session';
 import { presenceStore } from './presenceStore';
@@ -74,4 +75,14 @@ export async function forceSignOut() {
   await supabase.auth.signOut().catch(() => {});
   await presenceStore.clear().catch(() => {});
   await session.clear();
+}
+
+/**
+ * rider-auth answers 401 `{ code: "unauthenticated" }` when the session token
+ * it received is missing/expired (portal 2026-09-23 lockdown). Callers that
+ * invoke it should route here instead of surfacing the raw 401 as an error.
+ */
+export async function handleUnauthenticated() {
+  await forceSignOut();
+  router.replace('/(auth)/welcome');
 }

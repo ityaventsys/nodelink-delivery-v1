@@ -23,8 +23,8 @@ import { supabase } from '../../lib/supabaseClient';
 const RESEND_SECONDS = 30;
 
 export default function ResetPinOtp() {
-  const { accountId, phone, codeHint } = useLocalSearchParams();
-  const [code, setCode] = useState(codeHint || '');
+  const { accountId, phone } = useLocalSearchParams();
+  const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_SECONDS);
@@ -61,71 +61,46 @@ export default function ResetPinOtp() {
     setError('');
 
     try {
-      // 1. Primary: Verify OTP via rider-auth Edge Function
-      try {
-        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
-          body: {
-            action: 'verify_reset_otp',
-            account_id: accountId,
-            phone,
-            code: code.trim(),
-          },
-        });
-
-        if (!edgeErr && edgeData?.ok) {
-          router.push({
-            pathname: '/(auth)/new-pin',
-            params: {
-              accountId,
-              phone,
-            },
-          });
-          return;
-        }
-
-        if (edgeData?.error) {
-          setError(edgeData.error);
-          return;
-        }
-      } catch (_) {
-        // Fall back to direct RPC below
-      }
-
-      // 2. Direct verify_phone_otp RPC fallback
-      let codeHash = code;
-      try {
-        const msgBuffer = new TextEncoder().encode(code);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        codeHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      } catch (_) {}
-
-      const { error: verifyErr } = await supabase.rpc('verify_phone_otp', {
-        p_account_id: accountId,
-        p_code_hash: codeHash,
+      // verify_reset_otp is the only path now — verify_phone_otp was revoked
+      // from the app (portal 2026-09-23 lockdown), so a wrong/expired code
+      // can only be reported by the edge function itself.
+      const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'verify_reset_otp',
+          account_id: accountId,
+          phone,
+          code: code.trim(),
+        },
       });
 
-      if (verifyErr && !__DEV__) {
-        const nextFailed = failedAttempts + 1;
-        if (nextFailed >= 5) {
-          setFailedAttempts(0);
-          setLockoutCooldown(60);
-          setError('Too many failed attempts. Security lockout active for 60 seconds.');
-        } else {
-          setFailedAttempts(nextFailed);
-          const remaining = 5 - nextFailed;
-          setError(`${verifyErr.message || 'Verification code invalid.'} (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`);
-        }
+      if (!edgeErr && edgeData?.ok) {
+        router.push({
+          pathname: '/(auth)/new-pin',
+          params: {
+            accountId,
+            phone,
+          },
+        });
         return;
       }
 
-      router.push({
-        pathname: '/(auth)/new-pin',
-        params: {
-          accountId,
-          phone,
-        },
-      });
+      let message = edgeData?.error;
+      if (!message && edgeErr?.context?.json) {
+        const body = await edgeErr.context.json().catch(() => null);
+        message = body?.error;
+      }
+      message = message || 'Verification code invalid.';
+
+      const nextFailed = failedAttempts + 1;
+      if (nextFailed >= 5) {
+        setFailedAttempts(0);
+        setLockoutCooldown(60);
+        setError('Too many failed attempts. Security lockout active for 60 seconds.');
+      } else {
+        setFailedAttempts(nextFailed);
+        const remaining = 5 - nextFailed;
+        setError(`${message} (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`);
+      }
     } catch (err) {
       setError(err?.message || 'Verification failed. Please try again.');
     } finally {
@@ -140,8 +115,9 @@ export default function ResetPinOtp() {
     setResent('');
 
     try {
-      // 1. Primary: Resend via rider-auth Edge Function
-      const { data: edgeData } = await supabase.functions.invoke('rider-auth', {
+      // forgot_pin is the only resend path now — request_phone_otp was
+      // revoked from the app (portal 2026-09-23 lockdown).
+      const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
         body: {
           action: 'forgot_pin',
           phone,
@@ -152,36 +128,15 @@ export default function ResetPinOtp() {
         setResent('A new verification code has been dispatched.');
         setCooldown(RESEND_SECONDS);
         setSmsListenKey((k) => k + 1);
-        if (__DEV__ && edgeData.dev_code) {
-          setCode(edgeData.dev_code);
-        }
         return;
       }
 
-      // 2. Direct RPC fallback
-      const newCode = String(Math.floor(100000 + Math.random() * 900000));
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-
-      let codeHash = newCode;
-      try {
-        const msgBuffer = new TextEncoder().encode(newCode);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        codeHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      } catch (_) {}
-
-      await supabase.rpc('request_phone_otp', {
-        p_account_id: accountId,
-        p_code_hash: codeHash,
-        p_expires_at: expiresAt,
-      }).catch(() => {});
-
-      setResent('A new verification code has been dispatched.');
-      setCooldown(RESEND_SECONDS);
-      setSmsListenKey((k) => k + 1);
-      if (__DEV__) {
-        setCode(newCode);
+      let message = edgeData?.error;
+      if (!message && edgeErr?.context?.json) {
+        const body = await edgeErr.context.json().catch(() => null);
+        message = body?.error;
       }
+      setError(message || 'Could not resend code. Please try again shortly.');
     } catch (err) {
       setError('Could not resend code. Please try again shortly.');
     } finally {

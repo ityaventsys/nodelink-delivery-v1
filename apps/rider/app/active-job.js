@@ -1401,18 +1401,6 @@ export default function ActiveJobScreen() {
                 <Text style={styles.earningSub}>Rider Earning</Text>
                 <Text style={styles.earningAmount}>{formatNaira(rawEarning)}</Text>
               </View>
-              <Pressable
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setIsJobCardMinimized(true);
-                }}
-                style={({ pressed }) => [styles.minimizeCardBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="Minimize card to see full map"
-                hitSlop={8}
-              >
-                <Ionicons name="chevron-down" size={18} color="#64748B" />
-              </Pressable>
             </View>
           </View>
 
@@ -1696,6 +1684,21 @@ export default function ActiveJobScreen() {
               </View>
             )}
           </View>
+
+          {/* Minimize control moved to bottom of card so it can't be covered by the floating SOS button */}
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setIsJobCardMinimized(true);
+            }}
+            style={({ pressed }) => [styles.bottomMinimizeBtn, pressed && styles.btnPressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Minimize card to see full map"
+            hitSlop={8}
+          >
+            <Ionicons name="chevron-down" size={16} color="#64748B" />
+            <Text style={styles.bottomMinimizeBtnText}>Minimize</Text>
+          </Pressable>
         </View>
         )}
       </View>
@@ -2205,13 +2208,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  minimizeCardBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#F1F5F9',
+  bottomMinimizeBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    marginTop: 10,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+  },
+  bottomMinimizeBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#64748B',
   },
   cardDragHandleArea: {
     width: '100%',

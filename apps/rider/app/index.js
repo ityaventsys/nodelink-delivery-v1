@@ -15,6 +15,7 @@ import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
 import { onboardingStore } from '../lib/onboardingStore';
 import { routeForStep } from '../lib/onboarding/steps';
+import { RIDER_POLICY_VERSION } from '../constants/policy';
 import { BrandText } from '../components/BrandText';
 import { DotLoader } from '../components/DotLoader';
 
@@ -38,7 +39,11 @@ export default function Splash() {
 
       if (sess) {
         ensureRiderSession().catch(() => {});
-        if (sess.acceptedPolicyVersion) {
+        // Strict version match, not mere presence — so a real policy content
+        // bump (RIDER_POLICY_VERSION) re-prompts a rider who agreed to an
+        // older version, instead of any past acceptance silently covering
+        // every future version forever.
+        if (sess.acceptedPolicyVersion === RIDER_POLICY_VERSION) {
           router.replace('/(main)');
         } else {
           router.replace('/(auth)/policy');

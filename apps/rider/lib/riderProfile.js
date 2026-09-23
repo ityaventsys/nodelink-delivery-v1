@@ -1,33 +1,22 @@
 import { session } from './session';
 import { supabase } from './supabaseClient';
-import { ensureRiderSession } from './authSession';
-
-const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://kkwixixyzoywomnlbijm.supabase.co';
-const ANON_KEY =
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtrd2l4aXh5em95d29tbmxiaWptIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3NTAwNjUsImV4cCI6MjEwMzMyNjA2NX0.wSdUVZgwWVN_2USvFdiuZSrlZveujeXG1QzfCaYt6Cg';
+import { ensureRiderSession, handleUnauthenticated } from './authSession';
 
 /**
- * Invokes the rider-auth Edge Function securely.
+ * Invokes the rider-auth Edge Function securely, using the rider's own
+ * session token (portal 2026-09-23 lockdown made the anon key insufficient).
  */
 async function callRiderAuthApi(payload) {
-  const url = `${SUPABASE_URL}/functions/v1/rider-auth`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: ANON_KEY,
-      Authorization: `Bearer ${ANON_KEY}`,
-    },
-    body: JSON.stringify(payload),
-  });
+  const { data, error } = await supabase.functions.invoke('rider-auth', { body: payload });
 
-  if (!res.ok) {
-    const errorBody = await res.json().catch(() => ({}));
-    throw new Error(errorBody.error || `Server responded with status ${res.status}`);
+  if (error) {
+    if (error.context?.status === 401) {
+      handleUnauthenticated().catch(() => {});
+    }
+    throw new Error(error.message || 'Server request failed.');
   }
 
-  return res.json();
+  return data;
 }
 
 /**

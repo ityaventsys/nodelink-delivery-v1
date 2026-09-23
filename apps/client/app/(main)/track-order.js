@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder, Share, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import ViewShot from 'react-native-view-shot';
+import * as Sharing from 'expo-sharing';
 import {
   ORDER_STATUSES,
   TERMINAL_ORDER_STATUSES,
   ORDER_STATUS_LABELS,
   isActiveDelivery,
   looksLikePhoneNumber,
+  toNgPhone,
 } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
@@ -19,7 +22,8 @@ import { getRoutePolyline } from '../../lib/placesProxy';
 import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
 import { updateReceiverPhone } from '../../lib/orderReceiverPhone';
-import { orderLabel, formatCreated } from '../../lib/orderFormatting';
+import { getOrderTrackingLink } from '../../lib/orderTracking';
+import { orderLabel, orderNumber, formatCreated, formatTimeAgo, formatDateTime } from '../../lib/orderFormatting';
 import { fetchAssignedRider } from '../../lib/calls';
 import { onNetworkRestored } from '../../lib/network';
 import { useToast } from '../../lib/toast';
@@ -125,11 +129,161 @@ export default function TrackOrderScreen() {
   const [selectedId, setSelectedId] = useState(initialOrderId ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
   // Bottom sheet: half-height by default, collapses to a compact pill so the
-  // full-screen map is unobstructed (mirrors the rider home job card).
+  // full-screen map is unobstructed (mirrors the rider home job card), and
+  // now drags open to a near-full-screen view for reading everything at once.
   const [sheetMinimized, setSheetMinimized] = useState(false);
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const sheetMaxHeight = Math.round(windowHeight * 0.5);
+  // Leaves a sliver of the map visible at the top so a fully-dragged-up sheet
+  // still reads as a sheet, not a whole new screen.
+  const sheetFullHeight = Math.round(windowHeight - insets.top - 16);
+
+  // Animated height driving the drag gesture. A ref mirrors the live value
+  // (via addListener) so the PanResponder handlers — created once — can read
+  // "where is the sheet right now" without going through React state.
+  const sheetHeightAnim = useRef(new Animated.Value(sheetMaxHeight)).current;
+  const sheetHeightValue = useRef(sheetMaxHeight);
+  const dragStartHeight = useRef(sheetMaxHeight);
+  // Bounds refetched every render (cheap) so orientation/window changes don't
+  // leave the gesture handlers reading stale sizes from the first render.
+  const sheetBounds = useRef({ min: sheetMaxHeight * 0.65, max: sheetFullHeight, def: sheetMaxHeight });
+  sheetBounds.current = { min: sheetMaxHeight * 0.65, max: sheetFullHeight, def: sheetMaxHeight };
+
+  useEffect(() => {
+    const id = sheetHeightAnim.addListener(({ value }) => {
+      sheetHeightValue.current = value;
+    });
+    return () => sheetHeightAnim.removeListener(id);
+  }, [sheetHeightAnim]);
+
+  const snapSheetTo = useCallback(
+    (height) => {
+      Animated.spring(sheetHeightAnim, {
+        toValue: height,
+        useNativeDriver: false,
+        bounciness: 4,
+        speed: 14,
+      }).start();
+    },
+    [sheetHeightAnim]
+  );
+
+  // Drag the handle up for full screen, down to shrink, or tap it (no real
+  // movement) to collapse to the compact pill — same gesture area the
+  // minimize button already used, now drag-aware too.
+  const sheetPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_evt, gesture) => Math.abs(gesture.dy) > 4,
+      onPanResponderGrant: () => {
+        dragStartHeight.current = sheetHeightValue.current;
+        sheetHeightAnim.stopAnimation();
+      },
+      onPanResponderMove: (_evt, gesture) => {
+        const { min, max } = sheetBounds.current;
+        const next = dragStartHeight.current - gesture.dy;
+        sheetHeightAnim.setValue(Math.min(Math.max(next, min), max));
+      },
+      onPanResponderRelease: (_evt, gesture) => {
+        const { min, max, def } = sheetBounds.current;
+        const moved = Math.abs(gesture.dy) > 6 || Math.abs(gesture.vy) > 0.15;
+        if (!moved) {
+          // A tap, not a drag — same behavior as the old minimize button.
+          Haptics.selectionAsync().catch(() => {});
+          setSheetMinimized(true);
+          snapSheetTo(def);
+          return;
+        }
+        Haptics.selectionAsync().catch(() => {});
+        const current = sheetHeightValue.current;
+        const midpoint = (def + max) / 2;
+        if (gesture.vy < -0.4 || current > midpoint) {
+          snapSheetTo(max);
+        } else if (gesture.vy > 0.4 || current < def * 0.8) {
+          setSheetMinimized(true);
+          snapSheetTo(def);
+        } else {
+          snapSheetTo(def);
+        }
+      },
+    })
+  ).current;
+
+  // Snapshot/share — captures the order details card as a PNG and hands it
+  // to the OS share sheet (expo-sharing, not the RN Share API, since
+  // Android's Share only reliably passes text — image files need a
+  // FileProvider-backed share intent, which Sharing.shareAsync handles).
+  const detailsCardShotRef = useRef(null);
+  const [snapshotting, setSnapshotting] = useState(false);
+
+  async function shareOrderDetailsSnapshot() {
+    if (!detailsCardShotRef.current || snapshotting) return;
+    setSnapshotting(true);
+    try {
+      const uri = await detailsCardShotRef.current.capture();
+      const available = await Sharing.isAvailableAsync();
+      if (!available) {
+        showToast('Sharing is not available on this device');
+        return;
+      }
+      await Sharing.shareAsync(uri, {
+        mimeType: 'image/png',
+        dialogTitle: 'Share order details',
+      });
+    } catch {
+      showToast('Could not capture order details');
+    } finally {
+      setSnapshotting(false);
+    }
+  }
+
+  // Public tracking link (PORTAL_SPEC_order_tracking_link.md) — a web page
+  // for the sender/receiver who don't have the app. Cached per order id
+  // since the token doesn't change once minted.
+  const [trackingLinks, setTrackingLinks] = useState({});
+  const [sharingTrackingLink, setSharingTrackingLink] = useState(false);
+
+  async function resolveTrackingLink(order) {
+    if (trackingLinks[order.id]) return trackingLinks[order.id];
+    const url = await getOrderTrackingLink(order.id);
+    if (url) setTrackingLinks((prev) => ({ ...prev, [order.id]: url }));
+    return url;
+  }
+
+  async function shareTrackingLink() {
+    if (!selected?.id || sharingTrackingLink) return;
+    setSharingTrackingLink(true);
+    try {
+      const url = await resolveTrackingLink(selected);
+      if (!url) throw new Error('Tracking link is not available yet.');
+      await Share.share({
+        message: `Track your NodeLink delivery ${orderNumber(selected)} live here: ${url}`,
+      });
+    } catch (err) {
+      Alert.alert('Could not share tracking link', err?.message || 'Please try again.');
+    } finally {
+      setSharingTrackingLink(false);
+    }
+  }
+
+  async function sendTrackingLinkToReceiver() {
+    if (!selected?.id || !selected?.receiver_phone || sharingTrackingLink) return;
+    setSharingTrackingLink(true);
+    try {
+      const url = await resolveTrackingLink(selected);
+      if (!url) throw new Error('Tracking link is not available yet.');
+      const receiver234 = toNgPhone(selected.receiver_phone);
+      const text = encodeURIComponent(
+        `Your package is on its way with NodeLink (${orderNumber(selected)}). Track it live: ${url}`
+      );
+      await Linking.openURL(`https://wa.me/${receiver234}?text=${text}`);
+    } catch (err) {
+      Alert.alert('Could not open WhatsApp', err?.message || 'Please try again.');
+    } finally {
+      setSharingTrackingLink(false);
+    }
+  }
 
   const [routeCoords, setRouteCoords] = useState([]);
   const [routeIsFallback, setRouteIsFallback] = useState(false);
@@ -399,6 +553,15 @@ export default function TrackOrderScreen() {
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
 
+  // Tracking link stays offered from creation until 7 days after the order
+  // finishes — matches the page's own expiry (PORTAL_SPEC_order_tracking_link.md).
+  // updated_at is the finished-at proxy for a terminal order (no dedicated
+  // delivered_at column — see the comment near the banner's "Delivered" line).
+  const canShareTracking =
+    !!selected &&
+    (!isTerminal ||
+      (selected.updated_at && Date.now() - new Date(selected.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000));
+
   // Retry rider matching while the order sits unassigned. match_rider_to_order
   // is otherwise only ever called once, right after create_order succeeds
   // (confirm-price.js) — if no rider was checked in at that exact moment,
@@ -600,6 +763,7 @@ export default function TrackOrderScreen() {
                   </Text>
                   <Text style={styles.pickerRowSub}>
                     {ORDER_STATUS_LABELS[order.status] ?? order.status}
+                    {order.created_at ? ` · ${formatTimeAgo(order.created_at)}` : ''}
                   </Text>
                 </Pressable>
               ))}
@@ -715,10 +879,10 @@ export default function TrackOrderScreen() {
         ) : null}
       </View>
 
-      <View
+      <Animated.View
         style={[
           styles.sheetContainer,
-          sheetMinimized ? styles.sheetContainerMin : { maxHeight: sheetMaxHeight },
+          sheetMinimized ? styles.sheetContainerMin : { height: sheetHeightAnim },
           { paddingBottom: Math.max(insets.bottom, 12) },
         ]}
       >
@@ -728,6 +892,7 @@ export default function TrackOrderScreen() {
           onPress={() => {
             Haptics.selectionAsync().catch(() => {});
             setSheetMinimized(false);
+            sheetHeightAnim.setValue(sheetMaxHeight);
           }}
           accessibilityRole="button"
           accessibilityLabel="Expand order details"
@@ -759,20 +924,17 @@ export default function TrackOrderScreen() {
         </Pressable>
       ) : (
       <>
-      <Pressable
-        onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
-            setSheetMinimized(true);
-          }}
+      <View
+        {...sheetPanResponder.panHandlers}
         style={styles.sheetHandleArea}
-        accessibilityRole="button"
-        accessibilityLabel="Minimize order details to see full map"
+        accessibilityRole="adjustable"
+        accessibilityLabel="Drag to resize order details, or tap to minimize"
       >
         <View style={styles.sheetHandle} />
         <View style={styles.minimizeBtn}>
           <Ionicons name="chevron-down" size={18} color="#64748B" />
         </View>
-      </Pressable>
+      </View>
       <ScrollView
         style={styles.sheet}
         contentContainerStyle={styles.sheetContent}
@@ -816,8 +978,49 @@ export default function TrackOrderScreen() {
             {selected?.created_at ? (
               <Text style={styles.bannerSub}>Placed {formatCreated(selected.created_at)}</Text>
             ) : null}
+            {/* No dedicated delivered_at column — updated_at is the finished-at
+                proxy once an order is terminal (see order-history.js / DEVELOPMENT.md). */}
+            {status === 'delivered' && selected?.updated_at ? (
+              <Text style={styles.bannerSub}>
+                Delivered {formatTimeAgo(selected.updated_at)} · {formatCreated(selected.updated_at)}
+              </Text>
+            ) : null}
           </View>
         </View>
+
+        {/* Public tracking page — for the sender/receiver without the app.
+            No order details, phone numbers or price on that page, just
+            status + live rider position while they hold the parcel. */}
+        {canShareTracking ? (
+          <View style={styles.trackingLinkRow}>
+            <Pressable
+              style={styles.trackingLinkBtn}
+              onPress={shareTrackingLink}
+              disabled={sharingTrackingLink}
+              accessibilityRole="button"
+              accessibilityLabel="Share tracking link"
+            >
+              {sharingTrackingLink ? (
+                <ActivityIndicator size="small" color="#16A34A" />
+              ) : (
+                <Ionicons name="link-outline" size={16} color="#16A34A" />
+              )}
+              <Text style={styles.trackingLinkBtnText}>Share tracking link</Text>
+            </Pressable>
+            {selected?.receiver_phone ? (
+              <Pressable
+                style={styles.trackingLinkWaBtn}
+                onPress={sendTrackingLinkToReceiver}
+                disabled={sharingTrackingLink}
+                accessibilityRole="button"
+                accessibilityLabel="Send tracking link to receiver on WhatsApp"
+                hitSlop={8}
+              >
+                <Ionicons name="logo-whatsapp" size={20} color="#16A34A" />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
         {selected?.payment_method === 'cash' && !isTerminal ? (
@@ -967,109 +1170,59 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
-        {/* Receiver phone */}
-        {selected && !isTerminal ? (
-          <View style={styles.phoneCard}>
-            <View style={styles.phoneRow}>
-              <View style={styles.cardHeaderLeft}>
-                <Ionicons name="person-outline" size={16} color={colors.muted} />
-                <Text style={styles.phoneLabel}>Receiver phone</Text>
-              </View>
-              {editingPhoneId !== selected.id ? (
-                <Pressable onPress={() => startEditPhone(selected)} hitSlop={8} style={styles.editBtn}>
-                  <Text style={styles.editBtnText}>Edit</Text>
-                </Pressable>
-              ) : null}
-            </View>
-            {editingPhoneId === selected.id ? (
-              <View style={{ marginTop: 10 }}>
-                <Field
-                  placeholder="0802 000 0000"
-                  keyboardType="phone-pad"
-                  value={phoneDraft}
-                  onChangeText={setPhoneDraft}
-                  editable={!savingPhone}
-                />
-                {phoneError ? <Text style={styles.pinTextError}>{phoneError}</Text> : null}
-                <View style={styles.phoneActions}>
-                  <Pressable onPress={() => setEditingPhoneId(null)} disabled={savingPhone} hitSlop={8}>
-                    <Text style={styles.phoneCancelText}>Cancel</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => saveReceiverPhone(selected.id)}
-                    disabled={savingPhone || !looksLikePhoneNumber(phoneDraft)}
-                    hitSlop={8}
-                    style={styles.saveBtn}
-                  >
-                    {savingPhone ? (
-                      <ActivityIndicator size="small" color={colors.white} />
-                    ) : (
-                      <Text style={styles.saveBtnText}>Save</Text>
-                    )}
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
-              <Text style={styles.phoneValue}>{selected.receiver_phone || '—'}</Text>
-            )}
-          </View>
-        ) : null}
-
-        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
-
-        {/* Pickup Verification Photo Card */}
-        {selected && (photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status)) ? (
-          <View style={styles.photoCard}>
-            <View style={styles.photoHeader}>
-              <View style={styles.photoIconBadge}>
-                <Ionicons name="camera-outline" size={18} color={colors.green} />
-              </View>
-              <View style={styles.photoHeaderTextCol}>
-                <Text style={styles.photoTitle}>Pickup Verification Photo</Text>
-                <Text style={styles.photoSubtitle}>
-                  {pickupPhotoUrl
-                    ? 'Captured and verified by courier at pickup'
-                    : 'Physical inspection completed at pickup'}
-                </Text>
-              </View>
-              <View style={styles.verifiedCheckBadge}>
-                <Ionicons name="checkmark-circle" size={22} color="#16A34A" />
-              </View>
-            </View>
-
-            {loadingPhoto ? (
-              <View style={styles.photoLoadingBox}>
-                <ActivityIndicator size="small" color={colors.green} />
-                <Text style={styles.photoLoadingText}>Loading verified photo…</Text>
-              </View>
-            ) : pickupPhotoUrl ? (
-              <View style={styles.photoFrame}>
-                <Image
-                  source={{ uri: pickupPhotoUrl }}
-                  style={styles.photoImage}
-                  resizeMode="cover"
-                />
-              </View>
-            ) : (
-              <View style={styles.photoFallbackBox}>
-                <Ionicons name="shield-checkmark" size={20} color={colors.green} />
-                <Text style={styles.photoFallbackText}>
-                  Package verified and secured by courier upon pickup.
-                </Text>
-              </View>
-            )}
-          </View>
-        ) : null}
-
-        {/* Order Details Card */}
+        {/* Order Details Card — also holds receiver phone + pickup photo now,
+            so the one snapshot/share button captures a full proof-of-order:
+            what was sent, where, to whom, and photo evidence it was picked up. */}
         {selected ? (
+          <ViewShot
+            ref={detailsCardShotRef}
+            options={{ format: 'png', quality: 0.92, backgroundColor: colors.surface }}
+          >
           <View style={styles.detailsCard}>
             <View style={styles.detailsHeader}>
               <Ionicons name="receipt-outline" size={16} color={colors.muted} />
               <Text style={styles.detailsHeaderTitle}>ORDER DETAILS</Text>
+              <StatusPill
+                label={ORDER_STATUS_LABELS[status] || status}
+                variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
+                pulse={!isTerminal && status !== 'delivered'}
+                size="sm"
+              />
+              <Pressable
+                onPress={shareOrderDetailsSnapshot}
+                disabled={snapshotting}
+                hitSlop={8}
+                style={styles.snapshotBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Share a snapshot of order details"
+              >
+                {snapshotting ? (
+                  <ActivityIndicator size="small" color={colors.muted} />
+                ) : (
+                  <Ionicons name="share-social-outline" size={16} color={colors.muted} />
+                )}
+              </Pressable>
             </View>
+            {/* Stamped fresh on every render — reassures whoever the customer
+                shares this snapshot with that it reflects the current state,
+                not a stale screenshot from earlier in the delivery. */}
+            <Text style={styles.detailsTimestamp}>
+              Generated {formatDateTime(new Date())}
+            </Text>
 
             <View style={styles.detailsGrid}>
+              <View style={styles.detailsRow}>
+                <Text style={styles.detailsLabel}>Order Number</Text>
+                <Text style={styles.detailsValue}>{orderNumber(selected)}</Text>
+              </View>
+
+              {selected.created_at ? (
+                <View style={styles.detailsRow}>
+                  <Text style={styles.detailsLabel}>Order Created</Text>
+                  <Text style={styles.detailsValue}>{formatCreated(selected.created_at)}</Text>
+                </View>
+              ) : null}
+
               <View style={styles.detailsRow}>
                 <Text style={styles.detailsLabel}>Fleet</Text>
                 <View style={styles.detailsFleetPill}>
@@ -1149,8 +1302,102 @@ export default function TrackOrderScreen() {
                 </View>
               </View>
             </View>
+
+            {/* Receiver phone — shown even once terminal (proof of who the
+                order went to); only editable before then. */}
+            <View style={styles.detailsSection}>
+              <View style={styles.phoneRow}>
+                <View style={styles.cardHeaderLeft}>
+                  <Ionicons name="person-outline" size={16} color={colors.muted} />
+                  <Text style={styles.phoneLabel}>Receiver phone</Text>
+                </View>
+                {!isTerminal && editingPhoneId !== selected.id ? (
+                  <Pressable onPress={() => startEditPhone(selected)} hitSlop={8} style={styles.editBtn}>
+                    <Text style={styles.editBtnText}>Edit</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {!isTerminal && editingPhoneId === selected.id ? (
+                <View style={{ marginTop: 10 }}>
+                  <Field
+                    placeholder="0802 000 0000"
+                    keyboardType="phone-pad"
+                    value={phoneDraft}
+                    onChangeText={setPhoneDraft}
+                    editable={!savingPhone}
+                  />
+                  {phoneError ? <Text style={styles.pinTextError}>{phoneError}</Text> : null}
+                  <View style={styles.phoneActions}>
+                    <Pressable onPress={() => setEditingPhoneId(null)} disabled={savingPhone} hitSlop={8}>
+                      <Text style={styles.phoneCancelText}>Cancel</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => saveReceiverPhone(selected.id)}
+                      disabled={savingPhone || !looksLikePhoneNumber(phoneDraft)}
+                      hitSlop={8}
+                      style={styles.saveBtn}
+                    >
+                      {savingPhone ? (
+                        <ActivityIndicator size="small" color={colors.white} />
+                      ) : (
+                        <Text style={styles.saveBtnText}>Save</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Text style={styles.phoneValue}>{selected.receiver_phone || '—'}</Text>
+              )}
+            </View>
+
+            {/* Pickup verification photo — proof the package was collected. */}
+            {photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status) ? (
+              <View style={styles.detailsSection}>
+                <View style={styles.photoHeader}>
+                  <View style={styles.photoIconBadge}>
+                    <Ionicons name="camera-outline" size={18} color={colors.green} />
+                  </View>
+                  <View style={styles.photoHeaderTextCol}>
+                    <Text style={styles.photoTitle}>Pickup Verification Photo</Text>
+                    <Text style={styles.photoSubtitle}>
+                      {pickupPhotoUrl
+                        ? 'Captured and verified by courier at pickup'
+                        : 'Physical inspection completed at pickup'}
+                    </Text>
+                  </View>
+                  <View style={styles.verifiedCheckBadge}>
+                    <Ionicons name="checkmark-circle" size={22} color="#16A34A" />
+                  </View>
+                </View>
+
+                {loadingPhoto ? (
+                  <View style={styles.photoLoadingBox}>
+                    <ActivityIndicator size="small" color={colors.green} />
+                    <Text style={styles.photoLoadingText}>Loading verified photo…</Text>
+                  </View>
+                ) : pickupPhotoUrl ? (
+                  <View style={styles.photoFrame}>
+                    <Image
+                      source={{ uri: pickupPhotoUrl }}
+                      style={styles.photoImage}
+                      resizeMode="cover"
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.photoFallbackBox}>
+                    <Ionicons name="shield-checkmark" size={20} color={colors.green} />
+                    <Text style={styles.photoFallbackText}>
+                      Package verified and secured by courier upon pickup.
+                    </Text>
+                  </View>
+                )}
+              </View>
+            ) : null}
           </View>
+          </ViewShot>
         ) : null}
+
+        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
 
         {selected && isTerminal ? (
           <View style={styles.terminalCard}>
@@ -1261,7 +1508,7 @@ export default function TrackOrderScreen() {
       </ScrollView>
       </>
       )}
-      </View>
+      </Animated.View>
     </View>
   );
 }
@@ -1700,18 +1947,36 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   cancelBtnText: { color: colors.danger, fontSize: 13, fontWeight: '700' },
-  phoneCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    padding: 16,
+  trackingLinkRow: {
+    flexDirection: 'row',
+    gap: 8,
     marginBottom: 14,
+  },
+  trackingLinkBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
+    paddingVertical: 10,
     borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: '#0F172A',
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 1,
+    borderColor: '#86EFAC',
+  },
+  trackingLinkBtnText: {
+    color: '#16A34A',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  trackingLinkWaBtn: {
+    width: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
   },
   cardHeaderLeft: {
     flexDirection: 'row',
@@ -1745,18 +2010,13 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   saveBtnText: { color: colors.white, fontSize: 13, fontWeight: '700' },
-  photoCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    padding: 16,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: '#0F172A',
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 1,
+  // Shared by the receiver-phone and pickup-photo blocks now embedded inside
+  // detailsCard — a top divider instead of each being its own card.
+  detailsSection: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
   },
   photoHeader: {
     flexDirection: 'row',
@@ -1847,14 +2107,29 @@ const styles = StyleSheet.create({
   detailsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 14,
+    gap: 8,
+    marginBottom: 4,
   },
   detailsHeaderTitle: {
+    flex: 1,
     fontSize: 11,
     fontWeight: '700',
     color: colors.muted,
     letterSpacing: 0.8,
+  },
+  detailsTimestamp: {
+    fontSize: 11,
+    color: colors.subtle,
+    fontWeight: '500',
+    marginBottom: 14,
+  },
+  snapshotBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.softGray,
   },
   detailsGrid: {
     gap: 10,

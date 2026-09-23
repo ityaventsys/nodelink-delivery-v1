@@ -55,7 +55,10 @@ export default function NewPin() {
         // Fall through to edge function fallback
       }
 
-      // 2. Fallback path: Use rider-auth Edge Function
+      // 2. set_new_pin — requires verify_reset_otp to have succeeded for this
+      // account_id in the last 15 minutes (portal 2026-09-23 lockdown); the
+      // verification is single-use. There's no direct-RPC fallback anymore,
+      // since set_rider_pin was revoked from the app.
       const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
         body: {
           action: 'set_new_pin',
@@ -73,37 +76,12 @@ export default function NewPin() {
         return;
       }
 
-      if (edgeData?.error) {
-        setError(edgeData.error);
-        return;
+      let message = edgeData?.error;
+      if (!message && edgeErr?.context?.json) {
+        const body = await edgeErr.context.json().catch(() => null);
+        message = body?.error;
       }
-
-      // 3. Fallback: Direct set_rider_pin RPC
-      let pinHash = pin;
-      try {
-        const msgBuffer = new TextEncoder().encode(pin);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        pinHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      } catch (_) {}
-
-      const res = await supabase.rpc('set_rider_pin', {
-        p_account_id: accountId,
-        p_pin_hash: pinHash,
-      });
-
-      if (res.error) {
-        await supabase
-          .from('riders_account')
-          .update({ pin_created: true })
-          .eq('id', accountId)
-          .catch(() => {});
-      }
-
-      setSuccess(true);
-      setTimeout(() => {
-        router.replace('/(auth)/sign-in');
-      }, 1500);
+      setError(message || 'Unable to update PIN. Please try again.');
     } catch (err) {
       setError(err?.message || 'Unable to update PIN. Please try again.');
     } finally {
