@@ -31,6 +31,113 @@ async function sha256Hex(text: string): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function json(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+// Actions a rider uses before they have a session. Every other action needs
+// the rider's own Supabase access token in `Authorization: Bearer <jwt>`
+// (supabase.functions.invoke sends it automatically once signed in).
+const PRE_LOGIN_ACTIONS = new Set([
+  "login",
+  "forgot_pin",
+  "request_reset_otp",
+  "verify_reset_otp",
+  "set_new_pin",
+  "reset_pin",
+]);
+
+// Removed on 2026-09-23. They wrote orders.status / minted sessions straight
+// from the request body with the service role, skipping the delivery PIN,
+// the pickup photo and any check of who was calling. Use the session-gated
+// RPCs instead: rider_mark_picked_up, rider_complete_delivery.
+const RETIRED_ACTIONS = new Set([
+  "ensure_rider_session",
+  "mark_picked_up",
+  "pickup_order",
+  "request_delivery_otp",
+  "verify_delivery_otp",
+]);
+
+const ATTACHMENT_BUCKETS = new Set(["chat-files", "chat-voice", "rider-documents"]);
+
+// Random, never stored or reused: the auth user's password only exists long
+// enough for this function to sign in with it.
+function randomSessionSecret(): string {
+  return crypto.randomUUID() + crypto.randomUUID();
+}
+
+async function riderFromRequest(req: Request, supabaseAdmin: any): Promise<{ id: string } | null> {
+  const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return null;
+  const { data, error } = await supabaseAdmin.auth.getUser(token);
+  if (error || !data?.user) return null;
+  const { data: rider } = await supabaseAdmin
+    .from("riders")
+    .select("id")
+    .eq("auth_user_id", data.user.id)
+    .maybeSingle();
+  return rider?.id ? { id: rider.id } : null;
+}
+
+async function riderOwnsOrder(supabaseAdmin: any, riderId: string, orderId: string): Promise<any | null> {
+  if (!orderId) return null;
+  const { data: ord } = await supabaseAdmin
+    .from("orders")
+    .select("id, customer_id, assigned_rider_id, status")
+    .eq("id", orderId)
+    .maybeSingle();
+  return ord && ord.assigned_rider_id === riderId ? ord : null;
+}
+
+async function riderOwnsThread(supabaseAdmin: any, riderId: string, threadId: string): Promise<boolean> {
+  if (!threadId) return false;
+  const { data: th } = await supabaseAdmin
+    .from("chat_threads")
+    .select("id, kind, rider_id, order_id")
+    .eq("id", threadId)
+    .maybeSingle();
+  if (!th || th.kind !== "rider") return false;
+  if (th.rider_id === riderId) return true;
+  return !!(await riderOwnsOrder(supabaseAdmin, riderId, th.order_id));
+}
+
+async function riderOwnsTicket(supabaseAdmin: any, riderId: string, ticketId: string): Promise<boolean> {
+  if (!ticketId) return false;
+  const { data: t } = await supabaseAdmin
+    .from("support_tickets")
+    .select("id, rider_id")
+    .eq("id", ticketId)
+    .maybeSingle();
+  return !!t && t.rider_id === riderId;
+}
+
+// A rider may only touch storage objects under a prefix they own:
+//   rider-documents:       remittances/<rider id>/...
+//   chat-files/chat-voice: <chat thread id>/...  or  tickets/<ticket id>/...
+async function riderCanUseStoragePath(
+  supabaseAdmin: any,
+  riderId: string,
+  bucket: string,
+  path: string
+): Promise<boolean> {
+  if (!ATTACHMENT_BUCKETS.has(bucket)) return false;
+  if (!path || path.startsWith("/") || path.includes("..") || path.includes("\\")) return false;
+  const parts = path.split("/");
+  if (parts.length < 2 || parts.some((p) => !p)) return false;
+
+  if (bucket === "rider-documents") {
+    return parts.length >= 3 && parts[0] === "remittances" && parts[1] === riderId;
+  }
+  if (parts[0] === "tickets") {
+    return parts.length >= 3 && (await riderOwnsTicket(supabaseAdmin, riderId, parts[1]));
+  }
+  return await riderOwnsThread(supabaseAdmin, riderId, parts[0]);
+}
+
 async function checkThreadIsClosed(supabaseAdmin: any, threadId: string): Promise<boolean> {
   try {
     const { data: threadRow } = await supabaseAdmin
@@ -136,6 +243,34 @@ Deno.serve(async (req) => {
 
     const action = body.action || "login";
 
+    if (RETIRED_ACTIONS.has(action)) {
+      return json({ ok: false, error: `The '${action}' action has been removed. Please update the app.` }, 410);
+    }
+
+    // Everything past login/PIN-reset acts as the signed-in rider only. The
+    // rider id always comes from the session; a rider_id in the body is
+    // overwritten, never trusted.
+    let sessionRiderId = "";
+    if (!PRE_LOGIN_ACTIONS.has(action)) {
+      const sessionRider = await riderFromRequest(req, supabaseAdmin);
+      if (!sessionRider) {
+        return json({ ok: false, error: "Your session has expired. Please sign in again.", code: "unauthenticated" }, 401);
+      }
+      sessionRiderId = sessionRider.id;
+      body.rider_id = sessionRiderId;
+      body.riderId = sessionRiderId;
+
+      // Any chat thread or order named in the request must be this rider's.
+      const threadId = body.thread_id || body.threadId;
+      if (threadId && !(await riderOwnsThread(supabaseAdmin, sessionRiderId, threadId))) {
+        return json({ ok: false, error: "Conversation not found." }, 404);
+      }
+      const orderId = body.order_id || body.orderId;
+      if (orderId && !(await riderOwnsOrder(supabaseAdmin, sessionRiderId, orderId))) {
+        return json({ ok: false, error: "Order not found." }, 404);
+      }
+    }
+
     // =========================================================================
     // CHAT ACTIONS: Order-linked Customer <-> Rider Messaging
     // =========================================================================
@@ -158,14 +293,14 @@ Deno.serve(async (req) => {
         .eq("id", orderId)
         .maybeSingle();
 
-      if (!ord) {
+      if (!ord || ord.assigned_rider_id !== sessionRiderId) {
         return new Response(
           JSON.stringify({ ok: false, error: "order not found" }),
           { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
 
-      customerId = customerId || ord.customer_id;
+      customerId = ord.customer_id;
       const isClosed = ["delivered", "failed", "cancelled"].includes(ord.status);
 
       // 1. Try to find existing thread for this order
@@ -197,7 +332,7 @@ Deno.serve(async (req) => {
         .from("chat_threads")
         .insert({
           order_id: orderId,
-          rider_id: riderId || ord.assigned_rider_id || null,
+          rider_id: sessionRiderId,
           customer_id: customerId,
           kind: "rider",
         })
@@ -366,6 +501,10 @@ Deno.serve(async (req) => {
         );
       }
 
+      if (!(await riderCanUseStoragePath(supabaseAdmin, sessionRiderId, bucket, path))) {
+        return json({ ok: false, error: "You can't upload to that location." }, 403);
+      }
+
       try {
         const binaryStr = atob(base64Data);
         const bytes = new Uint8Array(binaryStr.length);
@@ -373,39 +512,26 @@ Deno.serve(async (req) => {
           bytes[i] = binaryStr.charCodeAt(i);
         }
 
-        let { error: uploadErr } = await supabaseAdmin.storage
+        // upsert: false — an upload can never replace an existing object.
+        const { error: uploadErr } = await supabaseAdmin.storage
           .from(bucket)
           .upload(path, bytes, {
             contentType,
-            upsert: true,
+            upsert: false,
           });
 
-        let effectiveBucket = bucket;
         if (uploadErr) {
-          console.warn(`Upload to ${bucket} failed: ${uploadErr.message}. Trying rider-documents fallback.`);
-          const fallbackRes = await supabaseAdmin.storage
-            .from("rider-documents")
-            .upload(path, bytes, {
-              contentType,
-              upsert: true,
-            });
-          if (fallbackRes.error) {
-            return new Response(
-              JSON.stringify({ ok: false, error: fallbackRes.error.message || uploadErr.message }),
-              { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-            );
-          }
-          effectiveBucket = "rider-documents";
+          return json({ ok: false, error: uploadErr.message }, 500);
         }
 
         const { data: signedData } = await supabaseAdmin.storage
-          .from(effectiveBucket)
+          .from(bucket)
           .createSignedUrl(path, 60 * 60 * 24 * 7);
 
         return new Response(
           JSON.stringify({
             ok: true,
-            bucket: effectiveBucket,
+            bucket,
             path,
             signedUrl: signedData?.signedUrl || null,
           }),
@@ -430,19 +556,13 @@ Deno.serve(async (req) => {
         );
       }
 
-      let { data: signedData, error: signErr } = await supabaseAdmin.storage
+      if (!(await riderCanUseStoragePath(supabaseAdmin, sessionRiderId, bucket, path))) {
+        return json({ ok: false, error: "File not found." }, 404);
+      }
+
+      const { data: signedData, error: signErr } = await supabaseAdmin.storage
         .from(bucket)
         .createSignedUrl(path, 3600);
-
-      if (signErr && bucket !== "rider-documents") {
-        const fallback = await supabaseAdmin.storage
-          .from("rider-documents")
-          .createSignedUrl(path, 3600);
-        if (fallback.data?.signedUrl) {
-          signedData = fallback.data;
-          signErr = null;
-        }
-      }
 
       if (signErr) {
         return new Response(
@@ -471,6 +591,10 @@ Deno.serve(async (req) => {
           JSON.stringify({ ok: false, error: "thread_id and audio_path are required." }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
+      }
+
+      if (!String(audioPath).startsWith(`${threadId}/`) || String(audioPath).includes("..")) {
+        return json({ ok: false, error: "audio_path must be inside this conversation." }, 400);
       }
 
       if (await checkThreadIsClosed(supabaseAdmin, threadId)) {
@@ -530,6 +654,10 @@ Deno.serve(async (req) => {
         );
       }
 
+      if (!String(filePath).startsWith(`${threadId}/`) || String(filePath).includes("..")) {
+        return json({ ok: false, error: "file_path must be inside this conversation." }, 400);
+      }
+
       if (await checkThreadIsClosed(supabaseAdmin, threadId)) {
         return new Response(
           JSON.stringify({ ok: false, error: "this delivery is closed" }),
@@ -572,172 +700,18 @@ Deno.serve(async (req) => {
     }
 
     // =========================================================================
-    // ENSURE RIDER AUTH SESSION (Solves unauthenticated session & current_rider_id)
-    // =========================================================================
-    if (action === "ensure_rider_session") {
-      const riderId = body.rider_id || body.riderId;
-      const phoneInput = body.phone || body.whatsapp_phone;
-
-      if (!riderId && !phoneInput) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "rider_id or phone is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      let riderRow: any = null;
-      if (riderId) {
-        const { data } = await supabaseAdmin
-          .from("riders")
-          .select("id, phone, first_name, surname, auth_user_id, status")
-          .eq("id", riderId)
-          .maybeSingle();
-        riderRow = data;
-      }
-
-      if (!riderRow && phoneInput) {
-        const norm = normalizePhoneVariants(phoneInput);
-        const { data } = await supabaseAdmin
-          .from("riders")
-          .select("id, phone, first_name, surname, auth_user_id, status")
-          .in("phone", [norm.canonical, norm.e164, norm.local, norm.bare])
-          .limit(1);
-        if (data && data.length > 0) riderRow = data[0];
-      }
-
-      if (!riderRow) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Rider not found." }),
-          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      const riderNorm = normalizePhoneVariants(riderRow.phone || phoneInput || "");
-      const riderEmail = "rider." + riderRow.id + "@nodelink.ng";
-      const sessionSecret = "NL-Rider-" + riderRow.id + "-AuthDedicatedSecret123!";
-
-      let authUser: any = null;
-      if (riderRow.auth_user_id) {
-        const { data: u } = await supabaseAdmin.auth.admin.getUserById(riderRow.auth_user_id);
-        if (u?.user) authUser = u.user;
-      }
-
-      if (!authUser) {
-        const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
-          page: 1,
-          perPage: 100,
-        });
-        authUser = usersList?.users?.find((u) => u.email === riderEmail);
-      }
-
-      if (!authUser) {
-        const { data: created, error: createError } = await supabaseAdmin.auth.admin.createUser({
-          email: riderEmail,
-          password: sessionSecret,
-          email_confirm: true,
-          user_metadata: {
-            rider_id: riderRow.id,
-            phone: riderNorm.e164,
-            first_name: riderRow.first_name || "Rider",
-            role: "rider",
-          },
-        });
-        if (!createError && created?.user) {
-          authUser = created.user;
-        }
-      } else {
-        await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
-          password: sessionSecret,
-          email_confirm: true,
-          user_metadata: {
-            ...authUser.user_metadata,
-            phone: riderNorm.e164,
-          },
-        });
-      }
-
-      if (!authUser) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Could not link Supabase auth user." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Link riders.auth_user_id to dedicated rider auth user
-      if (riderRow.auth_user_id !== authUser.id) {
-        await supabaseAdmin
-          .from("riders")
-          .update({ auth_user_id: authUser.id })
-          .eq("id", riderRow.id);
-      }
-
-      const { data: authSession, error: signInError } =
-        await supabaseAdmin.auth.signInWithPassword({
-          email: riderEmail,
-          password: sessionSecret,
-        });
-
-      if (signInError || !authSession?.session) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "Could not mint Supabase session: " + (signInError?.message || "Unknown error"),
-          }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      if (authSession.session.user && !authSession.session.user.phone) {
-        authSession.session.user.phone = riderNorm.e164;
-      }
-
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          session: authSession.session,
-          rider_id: riderRow.id,
-          rider: riderRow,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-
-
-
-    // =========================================================================
     // GET RIDER REAL PROFILE (Admin lookup across riders, riders_account, kyc)
     // =========================================================================
     if (action === "get_rider_profile") {
-      const riderId = body.rider_id || body.riderId;
-      const phoneInput = body.phone || body.whatsapp_phone;
-
-      if (!riderId && !phoneInput) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "rider_id or phone is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      let riderRow: any = null;
-      if (riderId) {
-        const { data } = await supabaseAdmin
-          .from("riders")
-          .select("id, phone, first_name, surname, last_name, status, auth_user_id, created_at")
-          .eq("id", riderId)
-          .maybeSingle();
-        riderRow = data;
-      }
-
-      if (!riderRow && phoneInput) {
-        const norm = normalizePhoneVariants(phoneInput);
-        const { data } = await supabaseAdmin
-          .from("riders")
-          .select("id, phone, first_name, surname, last_name, status, auth_user_id, created_at")
-          .in("phone", [norm.canonical, norm.e164, norm.local, norm.bare])
-          .limit(1);
-        if (data && data.length > 0) riderRow = data[0];
-      }
+      // Always the signed-in rider's own profile; the phone used to find
+      // their riders_account row is their own, never one from the request.
+      const riderId = sessionRiderId;
+      const { data: riderRow } = await supabaseAdmin
+        .from("riders")
+        .select("id, phone, first_name, surname, last_name, status, auth_user_id, created_at")
+        .eq("id", riderId)
+        .maybeSingle();
+      const phoneInput = riderRow?.phone || null;
 
       // Check riders_account
       let accountRow: any = null;
@@ -940,140 +914,52 @@ Deno.serve(async (req) => {
     }
 
     // =========================================================================
-    // MARK PICKED UP (Update status to 'picked_up' & check out of node presence)
-    // =========================================================================
-    if (action === "mark_picked_up" || action === "pickup_order") {
-      const orderId = body.order_id || body.orderId;
-      if (!orderId) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Try portal RPC first (checks rider out of node presence as dispatched)
-      try {
-        await supabaseAdmin.rpc("rider_mark_picked_up", { p_order_id: orderId });
-      } catch (_) {}
-
-      const { data: updatedOrd, error: updateErr } = await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "picked_up",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", orderId)
-        .select()
-        .maybeSingle();
-
-      if (updateErr) {
-        return new Response(
-          JSON.stringify({ ok: false, error: updateErr.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      return new Response(
-        JSON.stringify({ ok: true, order: updatedOrd }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // =========================================================================
-    // COMPLETE DELIVERY (Update status to 'delivered' - triggers earnings ledger)
+    // COMPLETE DELIVERY — read-only since 2026-09-23. Delivery is confirmed
+    // only by the receiver's PIN through the rider_complete_delivery RPC;
+    // this just returns the order once that has happened.
     // =========================================================================
     if (action === "complete_delivery" || action === "deliver_order") {
       const orderId = body.order_id || body.orderId;
       if (!orderId) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        return json({ ok: false, error: "order_id is required." }, 400);
       }
 
-      const { data: updatedOrd, error: updateErr } = await supabaseAdmin
+      const { data: ord } = await supabaseAdmin
         .from("orders")
-        .update({
-          status: "delivered",
-          updated_at: new Date().toISOString(),
-        })
+        .select("*")
         .eq("id", orderId)
-        .select()
         .maybeSingle();
 
-      if (updateErr) {
-        return new Response(
-          JSON.stringify({ ok: false, error: updateErr.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+      if (!ord || ord.status !== "delivered") {
+        return json({ ok: false, error: "Confirm delivery with the receiver's PIN first." }, 409);
       }
 
-      return new Response(
-        JSON.stringify({ ok: true, order: updatedOrd }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return json({ ok: true, order: ord });
     }
 
     // =========================================================================
-    // CANCEL ACCEPTED ORDER (Reset back to 'created' and release from rider)
+    // CANCEL ACCEPTED ORDER — hands the order back through rider_reject_order,
+    // called AS the rider (their JWT), so the RPC's own rules apply: only an
+    // order still 'assigned' to this rider (not yet picked up) can be
+    // released, and it is re-matched to the next rider.
     // =========================================================================
     if (action === "cancel_order" || action === "cancel_accepted_order") {
       const orderId = body.order_id || body.orderId;
-      const reason = body.reason || "Cancelled by rider";
-      let riderId = body.rider_id || body.riderId;
-
       if (!orderId) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        return json({ ok: false, error: "order_id is required." }, 400);
       }
 
-      // If riderId was not provided, look up assigned_rider_id before unassigning
-      if (!riderId) {
-        const { data: ord } = await supabaseAdmin
-          .from("orders")
-          .select("assigned_rider_id")
-          .eq("id", orderId)
-          .maybeSingle();
-        riderId = ord?.assigned_rider_id;
-      }
-
-      // Record in order_rider_rejections so matching algorithm ignores this rider for this order
-      if (riderId) {
-        await supabaseAdmin
-          .from("order_rider_rejections")
-          .upsert(
-            {
-              order_id: orderId,
-              rider_id: riderId,
-              reason: reason || "rider_cancelled",
-            },
-            { onConflict: "order_id,rider_id" }
-          );
-      }
-
-      const { error: cancelErr } = await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "created",
-          assigned_rider_id: null,
-          accepted_by_rider_at: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", orderId);
+      const riderClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_ANON_KEY") ?? "", {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
+      });
+      const { error: cancelErr } = await riderClient.rpc("rider_reject_order", { p_order_id: orderId });
 
       if (cancelErr) {
-        return new Response(
-          JSON.stringify({ ok: false, error: cancelErr.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        return json({ ok: false, error: cancelErr.message }, 409);
       }
 
-      return new Response(
-        JSON.stringify({ ok: true, cancelled: true }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return json({ ok: true, cancelled: true });
     }
 
     if (action === "save_push_token") {
@@ -1093,158 +979,6 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({ ok: false, error: "rider_id and push_token are required." }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // =========================================================================
-    // DELIVERY COMPLETION OTP (Termii SMS to Receiver)
-    // =========================================================================
-    if (action === "request_delivery_otp") {
-      const orderId = body.order_id || body.orderId;
-      const riderId = body.rider_id || body.riderId;
-
-      if (!orderId) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id is required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Fetch order details
-      const { data: ord, error: ordErr } = await supabaseAdmin
-        .from("orders")
-        .select("id, status, assigned_rider_id, receiver_phone, customer_phone, receiver_name, reference")
-        .eq("id", orderId)
-        .maybeSingle();
-
-      if (ordErr || !ord) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Order not found." }),
-          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Check rate limit: 45-second cooldown between OTP requests for the same order
-      if (ord.delivery_otp_requested_at) {
-        const lastReqTime = new Date(ord.delivery_otp_requested_at).getTime();
-        const elapsedSec = (Date.now() - lastReqTime) / 1000;
-        if (elapsedSec < 45) {
-          const waitSec = Math.ceil(45 - elapsedSec);
-          return new Response(
-            JSON.stringify({
-              ok: false,
-              error: `Please wait ${waitSec}s before requesting a new delivery code.`,
-            }),
-            { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-      }
-
-      // Determine receiver phone
-      const targetPhone = ord.receiver_phone || ord.customer_phone;
-      if (!targetPhone) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "No recipient phone number is attached to this order." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Generate 6-digit OTP code
-      const code = String(Math.floor(100000 + Math.random() * 900000));
-      const codeHash = await sha256Hex(code);
-      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-      // Store OTP and metadata on order
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          delivery_otp: code,
-          delivery_otp_hash: codeHash,
-          delivery_otp_expires_at: expiresAt,
-          delivery_otp_requested_at: new Date().toISOString(),
-        })
-        .eq("id", orderId);
-
-      // Format SMS text
-      const orderRef = ord.reference ? ` (${ord.reference})` : "";
-      const smsText = `Your NodeLink delivery code is ${code}. Share this code with your rider only when you receive your package${orderRef}.`;
-
-      // Dispatch SMS via Termii or webhook
-      await sendSmsViaTermii(targetPhone, smsText, code);
-
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          order_id: orderId,
-          receiver_phone: targetPhone,
-          dev_otp: code, // Available for development testing
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (action === "verify_delivery_otp") {
-      const orderId = body.order_id || body.orderId;
-      const codeInput = String(body.code || "").trim();
-
-      if (!orderId || !codeInput || codeInput.length < 6) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "order_id and 6-digit code are required." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      const { data: ord, error: ordErr } = await supabaseAdmin
-        .from("orders")
-        .select("id, status, delivery_otp, delivery_otp_hash, delivery_otp_expires_at")
-        .eq("id", orderId)
-        .maybeSingle();
-
-      if (ordErr || !ord) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Order not found." }),
-          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Check expiration
-      if (ord.delivery_otp_expires_at && new Date(ord.delivery_otp_expires_at).getTime() < Date.now()) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Delivery code has expired. Please request a new code." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Verify code
-      const inputHash = await sha256Hex(codeInput);
-      const isMatch =
-        (ord.delivery_otp && String(ord.delivery_otp).trim() === codeInput) ||
-        (ord.delivery_otp_hash && ord.delivery_otp_hash === inputHash);
-
-      if (!isMatch) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Incorrect 6-digit code. Please verify with recipient." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Mark order delivered
-      const deliveredAt = new Date().toISOString();
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "delivered",
-          delivery_otp: null,
-          delivery_otp_hash: null,
-          delivery_otp_verified_at: deliveredAt,
-          delivered_at: deliveredAt,
-          updated_at: deliveredAt,
-        })
-        .eq("id", orderId);
-
-      return new Response(
-        JSON.stringify({ ok: true, verified: true, delivered: true, order_id: orderId }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
@@ -1332,8 +1066,18 @@ Deno.serve(async (req) => {
         );
       }
 
+      const { data: recentCodes } = await supabaseAdmin
+        .from("rider_phone_verifications")
+        .select("id")
+        .eq("riders_account_id", accountId)
+        .gt("created_at", new Date(Date.now() - 45 * 1000).toISOString())
+        .limit(1);
+      if (recentCodes && recentCodes.length > 0) {
+        return json({ ok: false, error: "Please wait a moment before requesting another code." }, 429);
+      }
+
       // Generate 6-digit OTP code
-      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
       const codeHash = await sha256Hex(code);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
@@ -1372,7 +1116,6 @@ Deno.serve(async (req) => {
           account_id: accountId,
           phone: canonical,
           name: riderName,
-          dev_code: code,
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -1450,6 +1193,21 @@ Deno.serve(async (req) => {
         );
       }
 
+      const { data: verifiedRows } = await supabaseAdmin
+        .from("rider_phone_verifications")
+        .select("id")
+        .eq("riders_account_id", account_id)
+        .gt("verified_at", new Date(Date.now() - 15 * 60 * 1000).toISOString())
+        .limit(1);
+      if (!verifiedRows || verifiedRows.length === 0) {
+        return json({ ok: false, error: "Verify the code sent to your phone first." }, 403);
+      }
+      await supabaseAdmin
+        .from("rider_phone_verifications")
+        .delete()
+        .eq("riders_account_id", account_id)
+        .not("verified_at", "is", null);
+
       const pinHash = await sha256Hex(String(pin).trim());
 
       try {
@@ -1459,11 +1217,21 @@ Deno.serve(async (req) => {
         });
       } catch (_) {}
 
+      // riders.id and riders_account.id are different ids; the two rows are
+      // linked by phone number, which is what login's fallback matches on.
       try {
-        await supabaseAdmin
-          .from("riders")
-          .update({ pin_hash: pinHash })
-          .eq("id", account_id);
+        const { data: acc } = await supabaseAdmin
+          .from("riders_account")
+          .select("whatsapp_phone")
+          .eq("id", account_id)
+          .maybeSingle();
+        if (acc?.whatsapp_phone) {
+          const n = normalizePhoneVariants(acc.whatsapp_phone);
+          await supabaseAdmin
+            .from("riders")
+            .update({ pin_hash: pinHash })
+            .in("phone", [n.canonical, n.e164, n.local, n.bare].filter(Boolean));
+        }
       } catch (_) {}
 
       try {
@@ -1472,21 +1240,6 @@ Deno.serve(async (req) => {
           .update({ pin_created: true })
           .eq("id", account_id);
       } catch (_) {}
-
-      const sessionSecret = "NL-Rider-" + account_id + "-" + String(pin).trim();
-      const { canonical, e164, local } = normalizePhoneVariants(phone || "");
-      const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({
-        page: 1,
-        perPage: 100,
-      });
-      const authUser = usersList?.users?.find((u) =>
-        [e164, canonical, local].filter(Boolean).includes(u.phone || "")
-      );
-      if (authUser) {
-        await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
-          password: sessionSecret,
-        });
-      }
 
       return new Response(
         JSON.stringify({ ok: true, message: "PIN successfully updated." }),
@@ -1536,7 +1289,7 @@ Deno.serve(async (req) => {
 
       if (matchedRiders && matchedRiders.length > 0) {
         const r = matchedRiders[0];
-        if (r.pin_hash === pinHash || r.pin_hash === String(pin).trim() || !r.pin_hash) {
+        if (r.pin_hash && r.pin_hash === pinHash) {
           riderPayload = {
             ok: true,
             rider_id: r.id,
@@ -1557,7 +1310,7 @@ Deno.serve(async (req) => {
 
     const riderId = riderPayload.rider_id || riderPayload.riderId || riderPayload.account_id;
     const riderEmail = "rider." + riderId + "@nodelink.ng";
-    const sessionSecret = "NL-Rider-" + riderId + "-AuthDedicatedSecret123!";
+    const sessionSecret = randomSessionSecret();
 
     let authUser: any = null;
     const { data: currentRiderRecord } = await supabaseAdmin
