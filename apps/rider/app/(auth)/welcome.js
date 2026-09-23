@@ -6,6 +6,7 @@ import { router } from 'expo-router';
 import { colors, spacing, typography, radius } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { BrandText, ProductByline } from '../../components/BrandText';
+import { openRiderApplication } from '../../lib/riderApplication';
 
 function PerkItem({ icon, title, desc }) {
   return (
@@ -68,7 +69,7 @@ export default function Welcome() {
           <Button
             variant="ghost"
             size="lg"
-            onPress={() => router.push('/(onboarding)/phone')}
+            onPress={openRiderApplication}
             style={styles.btnSecondary}
           >
             Register as New Rider
