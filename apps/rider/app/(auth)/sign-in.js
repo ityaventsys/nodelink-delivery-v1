@@ -21,6 +21,7 @@ import { session } from '../../lib/session';
 import { supabase } from '../../lib/supabaseClient';
 import { registerForPushNotificationsAsync } from '../../lib/notifications';
 import { RIDER_POLICY_VERSION } from '../../constants/policy';
+import { openRiderApplication } from '../../lib/riderApplication';
 
 // `rider-auth` now rate-limits `login` itself (portal migration 0079, per
 // PORTAL_REPLY_login_rate_limit.md): 5 wrong PINs for a phone number within
@@ -320,7 +321,7 @@ export default function SignIn() {
               New to NodeLink service?{' '}
               <Text
                 style={styles.footerLink}
-                onPress={() => router.push('/(onboarding)/phone')}
+                onPress={openRiderApplication}
               >
                 Register as rider
               </Text>

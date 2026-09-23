@@ -13,8 +13,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, motion } from '../lib/theme';
 import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
-import { onboardingStore } from '../lib/onboardingStore';
-import { routeForStep } from '../lib/onboarding/steps';
 import { RIDER_POLICY_VERSION } from '../constants/policy';
 import { BrandText } from '../components/BrandText';
 import { DotLoader } from '../components/DotLoader';
@@ -35,7 +33,6 @@ export default function Splash() {
       }
       await new Promise((r) => setTimeout(r, 1400));
       const sess = await session.get();
-      const state = await onboardingStore.get();
 
       if (sess) {
         ensureRiderSession().catch(() => {});
@@ -48,8 +45,6 @@ export default function Splash() {
         } else {
           router.replace('/(auth)/policy');
         }
-      } else if (state.currentStep && state.currentStep !== 'phone_pending') {
-        router.replace(routeForStep(state.currentStep));
       } else {
         router.replace('/(auth)/welcome');
       }
