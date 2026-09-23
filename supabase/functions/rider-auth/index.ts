@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Expose-Headers": "retry-after",
 };
 
 function normalizePhoneVariants(raw: string) {
@@ -1261,6 +1262,34 @@ Deno.serve(async (req) => {
     const { canonical, e164, local, bare } = normalizePhoneVariants(phone);
     const searchPhones = [canonical, e164, local, bare].filter(Boolean);
 
+    // Lockout (portal 0079): 5 wrong PINs for a phone in 15 minutes locks it
+    // for 15 minutes. rider_login_begin books this attempt before the PIN is
+    // checked, so parallel requests can't slip extra guesses through. If the
+    // check itself fails, refuse the login rather than allow unlimited tries.
+    const { data: lockedUntil, error: lockErr } = await supabaseAdmin.rpc("rider_login_begin", {
+      p_phone_key: canonical,
+    });
+    if (lockErr) {
+      console.error("[rider-auth] rider_login_begin failed:", lockErr.message);
+      return json({ ok: false, error: "Sign-in is temporarily unavailable. Please try again shortly." }, 503);
+    }
+    if (lockedUntil) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((new Date(lockedUntil).getTime() - Date.now()) / 1000));
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: "too_many_attempts",
+          error: `Too many wrong PINs. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s), or reset your PIN.`,
+          locked_until: lockedUntil,
+          retry_after_seconds: retryAfterSeconds,
+        }),
+        {
+          status: 429,
+          headers: { ...corsHeaders, "Content-Type": "application/json", "Retry-After": String(retryAfterSeconds) },
+        }
+      );
+    }
+
     let riderResult: any = null;
     let pinError: any = null;
 
@@ -1307,6 +1336,8 @@ Deno.serve(async (req) => {
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+
+    await supabaseAdmin.rpc("rider_login_succeeded", { p_phone_key: canonical });
 
     const riderId = riderPayload.rider_id || riderPayload.riderId || riderPayload.account_id;
     const riderEmail = "rider." + riderId + "@nodelink.ng";
