@@ -24,7 +24,8 @@ export default function ForgotPin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const valid = typeof looksLikePhoneNumber === 'function' ? looksLikePhoneNumber(phone) : (phone?.length >= 10);
+  const e164Phone = toE164Ng(phone);
+  const valid = looksLikePhoneNumber(e164Phone);
 
   const handleRequestOtp = async () => {
     if (!valid || loading) return;
@@ -32,78 +33,42 @@ export default function ForgotPin() {
     setError('');
 
     try {
-  const e164Phone = toE164Ng(phone);
-  const valid = looksLikePhoneNumber(e164Phone);
-  const canonicalPhone = toNgPhone(phone);
+      const canonicalPhone = toNgPhone(phone);
 
-      // 1. Primary path: Use rider-auth Edge Function (runs with service-role, handles all Nigerian phone normalization)
-      try {
-        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
-          body: {
-            action: 'forgot_pin',
-            phone,
+      // forgot_pin and verify_reset_otp are the only rider-auth actions that
+      // work without a session (portal 2026-09-23 lockdown) — there's no
+      // direct-RPC fallback anymore, since start_web_application and
+      // request_phone_otp are no longer reachable from the app.
+      const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          action: 'forgot_pin',
+          phone,
+        },
+      });
+
+      if (!edgeErr && edgeData?.ok && edgeData?.account_id) {
+        router.push({
+          pathname: '/(auth)/reset-pin-otp',
+          params: {
+            accountId: edgeData.account_id,
+            phone: edgeData.phone || canonicalPhone,
           },
         });
-
-        if (!edgeErr && edgeData?.ok && edgeData?.account_id) {
-          router.push({
-            pathname: '/(auth)/reset-pin-otp',
-            params: {
-              accountId: edgeData.account_id,
-              phone: edgeData.phone || canonicalPhone,
-              codeHint: __DEV__ ? edgeData.dev_code || '' : '',
-            },
-          });
-          return;
-        }
-
-        if (edgeData?.error) {
-          setError(edgeData.error);
-          return;
-        }
-      } catch (_) {
-        // Fall back to direct lookup below if network failed
-      }
-
-      // 2. Direct fallback lookup if edge function is unreachable
-      let accountId = null;
-      const { data: started, error: startErr } = await supabase.rpc('start_web_application', {
-        p_whatsapp_phone: canonicalPhone,
-      });
-      if (!startErr && started?.id) {
-        accountId = started.id;
-      }
-
-      if (!accountId) {
-        setError('No rider account found with this phone number. Please check the digits.');
         return;
       }
 
-      const code = String(Math.floor(100000 + Math.random() * 900000));
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      if (edgeData?.error) {
+        setError(edgeData.error);
+        return;
+      }
 
-      let codeHash = code;
-      try {
-        const msgBuffer = new TextEncoder().encode(code);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        codeHash = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      } catch (_) {}
+      if (edgeErr?.context?.json) {
+        const body = await edgeErr.context.json().catch(() => null);
+        setError(body?.error || 'No rider account found with this phone number. Please check the digits.');
+        return;
+      }
 
-      await supabase.rpc('request_phone_otp', {
-        p_account_id: accountId,
-        p_code_hash: codeHash,
-        p_expires_at: expiresAt,
-      }).catch(() => {});
-
-      router.push({
-        pathname: '/(auth)/reset-pin-otp',
-        params: {
-          accountId,
-          phone: canonicalPhone,
-          codeHint: __DEV__ ? code : '',
-        },
-      });
+      setError('No rider account found with this phone number. Please check the digits.');
     } catch (err) {
       setError(err?.message || 'Unable to request verification code. Please try again.');
     } finally {

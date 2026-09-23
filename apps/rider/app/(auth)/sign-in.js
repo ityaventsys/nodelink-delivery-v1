@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Pressable,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { colors, spacing, radius } from '../../lib/theme';
@@ -21,11 +22,21 @@ import { supabase } from '../../lib/supabaseClient';
 import { registerForPushNotificationsAsync } from '../../lib/notifications';
 import { RIDER_POLICY_VERSION } from '../../constants/policy';
 
+// `rider-auth` now rate-limits `login` itself (portal migration 0079, per
+// PORTAL_REPLY_login_rate_limit.md): 5 wrong PINs for a phone number within
+// 15 minutes locks that number server-side, regardless of caller. This is
+// just a local cache of the server's `locked_until` so the UI can show a
+// countdown across screen re-renders / app restarts without re-asking the
+// server on every keystroke — the server is the source of truth, not us.
+const LOGIN_LOCKOUT_KEY = 'nodelink_rider_login_lockout_v1';
+
 export default function SignIn() {
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [lockoutUntil, setLockoutUntil] = useState(0);
+  const [lockoutRemaining, setLockoutRemaining] = useState(0);
 
   // Normalize Nigerian phone: user inputs digits (e.g. 08114129349 or 8114129349)
   const digits = String(phone || '').replace(/\D/g, '');
@@ -47,9 +58,49 @@ export default function SignIn() {
     (!digits.startsWith('0') && digits.length === 10);
 
   const valid = isPhoneValid && pin.length === 6;
+  const isLockedOut = lockoutRemaining > 0;
+
+  // Load any lockout left over from a previous attempt on this phone number.
+  useEffect(() => {
+    if (!canonicalPhone) {
+      setLockoutUntil(0);
+      return;
+    }
+    SecureStore.getItemAsync(LOGIN_LOCKOUT_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const stored = JSON.parse(raw);
+        if (stored?.phone === canonicalPhone && stored?.lockedUntil > Date.now()) {
+          setLockoutUntil(stored.lockedUntil);
+        } else {
+          setLockoutUntil(0);
+        }
+      })
+      .catch(() => {});
+  }, [canonicalPhone]);
+
+  useEffect(() => {
+    if (!lockoutUntil) {
+      setLockoutRemaining(0);
+      return undefined;
+    }
+    const tick = () => {
+      const remaining = lockoutUntil - Date.now();
+      if (remaining <= 0) {
+        setLockoutRemaining(0);
+        setLockoutUntil(0);
+        SecureStore.deleteItemAsync(LOGIN_LOCKOUT_KEY).catch(() => {});
+      } else {
+        setLockoutRemaining(remaining);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutUntil]);
 
   const handleSignIn = async () => {
-    if (!valid || loading) return;
+    if (!valid || loading || isLockedOut) return;
     setLoading(true);
     setError('');
 
@@ -57,64 +108,57 @@ export default function SignIn() {
       let authSession = null;
       let riderInfo = null;
 
-      // 1. Primary path: Use rider-auth Edge Function (runs with service-role, mints Supabase session)
-      try {
-        const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
-          body: {
-            phone: canonicalPhone,
-            pin: pin.trim(),
-          },
-        });
+      // login_rider_with_pin was revoked from anon in migration 0079 — the
+      // edge function is the only path, and it's now the one place the
+      // server actually enforces the attempt limit.
+      const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('rider-auth', {
+        body: {
+          phone: canonicalPhone,
+          pin: pin.trim(),
+        },
+      });
 
-        if (!edgeErr && edgeData?.ok) {
-          authSession = edgeData.session;
-          riderInfo = edgeData.rider;
-        } else if (edgeData?.error) {
-          setError(edgeData.error);
-          setLoading(false);
-          return;
+      if (!edgeErr && edgeData?.ok) {
+        authSession = edgeData.session;
+        riderInfo = edgeData.rider;
+      } else {
+        let body = null;
+        if (edgeErr?.context?.json) {
+          body = await edgeErr.context.json().catch(() => null);
         }
-      } catch (edgeExc) {
-        console.warn('[SignIn] Edge function invoke exception:', edgeExc?.message);
-      }
+        const message = body?.error || edgeData?.error;
+        const status = edgeErr?.context?.status;
 
-      // 2. Direct RPC fallback if edge function was unreachable
-      if (!riderInfo) {
-        const phoneAttempts = Array.from(
-          new Set([canonicalPhone, e164Phone, digits.startsWith('0') ? digits : `0${digits}`].filter(Boolean))
-        );
-
-        let rpcRes = null;
-        let lastErr = '';
-        for (const ph of phoneAttempts) {
-          const res = await supabase.rpc('login_rider_with_pin', {
-            p_whatsapp_phone: ph,
-            p_pin: pin.trim(),
-          });
-          if (!res.error && (res.data?.ok || res.data?.account_id || res.data?.rider_id)) {
-            rpcRes = res.data;
-            break;
-          }
-          if (res.error?.message) {
-            lastErr = res.error.message;
-          }
-        }
-
-        if (rpcRes) {
-          riderInfo = typeof rpcRes === 'string' ? JSON.parse(rpcRes) : rpcRes;
+        if (status === 429 && body?.code === 'too_many_attempts') {
+          const lockedUntil = body.locked_until
+            ? new Date(body.locked_until).getTime()
+            : Date.now() + (Number(body.retry_after_seconds) || 0) * 1000;
+          await SecureStore.setItemAsync(
+            LOGIN_LOCKOUT_KEY,
+            JSON.stringify({ phone: canonicalPhone, lockedUntil })
+          ).catch(() => {});
+          setLockoutUntil(lockedUntil);
+          setError(message || 'Too many wrong PINs. Please try again later, or reset your PIN.');
+        } else if (status === 503) {
+          // Server couldn't check the lockout itself and refused rather than
+          // allowing unlimited guesses — not a real lockout, just try again.
+          setError(message || 'Sign-in is temporarily unavailable. Please try again shortly.');
         } else {
-          setError(lastErr || 'Invalid phone number or PIN. Please check your details or reset your PIN.');
-          setLoading(false);
-          return;
+          setError(message || 'Invalid phone number or PIN. Please check your details or reset your PIN.');
         }
+        setLoading(false);
+        return;
       }
 
-      // 3. Attach Supabase Auth session if minted
+      // Successful login clears any cached lockout for this phone.
+      SecureStore.deleteItemAsync(LOGIN_LOCKOUT_KEY).catch(() => {});
+
+      // Attach Supabase Auth session if minted
       if (authSession) {
         await supabase.auth.setSession(authSession).catch(() => {});
       }
 
-      // 4. Complete login session
+      // Complete login session
       const resolvedRiderId = riderInfo.rider_id || riderInfo.riderId || riderInfo.id || riderInfo.account_id || null;
       const riderName =
         riderInfo.full_name ||
@@ -243,7 +287,16 @@ export default function SignIn() {
               <Text style={styles.forgotPinText}>Forgot 6-digit PIN?</Text>
             </Pressable>
 
-            {error ? (
+            {isLockedOut ? (
+              <View style={styles.alert}>
+                <Ionicons name="lock-closed" size={18} color={colors.danger} />
+                <Text style={styles.errorText}>
+                  Too many failed attempts. Try again in{' '}
+                  {String(Math.floor(lockoutRemaining / 60000)).padStart(2, '0')}:
+                  {String(Math.floor((lockoutRemaining % 60000) / 1000)).padStart(2, '0')}.
+                </Text>
+              </View>
+            ) : error ? (
               <View style={styles.alert}>
                 <Ionicons name="alert-circle" size={18} color={colors.danger} />
                 <Text style={styles.errorText}>{error}</Text>
@@ -252,7 +305,7 @@ export default function SignIn() {
 
             <Button
               onPress={handleSignIn}
-              disabled={!valid || loading}
+              disabled={!valid || loading || isLockedOut}
               loading={loading}
               size="lg"
               style={styles.cta}

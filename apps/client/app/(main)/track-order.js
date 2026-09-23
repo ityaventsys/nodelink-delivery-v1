@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder, Share, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -13,6 +13,7 @@ import {
   ORDER_STATUS_LABELS,
   isActiveDelivery,
   looksLikePhoneNumber,
+  toNgPhone,
 } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
@@ -21,6 +22,7 @@ import { getRoutePolyline } from '../../lib/placesProxy';
 import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
 import { updateReceiverPhone } from '../../lib/orderReceiverPhone';
+import { getOrderTrackingLink } from '../../lib/orderTracking';
 import { orderLabel, orderNumber, formatCreated, formatTimeAgo, formatDateTime } from '../../lib/orderFormatting';
 import { fetchAssignedRider } from '../../lib/calls';
 import { onNetworkRestored } from '../../lib/network';
@@ -233,6 +235,53 @@ export default function TrackOrderScreen() {
       showToast('Could not capture order details');
     } finally {
       setSnapshotting(false);
+    }
+  }
+
+  // Public tracking link (PORTAL_SPEC_order_tracking_link.md) — a web page
+  // for the sender/receiver who don't have the app. Cached per order id
+  // since the token doesn't change once minted.
+  const [trackingLinks, setTrackingLinks] = useState({});
+  const [sharingTrackingLink, setSharingTrackingLink] = useState(false);
+
+  async function resolveTrackingLink(order) {
+    if (trackingLinks[order.id]) return trackingLinks[order.id];
+    const url = await getOrderTrackingLink(order.id);
+    if (url) setTrackingLinks((prev) => ({ ...prev, [order.id]: url }));
+    return url;
+  }
+
+  async function shareTrackingLink() {
+    if (!selected?.id || sharingTrackingLink) return;
+    setSharingTrackingLink(true);
+    try {
+      const url = await resolveTrackingLink(selected);
+      if (!url) throw new Error('Tracking link is not available yet.');
+      await Share.share({
+        message: `Track your NodeLink delivery ${orderNumber(selected)} live here: ${url}`,
+      });
+    } catch (err) {
+      Alert.alert('Could not share tracking link', err?.message || 'Please try again.');
+    } finally {
+      setSharingTrackingLink(false);
+    }
+  }
+
+  async function sendTrackingLinkToReceiver() {
+    if (!selected?.id || !selected?.receiver_phone || sharingTrackingLink) return;
+    setSharingTrackingLink(true);
+    try {
+      const url = await resolveTrackingLink(selected);
+      if (!url) throw new Error('Tracking link is not available yet.');
+      const receiver234 = toNgPhone(selected.receiver_phone);
+      const text = encodeURIComponent(
+        `Your package is on its way with NodeLink (${orderNumber(selected)}). Track it live: ${url}`
+      );
+      await Linking.openURL(`https://wa.me/${receiver234}?text=${text}`);
+    } catch (err) {
+      Alert.alert('Could not open WhatsApp', err?.message || 'Please try again.');
+    } finally {
+      setSharingTrackingLink(false);
     }
   }
 
@@ -503,6 +552,15 @@ export default function TrackOrderScreen() {
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
+
+  // Tracking link stays offered from creation until 7 days after the order
+  // finishes — matches the page's own expiry (PORTAL_SPEC_order_tracking_link.md).
+  // updated_at is the finished-at proxy for a terminal order (no dedicated
+  // delivered_at column — see the comment near the banner's "Delivered" line).
+  const canShareTracking =
+    !!selected &&
+    (!isTerminal ||
+      (selected.updated_at && Date.now() - new Date(selected.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000));
 
   // Retry rider matching while the order sits unassigned. match_rider_to_order
   // is otherwise only ever called once, right after create_order succeeds
@@ -929,6 +987,40 @@ export default function TrackOrderScreen() {
             ) : null}
           </View>
         </View>
+
+        {/* Public tracking page — for the sender/receiver without the app.
+            No order details, phone numbers or price on that page, just
+            status + live rider position while they hold the parcel. */}
+        {canShareTracking ? (
+          <View style={styles.trackingLinkRow}>
+            <Pressable
+              style={styles.trackingLinkBtn}
+              onPress={shareTrackingLink}
+              disabled={sharingTrackingLink}
+              accessibilityRole="button"
+              accessibilityLabel="Share tracking link"
+            >
+              {sharingTrackingLink ? (
+                <ActivityIndicator size="small" color="#16A34A" />
+              ) : (
+                <Ionicons name="link-outline" size={16} color="#16A34A" />
+              )}
+              <Text style={styles.trackingLinkBtnText}>Share tracking link</Text>
+            </Pressable>
+            {selected?.receiver_phone ? (
+              <Pressable
+                style={styles.trackingLinkWaBtn}
+                onPress={sendTrackingLinkToReceiver}
+                disabled={sharingTrackingLink}
+                accessibilityRole="button"
+                accessibilityLabel="Send tracking link to receiver on WhatsApp"
+                hitSlop={8}
+              >
+                <Ionicons name="logo-whatsapp" size={20} color="#16A34A" />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
         {selected?.payment_method === 'cash' && !isTerminal ? (
@@ -1855,6 +1947,37 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   cancelBtnText: { color: colors.danger, fontSize: 13, fontWeight: '700' },
+  trackingLinkRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  trackingLinkBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+  },
+  trackingLinkBtnText: {
+    color: '#16A34A',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  trackingLinkWaBtn: {
+    width: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F0FDF4',
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+  },
   cardHeaderLeft: {
     flexDirection: 'row',
     alignItems: 'center',

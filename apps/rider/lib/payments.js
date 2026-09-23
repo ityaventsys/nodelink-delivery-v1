@@ -315,6 +315,7 @@ export async function fetchTripHistory(pFrom, pTo) {
           payment_method: row.payment_method || (isCash ? 'cash' : 'online'),
           payment_mode: isCash ? 'cod' : 'prepay',
           payment_status: isCash ? 'paid' : 'paid',
+          confirmed_by_rider_at: row.confirmed_by_rider_at || null,
           delivered_at: row.delivered_at || row.updated_at,
           created_at: row.delivered_at || row.created_at || new Date().toISOString(),
         };

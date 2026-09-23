@@ -769,7 +769,7 @@ export default function Home() {
         setPresenceError('Debt limit reached (≥ ₦10,000). Remit commission in Earnings & Remittance to continue dispatch.');
         return;
       }
-      await checkInPresence(riderSession, nearest.node.id);
+      await checkInPresence(riderSession, nearest.node.id, location?.latitude, location?.longitude);
       checkInToNode(nearest.node);
       presenceStore.set(nearest.node).catch(() => {});
     } catch (error) {
