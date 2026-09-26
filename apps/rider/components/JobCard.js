@@ -66,6 +66,9 @@ export function JobCard({
   const isStandard = deliveryOption === 'STANDARD';
 
   const bonusPct = Number(order.zone_commission_discount_pct) || 0;
+  // Portal 0081/0082 — the extra is already inside the earning shown below.
+  const extraKobo = Number(order.price_boost_kobo) || 0;
+  const isCustomerPick = order.matching_mode === 'manual';
 
   const customerRating =
     order.customer_rating != null
@@ -142,6 +145,20 @@ export function JobCard({
           <View style={styles.zoneBonusBadge}>
             <Text style={styles.zoneBonusFire}>🔥</Text>
             <Text style={styles.zoneBonusText}>+{bonusPct}% Zone Bonus</Text>
+          </View>
+        ) : null}
+
+        {extraKobo > 0 ? (
+          <View style={styles.extraBadge}>
+            <Ionicons name="gift" size={11} color="#15803D" />
+            <Text style={styles.extraBadgeText}>+{formatNaira(extraKobo)} extra from customer</Text>
+          </View>
+        ) : null}
+
+        {isCustomerPick ? (
+          <View style={styles.chosenBadge}>
+            <Ionicons name="heart" size={11} color="#1D4ED8" />
+            <Text style={styles.chosenBadgeText}>The customer chose you</Text>
           </View>
         ) : null}
       </View>
@@ -402,6 +419,37 @@ const styles = StyleSheet.create({
     color: colors.charcoal,
     letterSpacing: 0.2,
   },
+  topOptionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  extraBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  extraBadgeText: { color: '#15803D', fontSize: 10, fontWeight: '800' },
+  chosenBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  chosenBadgeText: { color: '#1D4ED8', fontSize: 10, fontWeight: '800' },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',

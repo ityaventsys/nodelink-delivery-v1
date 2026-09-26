@@ -33,6 +33,8 @@ import Icon from '../../components/Icon';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
+import ChooseRiderPanel from '../../components/ChooseRiderPanel';
+import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
 import { formatRiderRating } from '../../lib/ratings';
 
 function naira(kobo) {
@@ -568,28 +570,38 @@ export default function TrackOrderScreen() {
   // nothing calls it again on its own, so an order can stay `created` forever
   // even after a rider checks in at the pickup node later. Safe to poll: the
   // RPC no-raises/no-ops when nobody's available (portal 0027, see
-  // DEVELOPMENT.md → "Rider matching").
-  useEffect(() => {
-    if (!selected || selected.status !== 'created') return;
-
-    let cancelled = false;
-    async function retryMatch() {
-      const { data, error } = await supabase.rpc('match_rider_to_order', {
-        p_order_id: selected.id,
-      });
-      if (cancelled || error) return;
-      const matched = Array.isArray(data) ? data[0] : data;
-      if (matched?.assigned_rider_id) {
-        setOrders((prev) => prev.map((o) => (o.id === matched.id ? { ...o, ...matched } : o)));
-      }
+  // DEVELOPMENT.md → "Rider matching"). Manual orders (portal 0082) wait for
+  // the customer's own pick instead — the RPC is a no-op for them.
+  const matchOrderNow = useCallback(async (orderId) => {
+    const { data, error } = await supabase.rpc('match_rider_to_order', {
+      p_order_id: orderId,
+    });
+    if (error) return;
+    const matched = Array.isArray(data) ? data[0] : data;
+    if (matched?.assigned_rider_id) {
+      setOrders((prev) => prev.map((o) => (o.id === matched.id ? { ...o, ...matched } : o)));
     }
+  }, []);
 
-    const interval = setInterval(retryMatch, ORDER_MATCH_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [selected?.id, selected?.status]);
+  useEffect(() => {
+    if (!selected || selected.status !== 'created' || isManualMatching(selected)) return;
+
+    const orderId = selected.id;
+    const interval = setInterval(() => matchOrderNow(orderId), ORDER_MATCH_POLL_MS);
+    return () => clearInterval(interval);
+  }, [selected?.id, selected?.status, selected?.matching_mode, matchOrderNow]);
+
+  const patchOrder = useCallback((orderId, patch) => {
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)));
+  }, []);
+
+  // Manual order nobody has accepted yet → the customer's rider picker
+  // replaces the courier card (spec "Screens by order state").
+  const choosingRider =
+    !!selected &&
+    isManualMatching(selected) &&
+    !selected.accepted_by_rider_at &&
+    (selected.status === 'created' || selected.status === 'assigned');
 
   // Assigned courier info (name, bike/van, plate)
   const [riderInfo, setRiderInfo] = useState(null);
@@ -1067,8 +1079,17 @@ export default function TrackOrderScreen() {
           </Text>
         ) : null}
 
+        {choosingRider ? (
+          <ChooseRiderPanel
+            order={selected}
+            assignedRiderName={riderInfo?.name}
+            onOrderPatch={(patch) => patchOrder(selected.id, patch)}
+            onSwitchedToAuto={matchOrderNow}
+          />
+        ) : null}
+
         {/* Courier Details Card (Bolt benchmark) */}
-        {selected?.assigned_rider_id ? (
+        {selected?.assigned_rider_id && !choosingRider ? (
           <View style={styles.courierCard}>
             <View style={styles.courierHeader}>
               <View style={styles.courierAvatarWrap}>
@@ -1270,7 +1291,12 @@ export default function TrackOrderScreen() {
               {selected.price_kobo != null ? (
                 <View style={styles.detailsRow}>
                   <Text style={styles.detailsLabel}>Delivery Fee</Text>
-                  <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
+                    {extraForRiderLine(selected, naira) ? (
+                      <Text style={styles.detailsExtraNote}>{extraForRiderLine(selected, naira)}</Text>
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -2157,6 +2183,7 @@ const styles = StyleSheet.create({
     color: colors.green,
     fontWeight: '800',
   },
+  detailsExtraNote: { color: colors.muted, fontSize: 11, fontWeight: '600', marginTop: 2 },
   detailsFleetPill: {
     flexDirection: 'row',
     alignItems: 'center',

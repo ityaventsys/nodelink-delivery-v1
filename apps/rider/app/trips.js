@@ -37,7 +37,13 @@ import {
   WARNING_DEBT_KOBO,
   NODELINK_BANK_DETAILS,
 } from '../lib/payments';
-import { getDeclinedAndCancelledTrips, formatOrderRef, fetchRiderOrderHistory } from '../lib/orders';
+import {
+  getDeclinedAndCancelledTrips,
+  formatOrderRef,
+  fetchRiderOrderHistory,
+  isCustomerPickOutcome,
+  CUSTOMER_PICK_NO_PENALTY,
+} from '../lib/orders';
 import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 
 const MAIN_TABS = [
@@ -99,8 +105,18 @@ export default function TripsScreen() {
       setRemittances(remData);
 
       const sCompleted = (serverHistory || []).filter((x) => x.outcome === 'completed');
-      const sDeclined = (serverHistory || []).filter((x) => x.outcome === 'declined');
-      const sIgnored = (serverHistory || []).filter((x) => x.outcome === 'ignored');
+      // A customer's own pick the rider declined / let expire lands in the
+      // same tabs, tagged as penalty-free (portal, 2026-09-26).
+      const markPick = (x) =>
+        isCustomerPickOutcome(x.outcome)
+          ? { ...x, customer_pick: true, reason: CUSTOMER_PICK_NO_PENALTY }
+          : x;
+      const sDeclined = (serverHistory || [])
+        .filter((x) => x.outcome === 'declined' || x.outcome === 'declined_customer_pick')
+        .map(markPick);
+      const sIgnored = (serverHistory || [])
+        .filter((x) => x.outcome === 'ignored' || x.outcome === 'ignored_customer_pick')
+        .map(markPick);
 
       // Intelligently merge completed trips:
       // tripsData contains rich financial data (payment_method, rider_earning_kobo, commission_kobo from rider_earnings_history)
@@ -870,21 +886,29 @@ export default function TripsScreen() {
                       <Text style={styles.declinedRefText}>{dt.ref || formatOrderRef(dt.order_id)}</Text>
                       <Text style={styles.declinedDateText}>{formatTripDate(dt.created_at)}</Text>
                     </View>
-                    <View
-                      style={[
-                        styles.declinedTag,
-                        dt.type === 'cancelled' ? styles.tagCancelled : styles.tagDeclined,
-                      ]}
-                    >
-                      <Text
+                    {dt.customer_pick || dt.reason === CUSTOMER_PICK_NO_PENALTY ? (
+                      <View style={[styles.declinedTag, styles.tagCustomerPick]}>
+                        <Text style={[styles.declinedTagText, styles.tagTextCustomerPick]}>
+                          CUSTOMER'S PICK · NO PENALTY
+                        </Text>
+                      </View>
+                    ) : (
+                      <View
                         style={[
-                          styles.declinedTagText,
-                          dt.type === 'cancelled' ? styles.tagTextCancelled : styles.tagTextDeclined,
+                          styles.declinedTag,
+                          dt.type === 'cancelled' ? styles.tagCancelled : styles.tagDeclined,
                         ]}
                       >
-                        {dt.type === 'cancelled' ? 'CANCELLED' : 'DECLINED'}
-                      </Text>
-                    </View>
+                        <Text
+                          style={[
+                            styles.declinedTagText,
+                            dt.type === 'cancelled' ? styles.tagTextCancelled : styles.tagTextDeclined,
+                          ]}
+                        >
+                          {dt.type === 'cancelled' ? 'CANCELLED' : 'DECLINED'}
+                        </Text>
+                      </View>
+                    )}
                   </View>
 
                   <View style={styles.declinedBody}>
@@ -941,9 +965,17 @@ export default function TripsScreen() {
                       <Text style={styles.declinedRefText}>{it.reference || formatOrderRef(it.order_id)}</Text>
                       <Text style={styles.declinedDateText}>{formatTripDate(it.occurred_at)}</Text>
                     </View>
-                    <View style={[styles.declinedTag, { backgroundColor: '#FEF3C7' }]}>
-                      <Text style={[styles.declinedTagText, { color: '#B45309' }]}>IGNORED / TIMEOUT</Text>
-                    </View>
+                    {it.customer_pick ? (
+                      <View style={[styles.declinedTag, styles.tagCustomerPick]}>
+                        <Text style={[styles.declinedTagText, styles.tagTextCustomerPick]}>
+                          CUSTOMER'S PICK · NO PENALTY
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={[styles.declinedTag, { backgroundColor: '#FEF3C7' }]}>
+                        <Text style={[styles.declinedTagText, { color: '#B45309' }]}>IGNORED / TIMEOUT</Text>
+                      </View>
+                    )}
                   </View>
 
                   <View style={styles.declinedBody}>
@@ -964,7 +996,9 @@ export default function TripsScreen() {
                   </View>
 
                   <View style={styles.declinedFooter}>
-                    <Text style={styles.declinedNoPayout}>Offer reassigned to pool</Text>
+                    <Text style={styles.declinedNoPayout}>
+                      {it.customer_pick ? 'Offer went back to the customer' : 'Offer reassigned to pool'}
+                    </Text>
                   </View>
                 </View>
               ))
@@ -1853,6 +1887,12 @@ const styles = StyleSheet.create({
   },
   tagTextDeclined: {
     color: '#BE123C',
+  },
+  tagCustomerPick: {
+    backgroundColor: '#DBEAFE',
+  },
+  tagTextCustomerPick: {
+    color: '#1D4ED8',
   },
   tagTextCancelled: {
     color: '#B45309',

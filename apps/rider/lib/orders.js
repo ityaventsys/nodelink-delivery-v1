@@ -116,6 +116,8 @@ export function compactOrderForCache(norm) {
     sender_phone: norm.sender_phone,
     pickup_photo_url: norm.pickup_photo_url,
     delivery_option: norm.delivery_option,
+    price_boost_kobo: norm.price_boost_kobo,
+    matching_mode: norm.matching_mode,
   };
 }
 
@@ -301,6 +303,10 @@ export function normalizeOrder(row) {
     zone_commission_discount_pct:
       row.zone_commission_discount_pct != null ? Number(row.zone_commission_discount_pct) : 0,
     estimated_rider_earning_kobo: estimatedRiderEarningKobo,
+    // Portal 0081/0082, last two columns of rider_available_orders(). The
+    // extra is already inside estimated_rider_earning_kobo — badge only.
+    price_boost_kobo: Number(row.price_boost_kobo) || 0,
+    matching_mode: row.matching_mode === 'manual' ? 'manual' : 'auto',
   };
 }
 
@@ -332,7 +338,9 @@ export async function fetchAvailableOrders(nodeId) {
 
 /**
  * Fetches trip history with outcome states via RPC 'rider_order_history'.
- * Outcomes: 'completed' | 'declined' | 'ignored'
+ * Outcomes: 'completed' | 'declined' | 'ignored', plus 'declined_customer_pick'
+ * / 'ignored_customer_pick' — a customer's own pick the rider declined or let
+ * expire (portal, 2026-09-26). Those carry no penalty.
  *
  * @param {Object} [params]
  * @param {string} [params.from] - YYYY-MM-DD
@@ -344,7 +352,7 @@ export async function fetchAvailableOrders(nodeId) {
  *   dropoff_zone: string|null,
  *   delivery_option: string,
  *   price_kobo: number,
- *   outcome: 'completed'|'declined'|'ignored',
+ *   outcome: 'completed'|'declined'|'ignored'|'declined_customer_pick'|'ignored_customer_pick',
  *   occurred_at: string
  * }>>}
  */
@@ -553,6 +561,10 @@ export function toAcceptError(error) {
       "This order isn't in the same zone or on the same route as the jobs you're carrying."
     );
     err.code = 'BATCH_INCOMPATIBLE';
+  } else if (raw.includes('customer is choosing their own rider')) {
+    // Manual-matching order (portal 0082) offered to someone else.
+    err = new Error('The customer is choosing their own rider for this order.');
+    err.code = 'CUSTOMER_CHOOSING';
   } else {
     err = new Error(raw);
   }
@@ -598,6 +610,12 @@ export async function acceptOrder(orderId) {
  * @param {string} orderId
  * @returns {Promise<boolean>}
  */
+export const CUSTOMER_PICK_NO_PENALTY = "Customer's pick, no penalty";
+
+export function isCustomerPickOutcome(outcome) {
+  return outcome === 'declined_customer_pick' || outcome === 'ignored_customer_pick';
+}
+
 export async function rejectOrder(orderId, reason = 'Declined delivery offer') {
   if (!orderId) throw new Error('Order ID is required.');
 

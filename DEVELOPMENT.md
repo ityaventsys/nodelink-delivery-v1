@@ -1308,6 +1308,30 @@ from inside `rider_self_check_in` itself, or a `pg_cron` sweep once that's
 enabled (see item 2 above) — is asked for in
 `supabase/PORTAL_REQUEST_match_on_rider_checkin.md` (draft, not yet sent).
 
+**Extra for the rider + choose your rider, added 2026-09-26 (portal `0081`/`0082`).**
+Spec: the portal's "Mobile spec: extra for rider + choose your rider" doc (2026-09-25).
+- `confirm-price.js` always sends `p_price_boost_kobo` (0 when none) — that
+  selects the `create_order` version that takes `p_matching_mode`.
+  `p_price_kobo` is the **total** (quote + extra); the server checks
+  `total − extra` against the quote as before. Extra is whole naira, capped at
+  `floor(quote × 100% / 100) × 100` kobo — the app doesn't read
+  `pricing_config`, so it assumes `max_price_boost_pct` = 100 (`lib/riderChoice.js`).
+- Manual orders skip `match_rider_to_order` (a no-op for them), both after
+  create and in the Track screen's retry poll. The Track screen shows
+  `components/ChooseRiderPanel.js` while a manual order is `created`, or
+  `assigned` with no `accepted_by_rider_at`. `assigned → created` means the
+  pick declined or the offer expired. Switching to automatic is one way.
+- Rider app: `normalizeOrder` carries `price_boost_kobo` / `matching_mode`
+  from `rider_available_orders()`. The offer modal and `JobCard` show
+  "+₦N extra from customer" and "The customer chose you". The modal also shows
+  "No penalty if you decline". The extra is already in
+  `estimated_rider_earning_kobo`, so the earning is unchanged.
+- `rider_order_history()` returns two extra outcomes for customer picks,
+  `declined_customer_pick` and `ignored_customer_pick`, both penalty-free.
+  `trips.js` lists them in the Declined / Ignored tabs, tagged
+  "CUSTOMER'S PICK · NO PENALTY". Older builds see them as unknown values and
+  drop them from those tabs.
+
 `price_kobo` — confirmed kobo, matching `estimatePriceKobo()`'s output, no unit conversion needed between what the app computes and what gets stored.
 
 `clients` row creation: `otpAuth.js`'s `verifyOtp()` upserts it directly right after a successful OTP check (RLS permits this — `clients.id = auth.uid()` exactly, confirmed correct by the portal thread independently). `create_order`'s `p_customer_phone` param is a fallback only, for the rare case that upsert didn't happen for some reason — not the primary path.

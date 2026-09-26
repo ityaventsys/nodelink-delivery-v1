@@ -1,0 +1,76 @@
+import { supabase } from './supabaseClient';
+
+// Extra for the rider + choose-your-own-rider (portal migrations 0081/0082).
+// Spec: "Mobile spec: extra for rider + choose your rider" (2026-09-25).
+// Same `{ data, error }` convention as lib/ratings.js — errors are friendly
+// strings, never raw Postgres text.
+
+// pricing_config.max_price_boost_pct — the app doesn't read pricing_config,
+// so the spec says assume its default. The server enforces the real cap.
+export const MAX_PRICE_BOOST_PCT = 100;
+
+export const EXTRA_QUICK_PICKS_KOBO = [20000, 50000, 100000];
+
+/** Largest extra allowed on a quote: whole naira, at most MAX_PRICE_BOOST_PCT of it. */
+export function maxExtraKobo(quoteKobo) {
+  if (!quoteKobo || quoteKobo <= 0) return 0;
+  return Math.floor((quoteKobo * MAX_PRICE_BOOST_PCT) / 100 / 100) * 100;
+}
+
+/** Order-screen line for an order carrying an extra, or null when it has none. */
+export function extraForRiderLine(order, naira) {
+  const boost = Number(order?.price_boost_kobo) || 0;
+  return boost > 0 ? `includes ${naira(boost)} extra for your rider` : null;
+}
+
+export function isManualMatching(order) {
+  return order?.matching_mode === 'manual';
+}
+
+const one = (data) => (Array.isArray(data) ? data[0] : data);
+
+// `message` substrings from the spec's error table → what the customer sees.
+// `code` lets the screen react (refresh the list, drop the picker).
+function mapChoiceError(message = '') {
+  if (message.includes('not available for this order'))
+    return { code: 'rider_unavailable', error: 'That rider just became unavailable. Pick someone else.' };
+  if (message.includes('already accepted'))
+    return { code: 'accepted', error: 'A rider has already accepted this order.' };
+  if (message.includes('uses automatic matching'))
+    return { code: 'auto', error: "This order is already being matched automatically." };
+  if (message.includes('not found or not yours'))
+    return { code: 'not_found', error: "We couldn't find this order." };
+  return { code: 'error', error: 'Something went wrong. Please try again.' };
+}
+
+/**
+ * `customer_order_available_riders` — riders who can take this order right
+ * now, best rated first: `rider_id, first_name, last_name, plate_number,
+ * vehicle_type, rating, rating_count, checked_in_at`.
+ */
+export async function fetchAvailableRiders(orderId) {
+  const res = await supabase.rpc('customer_order_available_riders', { p_order_id: orderId });
+  if (res.error) return { data: [], ...mapChoiceError(res.error.message) };
+  return { data: res.data ?? [], error: null, code: null };
+}
+
+/** `customer_choose_rider` — offer the order to a rider, or move a pending pick. */
+export async function chooseRider(orderId, riderId) {
+  const res = await supabase.rpc('customer_choose_rider', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+  });
+  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  return { data: one(res.data) ?? null, error: null, code: null };
+}
+
+/** `customer_switch_to_auto_matching` — one way; withdraws any pending pick. */
+export async function switchToAutoMatching(orderId) {
+  const res = await supabase.rpc('customer_switch_to_auto_matching', { p_order_id: orderId });
+  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  return { data: one(res.data) ?? null, error: null, code: null };
+}
+
+export function riderDisplayName(rider) {
+  return [rider?.first_name, rider?.last_name].filter(Boolean).join(' ') || 'Rider';
+}
