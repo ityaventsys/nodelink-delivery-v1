@@ -22,6 +22,8 @@ import { declineCall } from '../lib/calls';
 import { startGlobalMessageWatcher } from '../lib/globalMessageWatcher';
 import { onNetworkRestored } from '../lib/network';
 import { requestAllAppPermissions } from '../lib/permissions';
+import { watchPresenceHeartbeat } from '../lib/presenceHeartbeat';
+import { watchArrivals } from '../lib/arrivalWatch';
 
 LogBox.ignoreLogs([
   '[expo-av]: Expo AV has been deprecated',
@@ -78,6 +80,8 @@ export default function RootLayout() {
     };
 
     registerPushAndWatchers();
+    const stopPresenceWatch = watchPresenceHeartbeat();
+    const stopArrivalWatch = watchArrivals();
     const unsubNet = onNetworkRestored(() => {
       registerPushAndWatchers();
     });
@@ -86,6 +90,8 @@ export default function RootLayout() {
       if (cleanupListeners) cleanupListeners();
       if (unsubNet) unsubNet();
       if (stopWatcher) stopWatcher();
+      stopPresenceWatch();
+      stopArrivalWatch();
     };
   }, []);
   return (

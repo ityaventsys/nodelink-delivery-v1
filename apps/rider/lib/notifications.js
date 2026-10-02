@@ -247,6 +247,17 @@ export async function ensureNotificationChannels() {
     });
 
     // 4. Messages Channel: MAX Importance
+    await Notifications.setNotificationChannelAsync('arrivals', {
+      name: 'NodeLink Arrival Alerts',
+      importance: Notifications.AndroidImportance.MAX,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      vibrationPattern: [0, 300, 150, 300, 150, 300],
+      lightColor: '#10B981',
+      sound: 'arrival_chime.wav',
+      enableLights: true,
+      enableVibrate: true,
+    });
+
     await Notifications.setNotificationChannelAsync('messages', {
       name: 'NodeLink Messages',
       importance: Notifications.AndroidImportance.MAX,
@@ -581,6 +592,10 @@ export function setupNotificationListeners({
     const data = notification?.request?.content?.data;
     if (data?.type === 'incoming_call' || data?.type === 'ongoing_call') {
       // Audio is handled by WebRTC call sound manager
+      return;
+    }
+    if (data?.type === 'arrival') {
+      // arrivalWatch plays its own chime; not a new-order alert
       return;
     }
     if (data?.type === 'chat_message' || data?.type === 'ticket_message') {
