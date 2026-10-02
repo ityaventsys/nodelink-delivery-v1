@@ -6,7 +6,7 @@ import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
-import { estimateDurationSeconds } from '../../lib/routeDuration';
+import { estimateDurationSeconds, routeMinsFromSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -71,6 +71,14 @@ export default function ConfirmPriceScreen() {
     const isScheduled = draft.deliveryOption === 'SCHEDULED';
     const isFlatRate = draft.deliveryOption === 'SAME_DAY' || draft.deliveryOption === 'STANDARD';
     const vehicleType = draft.vehicleType || 'BIKE';
+    // Standard is disabled in this app, but if it's ever re-enabled: on a long
+    // trip it must be priced by quote_long_haul_price, never quote_standard_price
+    // (flat ₦6,000, create_order would reject it) — portal 0084 §2.
+    if (draft.deliveryOption === 'STANDARD' && draft.routeOptions?.STANDARD?.long_haul) {
+      setCreating(false);
+      setError('Long-distance Standard delivery isn’t available in the app yet. Choose Instant.');
+      return;
+    }
     let freshPriceKobo;
 
     if (isScheduled) {
@@ -99,12 +107,11 @@ export default function ConfirmPriceScreen() {
       const quote = Array.isArray(data) ? data[0] : data;
       freshPriceKobo = quote?.price_kobo;
     } else {
-      const durationSeconds = await estimateDurationSeconds(
-        draft.pickupLat,
-        draft.pickupLng,
-        draft.dropoffLat,
-        draft.dropoffLng
-      );
+      // Same drive time Dropoff checked the route with, so the quote and
+      // create_order's p_route_mins agree.
+      const durationSeconds =
+        draft.routeDurationSeconds ??
+        (await estimateDurationSeconds(draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng));
       const { data, error: quoteError } = await supabase.rpc('quote_price', {
         p_pickup_node_id: draft.nodeId,
         p_dropoff_lat: draft.dropoffLat,
@@ -167,6 +174,11 @@ export default function ConfirmPriceScreen() {
       p_width_cm: null,
       p_height_cm: null,
       p_vehicle_type: vehicleType,
+      // Portal 0084 route rules: the Directions drive time. Left out when the
+      // lookup failed, so the server estimates it from straight-line distance.
+      ...(draft.routeDurationSeconds != null
+        ? { p_route_mins: routeMinsFromSeconds(draft.routeDurationSeconds) }
+        : {}),
       ...(draft.senderName
         ? { p_sender_name: draft.senderName, p_sender_phone: draft.senderPhone || null }
         : {}),

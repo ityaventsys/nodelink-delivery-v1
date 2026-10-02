@@ -12,7 +12,7 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
-import { estimateDurationSeconds } from '../../lib/routeDuration';
+import { routeDurationSecondsOrNull } from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
 import {
   DELIVERY_OPTIONS,
@@ -76,19 +76,19 @@ function friendlyQuoteError(error) {
   return msg || 'Could not get a price. Try again.';
 }
 
-function friendlyScheduledQuoteError(error) {
+function friendlyScheduledQuoteError(error, sameDayAvailable) {
   const msg = error?.message ?? '';
   const capMsg = cargoCapMessage(msg);
   if (capMsg) return capMsg;
   // quote_scheduled_price() rejects routes over 120 minutes — exact wording
   // isn't pinned down (portal spec just says "raises an error"), so match
-  // loosely and fall back to the raw message otherwise.
-  //
-  // Fallback is Instant only because Same-day wasn't priced yet as of
-  // 2026-09-12. It's priced now (2026-09-13 doc) — swap this to suggest
-  // Same-day instead, the actual intended fallback for a >120-min route.
-  if (/120|too long|too far|exceeds|not available for this (trip|route)/i.test(msg)) {
-    return 'Scheduled isn’t available for this trip — it’s too far by road. Try Same-day delivery instead.';
+  // loosely and fall back to the raw message otherwise. Only suggest
+  // Same-day when quote_delivery_options() says this route can have it
+  // (portal 0084: a long trip, or one ending after the working day, can't).
+  if (/120|up to 2h|too long|too far|exceeds|not available for this (trip|route)/i.test(msg)) {
+    return sameDayAvailable
+      ? 'Scheduled isn’t available for this trip — it’s too far by road. Try Same-day delivery instead.'
+      : 'Scheduled isn’t available for this trip — it’s too far by road. Try Instant delivery instead.';
   }
   if (/pricing_config is not set up/i.test(msg)) {
     return 'Pricing isn’t configured yet. Try again shortly.';
@@ -124,6 +124,9 @@ export default function DropoffScreen() {
   const [placesError, setPlacesError] = useState(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState(null);
+  // quote_delivery_options() in flight — quotes wait for it, since it can
+  // force NodeSend or rule the chosen option out for this route.
+  const [checkingRoute, setCheckingRoute] = useState(false);
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const [showDescription, setShowDescription] = useState(!!draft.packageDescription);
   const [declaringValue, setDeclaringValue] = useState(!!draft.declaredValueNaira);
@@ -133,6 +136,9 @@ export default function DropoffScreen() {
   const sessionTokenRef = useRef(newSessionToken());
   const debounceRef = useRef(null);
   const quoteDebounceRef = useRef(null);
+  // True while vehicleType is NODESEND only because the route forced it, so
+  // it can go back to Bike if the customer picks a shorter dropoff.
+  const vehicleForcedRef = useRef(false);
 
   const hasDropoffPoint = draft.dropoffLat != null && draft.dropoffLng != null;
   const weightNum = parseFloat(draft.packageWeightKg);
@@ -141,12 +147,18 @@ export default function DropoffScreen() {
   const hasValidDeclaredValue = Number.isFinite(declaredValueNum) && declaredValueNum > 0;
   const isBike = (draft.vehicleType || 'BIKE') === 'BIKE';
   const isNodeSend = draft.vehicleType === 'NODESEND';
+  // Portal 0084: this option on this route is long distance — NodeSend only,
+  // whatever the weight. null row = route not checked yet (or the check failed;
+  // the server still enforces it on create_order).
+  const routeRow = draft.routeOptions?.[draft.deliveryOption] ?? null;
+  const nodeSendRequired = routeRow?.required_vehicle_type === 'NODESEND';
   // Strictly over, not >= — the backend cap is genuinely ">25kg" (25.0kg
   // exactly still prices fine per its worked fixtures, confirmed against the
   // 2026-09-13 doc §4). For BIKE, anything over 25kg requires switching to
   // NODESEND (Van/Truck) or reducing weight. NODESEND is strictly for packages > 25kg.
   const overBikeLimit = hasValidWeight && isBike && weightNum > CARGO_WEIGHT_THRESHOLD_KG;
-  const underNodeSendLimit = hasValidWeight && isNodeSend && weightNum <= CARGO_WEIGHT_THRESHOLD_KG;
+  const underNodeSendLimit =
+    hasValidWeight && isNodeSend && !nodeSendRequired && weightNum <= CARGO_WEIGHT_THRESHOLD_KG;
 
   // Discrete, on-blur trigger (not on every keystroke) — opens the
   // switch modal in place rather than navigating away, so typing an incompatible
@@ -181,6 +193,8 @@ export default function DropoffScreen() {
       dropoffZone: null,
       quoteKobo: null,
       scheduledQuote: null,
+      routeDurationSeconds: null,
+      routeOptions: null,
     });
   };
 
@@ -236,6 +250,64 @@ export default function DropoffScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
 
+  // Route rules (portal migration 0084): once node + dropoff are known, get the
+  // drive time once and ask the server which options this route allows. Re-run
+  // on every mount too (not cached in the draft), since Same-day's answer
+  // depends on the time of day.
+  useEffect(() => {
+    if (!draft.nodeId || !hasDropoffPoint) {
+      setCheckingRoute(false);
+      return;
+    }
+    let cancelled = false;
+    setCheckingRoute(true);
+    (async () => {
+      const durationSeconds = await routeDurationSecondsOrNull(
+        draft.pickupLat,
+        draft.pickupLng,
+        draft.dropoffLat,
+        draft.dropoffLng
+      );
+      const { data, error } = await supabase.rpc('quote_delivery_options', {
+        p_pickup_node_id: draft.nodeId,
+        p_dropoff_lat: draft.dropoffLat,
+        p_dropoff_lng: draft.dropoffLng,
+        p_duration_seconds: durationSeconds,
+      });
+      if (cancelled) return;
+      setCheckingRoute(false);
+      if (error) {
+        // Not fatal: quotes and create_order still apply the same rules
+        // server-side, so the customer sees the reason there instead.
+        console.warn('[dropoff] quote_delivery_options failed:', error.message);
+        patch({ routeDurationSeconds: durationSeconds, routeOptions: null });
+        return;
+      }
+      const byOption = {};
+      for (const row of data ?? []) byOption[row.delivery_option] = row;
+      patch({ routeDurationSeconds: durationSeconds, routeOptions: byOption });
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.nodeId, draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
+
+  // A long trip is NodeSend-only for Instant/Standard — switch the fleet for
+  // the customer, and switch it back if a later dropoff/option no longer needs it.
+  useEffect(() => {
+    if (nodeSendRequired && !isNodeSend) {
+      vehicleForcedRef.current = true;
+      patch({ vehicleType: 'NODESEND' });
+    } else if (!nodeSendRequired && vehicleForcedRef.current && draft.routeOptions) {
+      vehicleForcedRef.current = false;
+      if (isNodeSend && !(hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG)) {
+        patch({ vehicleType: 'BIKE' });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeSendRequired, isNodeSend, draft.routeOptions]);
+
   // Re-quotes whenever the inputs the active delivery option's quote RPC
   // depends on change — dropoff point, weight, pickup node, or the option
   // itself. Only three options ever reach an automated quote here (STANDARD
@@ -261,13 +333,27 @@ export default function DropoffScreen() {
     // Instant `quote_price` branch below and fire a wrong network call
     // before the screen finishes navigating away. Pure guard, no navigation
     // here — the onSelect handlers own that, so there's nothing to race.
+    //
+    // checkingRoute / nodeSendRequired-but-still-Bike: wait for the route
+    // check and the forced fleet switch above, or the quote would be for the
+    // wrong vehicle (quote_price now errors for a Bike on a long trip).
     if (
       !draft.nodeId ||
       !hasDropoffPoint ||
       !hasValidWeight ||
       overBikeLimit ||
-      draft.deliveryOption === 'STANDARD'
+      draft.deliveryOption === 'STANDARD' ||
+      checkingRoute ||
+      (nodeSendRequired && !isNodeSend)
     ) {
+      patch({ quoteKobo: null, scheduledQuote: null });
+      return;
+    }
+
+    // The route rules the chosen option out (too far, past the working day,
+    // long-distance pricing not set up) — show the server's own reason.
+    if (routeRow && !routeRow.available) {
+      setQuoteError(routeRow.reason || 'This delivery speed isn’t available for this trip. Choose another.');
       patch({ quoteKobo: null, scheduledQuote: null });
       return;
     }
@@ -296,12 +382,9 @@ export default function DropoffScreen() {
         return;
       }
 
-      const durationSeconds = await estimateDurationSeconds(
-        draft.pickupLat,
-        draft.pickupLng,
-        draft.dropoffLat,
-        draft.dropoffLng
-      );
+      // Same Directions duration the route check used; 0 if it failed
+      // (portal-confirmed valid for these two — see lib/routeDuration.js).
+      const durationSeconds = draft.routeDurationSeconds ?? 0;
 
       if (draft.deliveryOption === 'SCHEDULED') {
         const { data, error } = await supabase.rpc('quote_scheduled_price', {
@@ -315,7 +398,7 @@ export default function DropoffScreen() {
         setQuoting(false);
 
         if (error) {
-          setQuoteError(friendlyScheduledQuoteError(error));
+          setQuoteError(friendlyScheduledQuoteError(error, draft.routeOptions?.SAME_DAY?.available ?? true));
           patch({ quoteKobo: null, scheduledQuote: null });
           return;
         }
@@ -343,6 +426,8 @@ export default function DropoffScreen() {
         patch({ quoteKobo: null, scheduledQuote: null });
         return;
       }
+      // Long trips: vehicleType is NODESEND by now, and quote_price prices
+      // that at the long-distance rate itself (portal 0084 §2).
       patch({ quoteKobo: data, scheduledQuote: null });
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, QUOTE_DEBOUNCE_MS);
@@ -358,6 +443,9 @@ export default function DropoffScreen() {
     hasDropoffPoint,
     hasValidWeight,
     overBikeLimit,
+    checkingRoute,
+    draft.routeOptions,
+    draft.routeDurationSeconds,
   ]);
 
   function handleQueryChange(text) {
@@ -430,7 +518,8 @@ export default function DropoffScreen() {
     isReceiverPhoneValid &&
     isDeclaredValueValid &&
     draft.quoteKobo &&
-    !quoting
+    !quoting &&
+    !checkingRoute
   );
 
   function validationMessage() {
@@ -444,7 +533,8 @@ export default function DropoffScreen() {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
     }
     if (!selectedOption?.enabled) return 'This delivery option isn’t available yet — choose another.';
-    if (quoting) return null;
+    if (routeRow && !routeRow.available) return routeRow.reason || 'This delivery speed isn’t available for this trip.';
+    if (quoting || checkingRoute) return null;
     if (!draft.quoteKobo) return quoteError || 'Could not get a price yet — check the fields above.';
     return null;
   }
@@ -556,7 +646,11 @@ export default function DropoffScreen() {
               <Text style={styles.fleetSummaryValue} numberOfLines={1}>
                 {draft.vehicleType === 'NODESEND' ? 'NodeSend' : 'Bike'}
                 <Text style={styles.fleetSummaryCap}>
-                  {draft.vehicleType === 'NODESEND' ? ' • Above 25kg' : ' • Up to 25kg'}
+                  {draft.vehicleType === 'NODESEND'
+                    ? nodeSendRequired
+                      ? ' • Long distance'
+                      : ' • Above 25kg'
+                    : ' • Up to 25kg'}
                 </Text>
               </Text>
             </View>
@@ -565,10 +659,18 @@ export default function DropoffScreen() {
             style={styles.changeFleetBtn}
             onPress={() => {
               if (draft.vehicleType === 'NODESEND') {
+                if (nodeSendRequired) {
+                  showToast(
+                    `This trip is about ${formatRbtDuration(routeRow.route_mins)} by road — too long for a bike, so it goes by NodeSend.`,
+                    { tone: 'error' }
+                  );
+                  return;
+                }
                 if (hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG) {
                   setCargoModalVisible(true);
                   return;
                 }
+                vehicleForcedRef.current = false;
                 patch({ vehicleType: 'BIKE' });
               } else {
                 if (hasValidWeight && weightNum <= CARGO_WEIGHT_THRESHOLD_KG) {
@@ -584,6 +686,13 @@ export default function DropoffScreen() {
             <Text style={styles.changeFleetText}>Switch</Text>
           </Pressable>
         </View>
+
+        {nodeSendRequired && isNodeSend ? (
+          <Text style={styles.hint}>
+            Long-distance trip (about {formatRbtDuration(routeRow.route_mins)} by road) — only NodeSend can
+            take it, at the long-distance rate.
+          </Text>
+        ) : null}
 
         <Text style={[styles.label, styles.sectionSpacing]}>Package details</Text>
 
@@ -713,10 +822,12 @@ export default function DropoffScreen() {
           style={{ marginTop: 6 }}
         />
 
-        {quoting ? (
+        {quoting || (checkingRoute && hasValidWeight) ? (
           <View style={styles.estimateCard}>
             <ActivityIndicator size="small" color={colors.green} />
-            <Text style={styles.estimatingText}>Calculating price quote…</Text>
+            <Text style={styles.estimatingText}>
+              {checkingRoute ? 'Checking the route…' : 'Calculating price quote…'}
+            </Text>
           </View>
         ) : quoteError ? (
           <Text style={styles.error}>{quoteError}</Text>
@@ -764,7 +875,7 @@ export default function DropoffScreen() {
 
         <Button
           label="See price and confirm"
-          disabled={!canProceed || quoting}
+          disabled={!canProceed || quoting || checkingRoute}
           onPress={() => {
             if (overBikeLimit) {
               setCargoModalVisible(true);
@@ -787,6 +898,7 @@ export default function DropoffScreen() {
       <DeliveryOptionSheet
         visible={optionSheetOpen}
         selected={draft.deliveryOption}
+        availability={draft.routeOptions}
         onClose={() => setOptionSheetOpen(false)}
         onSelect={(option) => {
           patch({ deliveryOption: option });
