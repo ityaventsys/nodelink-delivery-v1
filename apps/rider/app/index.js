@@ -14,6 +14,7 @@ import { colors, spacing, typography, motion } from '../lib/theme';
 import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
 import { RIDER_POLICY_VERSION } from '../constants/policy';
+import { hasAcceptedCurrentPolicy } from '../lib/policyAcceptance';
 import { BrandText } from '../components/BrandText';
 import { DotLoader } from '../components/DotLoader';
 
@@ -40,7 +41,10 @@ export default function Splash() {
         // bump (RIDER_POLICY_VERSION) re-prompts a rider who agreed to an
         // older version, instead of any past acceptance silently covering
         // every future version forever.
-        if (sess.acceptedPolicyVersion === RIDER_POLICY_VERSION) {
+        const accepted =
+          sess.acceptedPolicyVersion === RIDER_POLICY_VERSION ||
+          (await hasAcceptedCurrentPolicy(sess.riderId));
+        if (accepted) {
           router.replace('/(main)');
         } else {
           router.replace('/(auth)/policy');
