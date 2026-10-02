@@ -1,40 +1,106 @@
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabaseClient';
 import { ensureRiderSession } from './authSession';
+import { getState } from './riderState';
+import { fetchActiveNodes } from './nodes';
+import { getCachedLocation, requestForegroundLocation } from './location';
 
 const ACTIVE_ZONE_KEY = 'nodelink_rider_active_zone_v1';
 
-// Common known dropoff zones in Abuja and Lagos for instant one-tap selection
-export const POPULAR_ZONES = [
-  // Abuja Zones
-  'Mpape, Abuja',
-  'Gwagwalada, Abuja',
-  'Wuse 2, Abuja',
-  'Garki, Abuja',
-  'Maitama, Abuja',
-  'Jabi, Abuja',
-  'Utako, Abuja',
-  'Gwarinpa, Abuja',
-  'Kubwa, Abuja',
-  'Apo, Abuja',
-  'Lugbe, Abuja',
-  'Asokoro, Abuja',
-  'Central Area, Abuja',
-  'Karu, Abuja',
-  'Nyanya, Abuja',
-  // Lagos Zones
-  'Ikeja, Lagos',
-  'Yaba, Lagos',
-  'Lekki Phase 1, Lagos',
-  'Victoria Island, Lagos',
-  'Surulere, Lagos',
-  'Maryland, Lagos',
-  'Ikoyi, Lagos',
-  'Oshodi, Lagos',
-  'Ajah, Lagos',
-  'Marina / Island, Lagos',
-  'Festac, Lagos',
+// Common known dropoff zones for instant one-tap selection, grouped by the
+// portal's service_nodes.state value so a rider only sees their own state.
+const ZONES_BY_STATE = [
+  {
+    state: 'FCT (Abuja)',
+    zones: [
+      'Mpape, Abuja',
+      'Gwagwalada, Abuja',
+      'Wuse 2, Abuja',
+      'Garki, Abuja',
+      'Maitama, Abuja',
+      'Jabi, Abuja',
+      'Utako, Abuja',
+      'Gwarinpa, Abuja',
+      'Kubwa, Abuja',
+      'Apo, Abuja',
+      'Lugbe, Abuja',
+      'Asokoro, Abuja',
+      'Central Area, Abuja',
+      'Karu, Abuja',
+      'Nyanya, Abuja',
+    ],
+  },
+  {
+    state: 'Lagos',
+    zones: [
+      'Ikeja, Lagos',
+      'Yaba, Lagos',
+      'Lekki Phase 1, Lagos',
+      'Victoria Island, Lagos',
+      'Surulere, Lagos',
+      'Maryland, Lagos',
+      'Ikoyi, Lagos',
+      'Oshodi, Lagos',
+      'Ajah, Lagos',
+      'Marina / Island, Lagos',
+      'Festac, Lagos',
+    ],
+  },
 ];
+
+function stateKey(state) {
+  return String(state || '').toLowerCase().replace(/[^a-z]/g, '');
+}
+
+/** Popular zones for one state; empty when the state is unknown or unlisted. */
+export function popularZonesForState(state) {
+  const key = stateKey(state);
+  if (!key) return [];
+  return ZONES_BY_STATE.find((entry) => stateKey(entry.state) === key)?.zones || [];
+}
+
+function distanceMeters(aLat, aLng, bLat, bLng) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+/**
+ * The state the rider is working in: their checked-in node's state, else the
+ * state of the active node nearest their GPS position. Null if neither is known.
+ */
+export async function resolveRiderState() {
+  const current = getState().currentNode;
+  if (current?.state) return current.state;
+
+  const nodes = (await fetchActiveNodes().catch(() => [])) || [];
+  const withState = nodes.filter((n) => n.state);
+  // A node restored from presenceStore may predate the `state` field.
+  const known = current?.id && withState.find((n) => n.id === current.id);
+  if (known) return known.state;
+  if (withState.length === 0) return null;
+
+  let coords = getCachedLocation();
+  if (!coords) {
+    const { position } = await requestForegroundLocation();
+    coords = position?.coords;
+  }
+  if (!coords) return null;
+
+  let nearest = null;
+  let best = Infinity;
+  for (const node of withState) {
+    const d = distanceMeters(coords.latitude, coords.longitude, node.lat, node.lng);
+    if (d < best) {
+      best = d;
+      nearest = node;
+    }
+  }
+  return nearest?.state || null;
+}
 
 const listeners = new Set();
 let cachedZone = null;

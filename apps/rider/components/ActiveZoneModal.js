@@ -20,7 +20,8 @@ import {
   getActiveZone,
   setActiveZone,
   clearActiveZone,
-  POPULAR_ZONES,
+  popularZonesForState,
+  resolveRiderState,
   subscribeActiveZone,
 } from '../lib/zones';
 import {
@@ -40,6 +41,8 @@ export function ActiveZoneModal({ visible, onClose }) {
   const [resolvingStatus, setResolvingStatus] = useState('');
   const [pendingZone, setPendingZone] = useState(null); // Zone awaiting user confirmation
   const [saving, setSaving] = useState(false);
+  const [riderState, setRiderState] = useState(null);
+  const [stateLoading, setStateLoading] = useState(false);
 
   const sessionTokenRef = useRef(newSessionToken());
   const debounceTimerRef = useRef(null);
@@ -60,6 +63,22 @@ export function ActiveZoneModal({ visible, onClose }) {
       setIsResolving(false);
     }
   }, [visible]);
+
+  // Only show popular zones for the state the rider is working in.
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    setStateLoading(true);
+    resolveRiderState()
+      .then((s) => alive && setRiderState(s))
+      .catch(() => {})
+      .finally(() => alive && setStateLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [visible]);
+
+  const popularZones = popularZonesForState(riderState);
 
   // Debounced places autocomplete (350ms)
   const handleQueryChange = (text) => {
@@ -378,30 +397,47 @@ export function ActiveZoneModal({ visible, onClose }) {
                 </View>
               ) : (
                 <View style={styles.popularContainer}>
-                  <Text style={styles.sectionHeader}>QUICK SELECT POPULAR CANONICAL ZONES</Text>
-                  <ScrollView style={styles.zonesScroll} showsVerticalScrollIndicator={false}>
-                    <View style={styles.chipGrid}>
-                      {POPULAR_ZONES.map((z) => {
-                        const isSelected = currentZone?.toLowerCase() === z.toLowerCase();
-                        return (
-                          <Pressable
-                            key={z}
-                            onPress={() => handleSelectPopularZone(z)}
-                            style={[styles.zoneChip, isSelected && styles.zoneChipSelected]}
-                          >
-                            <Ionicons
-                              name={isSelected ? 'checkmark-circle' : 'location-outline'}
-                              size={13}
-                              color={isSelected ? '#FFFFFF' : '#059669'}
-                            />
-                            <Text style={[styles.zoneChipText, isSelected && styles.zoneChipTextSelected]}>
-                              {z}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                  <Text style={styles.sectionHeader}>
+                    {riderState
+                      ? `POPULAR ZONES IN ${riderState.toUpperCase()}`
+                      : 'POPULAR ZONES'}
+                  </Text>
+                  {stateLoading && !riderState ? (
+                    <ActivityIndicator size="small" color="#059669" style={{ paddingVertical: 20 }} />
+                  ) : popularZones.length === 0 ? (
+                    <View style={styles.noResultsBox}>
+                      <Ionicons name="map-outline" size={24} color="#94A3B8" />
+                      <Text style={styles.noResultsText}>
+                        {riderState
+                          ? `No quick-select zones for ${riderState} yet. Search for your area or use your current location.`
+                          : 'Could not detect your state. Search for your area or use your current location.'}
+                      </Text>
                     </View>
-                  </ScrollView>
+                  ) : (
+                    <ScrollView style={styles.zonesScroll} showsVerticalScrollIndicator={false}>
+                      <View style={styles.chipGrid}>
+                        {popularZones.map((z) => {
+                          const isSelected = currentZone?.toLowerCase() === z.toLowerCase();
+                          return (
+                            <Pressable
+                              key={z}
+                              onPress={() => handleSelectPopularZone(z)}
+                              style={[styles.zoneChip, isSelected && styles.zoneChipSelected]}
+                            >
+                              <Ionicons
+                                name={isSelected ? 'checkmark-circle' : 'location-outline'}
+                                size={13}
+                                color={isSelected ? '#FFFFFF' : '#059669'}
+                              />
+                              <Text style={[styles.zoneChipText, isSelected && styles.zoneChipTextSelected]}>
+                                {z}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
+                  )}
                 </View>
               )}
 
