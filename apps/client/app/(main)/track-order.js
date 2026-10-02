@@ -35,6 +35,7 @@ import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
+import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
 import { formatRiderRating } from '../../lib/ratings';
 
 function naira(kobo) {
@@ -378,6 +379,34 @@ export default function TrackOrderScreen() {
     () => orders.find((o) => o.id === selectedId) ?? null,
     [orders, selectedId]
   );
+
+  // Rider arrived at pickup (portal 0087): orders.rider_arrived_at goes
+  // null → timestamp when they arrive, back to null if they walk away, and
+  // gets a new timestamp when they return. Chime on each null → value change
+  // for the order on screen; a value already set when we first saw the order
+  // only shows the banner. A foreground push for this same order stays quiet
+  // (lib/riderArrived.js) so the customer doesn't hear it twice.
+  const seenArrivalRef = useRef(new Map()); // orderId -> rider_arrived_at last seen
+  useEffect(() => {
+    const seen = seenArrivalRef.current;
+    for (const o of orders) {
+      const known = seen.has(o.id);
+      const before = seen.get(o.id) || null;
+      const now = o.rider_arrived_at || null;
+      seen.set(o.id, now);
+      if (known && !before && now && o.id === selectedId && o.status === 'assigned') {
+        playRiderArrivedChime();
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+    }
+  }, [orders, selectedId]);
+
+  useEffect(() => {
+    setTrackingOrderId(selectedId);
+    return () => setTrackingOrderId(null);
+  }, [selectedId]);
+
+  const riderAtPickup = selected?.status === 'assigned' && Boolean(selected?.rider_arrived_at);
 
   const hasRoutePoints =
     selected &&
@@ -1034,6 +1063,20 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {riderAtPickup ? (
+          <View style={styles.arrivedBanner}>
+            <View style={styles.arrivedIconWrap}>
+              <Ionicons name="bicycle" size={18} color="#047857" />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.arrivedTitle}>Your rider is here</Text>
+              <Text style={styles.arrivedText}>
+                Your rider is at the pickup point. Please have the package ready.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
         {selected?.payment_method === 'cash' && !isTerminal ? (
           <View style={styles.codBanner}>
@@ -1632,6 +1675,28 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: 0.3,
   },
+  arrivedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  arrivedIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#D1FAE5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  arrivedTitle: { fontSize: 13, fontWeight: '800', color: '#065F46' },
+  arrivedText: { fontSize: 12, fontWeight: '600', color: '#047857', marginTop: 1 },
   codBanner: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -6,13 +6,20 @@ import RNCallKeep, { setupCallKeep } from './callKeep';
 import { showIncomingCallNotification, showMissedCallNotification } from './incomingCallNotification';
 import { showOrderStatusNotification } from './orderStatusNotification';
 import { orderNotificationRoute } from './orderNotificationRoute';
+import {
+  RIDER_ARRIVED_PUSH_TYPE,
+  ensureRiderArrivedChannel,
+  handleForegroundRiderArrived,
+} from './riderArrived';
 
 const ORDER_STATUS_TYPES = ['order_delivered', 'order_failed'];
+// Pushes whose tap opens the order (tracking, or rating for delivered).
+const ORDER_TAP_TYPES = [...ORDER_STATUS_TYPES, RIDER_ARRIVED_PUSH_TYPE];
 
 // Tap on an order push that FCM itself displayed (app backgrounded/killed —
 // notifee never sees these, so lib/orderWatcher.js can't route them).
 function openOrderFromPush(remoteMessage) {
-  if (!ORDER_STATUS_TYPES.includes(remoteMessage?.data?.type)) return;
+  if (!ORDER_TAP_TYPES.includes(remoteMessage?.data?.type)) return;
   const route = orderNotificationRoute(remoteMessage.data);
   if (!route) return;
   try {
@@ -43,6 +50,9 @@ let started = false;
 export async function initPush() {
   if (Platform.OS !== 'android' || started) return;
   started = true;
+
+  // The rider-arrived push only plays its chime if this channel already exists.
+  ensureRiderArrivedChannel();
 
   try {
     const token = await messaging().getToken();
@@ -84,6 +94,10 @@ export async function initPush() {
   // from remoteMessage.data (which only has type/order_id/reference).
   messaging().onMessage(async (remoteMessage) => {
     const type = remoteMessage?.data?.type;
+    if (type === RIDER_ARRIVED_PUSH_TYPE) {
+      await handleForegroundRiderArrived(remoteMessage);
+      return;
+    }
     if (ORDER_STATUS_TYPES.includes(type) && remoteMessage?.notification) {
       await showOrderStatusNotification(
         remoteMessage.data,

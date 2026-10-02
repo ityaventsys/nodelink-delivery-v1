@@ -96,6 +96,7 @@
       "@config-plugins/react-native-callkeep",
       "./plugins/withNotifeeAndroidMavenRepo",
       "./plugins/withFullscreenCallIntent",
+      "./plugins/withRiderArrivedSound",
       [
         "expo-splash-screen",
         {
