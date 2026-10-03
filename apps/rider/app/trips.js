@@ -13,7 +13,7 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as DocumentPicker from 'expo-document-picker';
@@ -70,7 +70,11 @@ export default function TripsScreen() {
   const [fetchError, setFetchError] = useState('');
 
   // Primary Tab: 'completed' | 'declined' | 'remittances'
-  const [mainTab, setMainTab] = useState('completed');
+  // `tab` lets the discipline card's "Remit now" open straight on Remittances.
+  const params = useLocalSearchParams();
+  const [mainTab, setMainTab] = useState(
+    MAIN_TABS.some((t) => t.key === params?.tab) ? params.tab : 'completed'
+  );
   // Sub-filter for completed trips: 'all' | 'cod' | 'online'
   const [completedFilter, setCompletedFilter] = useState('all');
 

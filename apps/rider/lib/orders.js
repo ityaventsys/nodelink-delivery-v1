@@ -548,7 +548,13 @@ export async function fetchRiderJobsAndOffers(riderId) {
 export function toAcceptError(error) {
   const raw = error?.message || 'Could not accept order.';
   let err;
-  if (raw.includes('maximum number of jobs in progress')) {
+  if (typeof error?.hint === 'string' && error.hint.startsWith('rider_blocked:')) {
+    // Suspended / on hold / under review / deactivated (portal 0088). Keep the
+    // hint so screens open the discipline card instead of a generic alert.
+    err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
+    err.code = 'RIDER_BLOCKED';
+    err.hint = error.hint;
+  } else if (raw.includes('maximum number of jobs in progress')) {
     err = new Error('You already have the maximum of 3 jobs. Finish one before accepting another.');
     err.code = 'BATCH_FULL';
   } else if (raw.includes('already taken') || raw.includes('no longer available')) {

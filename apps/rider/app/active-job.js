@@ -65,6 +65,7 @@ import { fetchNavRoute, getNavigationProgress, openExternalNavigation } from '..
 import { checkArrival, hasArrived, subscribeArrival } from '../lib/arrivalWatch';
 import { ArrivedButton } from '../components/ArrivedButton';
 import { getJobTarget, targetPoint } from '../lib/jobTarget';
+import { showBlockedIfDisciplined } from '../lib/disciplineNav';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import {
@@ -943,7 +944,9 @@ export default function ActiveJobScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      Alert.alert('Could not accept order', err?.message || 'Please try again.');
+      if (!showBlockedIfDisciplined(err)) {
+        Alert.alert('Could not accept order', err?.message || 'Please try again.');
+      }
     } finally {
       setAccepting(false);
     }
@@ -1762,6 +1765,9 @@ export default function ActiveJobScreen() {
                 <Text style={styles.cancelSub}>
                   Select a reason to release this job back to the node queue.
                 </Text>
+                <Text style={styles.declineFreeNote}>
+                  Declining an offer is free. It doesn't count against your record.
+                </Text>
               </View>
             </View>
 
@@ -1875,6 +1881,9 @@ export default function ActiveJobScreen() {
                 <Text style={styles.cancelTitle}>Cancel Delivery Order?</Text>
                 <Text style={styles.cancelSub}>
                   The order will be released back to the node queue for other riders.
+                </Text>
+                <Text style={styles.cancelRecordWarning}>
+                  Cancelling after accepting counts against your record. Continue?
                 </Text>
               </View>
             </View>
@@ -2624,6 +2633,8 @@ const styles = StyleSheet.create({
   },
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
+  declineFreeNote: { fontSize: 12, color: colors.green, fontWeight: '600', marginTop: 4 },
   cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
   groupContainer: { marginBottom: 12 },
   groupHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6, marginTop: 4 },

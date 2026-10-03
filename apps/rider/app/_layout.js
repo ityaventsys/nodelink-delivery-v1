@@ -24,6 +24,8 @@ import { onNetworkRestored } from '../lib/network';
 import { requestAllAppPermissions } from '../lib/permissions';
 import { watchPresenceHeartbeat } from '../lib/presenceHeartbeat';
 import { watchArrivals } from '../lib/arrivalWatch';
+import { watchDiscipline } from '../lib/discipline';
+import { openDiscipline } from '../lib/disciplineNav';
 
 LogBox.ignoreLogs([
   '[expo-av]: Expo AV has been deprecated',
@@ -58,6 +60,9 @@ export default function RootLayout() {
       onCallDecline: (callId) => {
         declineCall(callId).catch(() => {});
       },
+      onDisciplineTap: () => {
+        openDiscipline();
+      },
       onReceiverPhoneUpdated: (orderId) => {
         // Navigate to active job screen to trigger order refresh with new phone number
         router.push({ pathname: '/active-job', params: { orderId } });
@@ -82,6 +87,7 @@ export default function RootLayout() {
     registerPushAndWatchers();
     const stopPresenceWatch = watchPresenceHeartbeat();
     const stopArrivalWatch = watchArrivals();
+    const stopDisciplineWatch = watchDiscipline();
     const unsubNet = onNetworkRestored(() => {
       registerPushAndWatchers();
     });
@@ -92,6 +98,7 @@ export default function RootLayout() {
       if (stopWatcher) stopWatcher();
       stopPresenceWatch();
       stopArrivalWatch();
+      stopDisciplineWatch();
     };
   }, []);
   return (
@@ -111,6 +118,7 @@ export default function RootLayout() {
         <Stack.Screen name="support" options={{ headerShown: false }} />
         <Stack.Screen name="ticket-detail" options={{ headerShown: false }} />
         <Stack.Screen name="order-chat" options={{ headerShown: false }} />
+        <Stack.Screen name="discipline" options={{ headerShown: false }} />
       </Stack>
       <OrderAlertModal />
       <IncomingCallModal />

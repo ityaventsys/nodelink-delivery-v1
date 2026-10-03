@@ -37,6 +37,7 @@ import {
 import { session } from '../../lib/session';
 import { getRiderDebtStatus } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
+import { showBlockedIfDisciplined } from '../../lib/disciplineNav';
 
 export default function JobsScreen() {
   const [state, setState] = useState(getState());
@@ -158,7 +159,9 @@ export default function JobsScreen() {
       router.push({ pathname: '/active-job', params: { orderId: order.id } });
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      Alert.alert('Unable to claim job', err?.message || 'This job is no longer available.');
+      if (!showBlockedIfDisciplined(err)) {
+        Alert.alert('Unable to claim job', err?.message || 'This job is no longer available.');
+      }
       loadJobs();
     } finally {
       setClaimingId(null);

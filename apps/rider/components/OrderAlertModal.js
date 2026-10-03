@@ -23,6 +23,7 @@ import {
 } from '../lib/orders';
 import { setActiveOrder, setActiveJobs, removeJob, getState, MAX_RIDER_BATCH_JOBS } from '../lib/riderState';
 import { session } from '../lib/session';
+import { showBlockedIfDisciplined } from '../lib/disciplineNav';
 import {
   subscribeToAssignedOrders,
   startOrderAlertRinger,
@@ -320,8 +321,12 @@ export function OrderAlertModal() {
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       api.current.closeAndAdvance();
-      // BATCH_FULL / BATCH_INCOMPATIBLE (0062) or TAKEN (offer lapsed, 0067)
-      Alert.alert('Could not accept order', err?.message || 'This job is no longer available.');
+      // A sanction that started while the offer was on screen (0088) opens the
+      // discipline screen; otherwise BATCH_FULL / BATCH_INCOMPATIBLE (0062) or
+      // TAKEN (offer lapsed, 0067).
+      if (!showBlockedIfDisciplined(err)) {
+        Alert.alert('Could not accept order', err?.message || 'This job is no longer available.');
+      }
     } finally {
       acceptingRef.current = false;
       setAccepting(false);

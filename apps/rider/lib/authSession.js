@@ -3,6 +3,7 @@ import { supabase } from './supabaseClient';
 import { session } from './session';
 import { presenceStore } from './presenceStore';
 import { clearPresence } from './riderState';
+import { resetDiscipline } from './discipline';
 
 let ensurePromise = null;
 
@@ -77,6 +78,7 @@ export async function forceSignOut() {
   await presenceStore.clear().catch(() => {});
   clearPresence(); // stops the presence heartbeat
   await session.clear();
+  resetDiscipline();
 }
 
 /**

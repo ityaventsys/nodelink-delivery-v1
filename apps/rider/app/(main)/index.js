@@ -45,6 +45,8 @@ import {
 } from '../../lib/riderState';
 import { JobSwitcher } from '../../components/JobSwitcher';
 import { ArrivedButton } from '../../components/ArrivedButton';
+import { DisciplineBlockCard, DisciplineBanner } from '../../components/DisciplineCard';
+import { useDiscipline, refreshDiscipline, isRiderBlockedError } from '../../lib/discipline';
 import { getJobTarget, targetPoint } from '../../lib/jobTarget';
 import { checkArrival } from '../../lib/arrivalWatch';
 import { OtherJobMarkers } from '../../components/OtherJobMarkers';
@@ -165,6 +167,9 @@ export default function Home() {
   const [callTarget, setCallTarget] = useState('sender');
   const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
 
+  const discipline = useDiscipline();
+  const isBlocked = Boolean(discipline.data?.block);
+
   const mapRef = useRef(null);
   const hasCenteredOnMount = useRef(false);
   const prevLocationRef = useRef(null);
@@ -224,6 +229,18 @@ export default function Home() {
       }),
     []
   );
+
+  // Discipline state (portal 0088): read it when Home opens. A sanction closes
+  // the rider's check-in server-side, so mirror that here once no job is held.
+  useEffect(() => {
+    refreshDiscipline().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isBlocked || !state.currentNode || state.activeJobs.length > 0) return;
+    clearLocalCheckOut();
+    presenceStore.clear().catch(() => {});
+  }, [isBlocked, state.currentNode, state.activeJobs.length]);
 
   // 2. Continuous sync of active order for the rider
   useEffect(() => {
@@ -825,7 +842,13 @@ export default function Home() {
       presenceStore.set(nearest.node).catch(() => {});
       requestBackgroundPresencePermission().catch(() => {});
     } catch (error) {
-      setPresenceError(error?.message || 'Could not check in at this service node.');
+      if (isRiderBlockedError(error)) {
+        // Suspended / on hold / deactivated: the discipline card that replaces
+        // this button explains it, so don't show a generic error.
+        await refreshDiscipline({ force: true });
+      } else {
+        setPresenceError(error?.message || 'Could not check in at this service node.');
+      }
     } finally {
       setPresenceLoading(false);
     }
@@ -1141,6 +1164,9 @@ export default function Home() {
             </Text>
           </View>
         ) : null}
+
+        {/* Warning notice, or the block reminder while finishing accepted jobs */}
+        <DisciplineBanner showBlock={isOnActiveJob} style={styles.disciplineBanner} />
       </SafeAreaView>
 
       {/* FLOATING MAP FABS */}
@@ -1389,6 +1415,11 @@ export default function Home() {
               </View>
             </View>
           )
+        ) : isBlocked ? (
+          /* Suspended / on hold / under review / deactivated: explains the
+             block in place of the check-in button (the server refuses
+             check-in and accept regardless). */
+          <DisciplineBlockCard />
         ) : (
           /* ------------------------------------------------------------ */
           /* SCENARIO 2: NO ACTIVE ORDER -> SERVICE NODE STATUS CARD      */
@@ -1568,6 +1599,9 @@ export default function Home() {
                 <Text style={styles.cancelSub}>
                   The order will be released back to the node queue for other riders.
                 </Text>
+                <Text style={styles.cancelRecordWarning}>
+                  Cancelling after accepting counts against your record. Continue?
+                </Text>
               </View>
             </View>
 
@@ -1653,6 +1687,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     maxWidth: 390,
   },
+  disciplineBanner: { marginTop: 8, maxWidth: 500 },
   headerGlass: {
     borderRadius: 30,
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
@@ -2070,6 +2105,7 @@ const styles = StyleSheet.create({
   },
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
   cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
   reasonItem: {
     flexDirection: 'row',
