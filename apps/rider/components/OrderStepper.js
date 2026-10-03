@@ -11,14 +11,10 @@ const MILESTONES = [
 ];
 
 export function OrderStepper({ currentStatus, style }) {
-  let currentIndex = 0;
-  if (currentStatus === 'picked_up') {
-    currentIndex = 1;
-  } else if (currentStatus === 'in_transit') {
-    currentIndex = 2;
-  } else if (currentStatus === 'delivered') {
-    currentIndex = 3;
-  }
+  // A milestone is ticked as soon as the order REACHES that status; the dot
+  // sits on the next one the rider is working towards.
+  const reachedIndex = MILESTONES.findIndex((m) => m.key === currentStatus);
+  const currentIndex = (reachedIndex === -1 ? 0 : reachedIndex) + 1;
 
   return (
     <View style={[styles.container, style]}>

@@ -7,13 +7,15 @@ import {
   Pressable,
   Animated,
   Alert,
+  AppState,
 } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo, formatNaira } from '../lib/payments';
+import { formatKobo, formatNaira, getOrderMoney } from '../lib/payments';
+import { CashBreakdown } from './CashBreakdown';
 import {
   formatOrderRef,
   rejectOrder,
@@ -28,6 +30,8 @@ import {
   subscribeToAssignedOrders,
   startOrderAlertRinger,
   stopOrderAlertRinger,
+  postOrderOfferNotification,
+  dismissOrderOfferNotification,
 } from '../lib/notifications';
 
 // Matches the server: an offer nobody answers is withdrawn after 2 minutes
@@ -60,6 +64,7 @@ export function OrderAlertModal() {
   const progressAnim = useRef(new Animated.Value(1)).current;
   const riderIdRef = useRef(null);
   const presentingIdRef = useRef(null); // offer currently on screen
+  const presentingOrderRef = useRef(null);
   const queueRef = useRef([]); // further offers waiting their turn
   const acceptingRef = useRef(false);
   // Long-lived effects/timers call through here so they always see the
@@ -75,10 +80,18 @@ export function OrderAlertModal() {
     }
   };
 
+  // An unanswered offer: never ring for it again. It stays claimable — the
+  // server keeps listing it on the Jobs tab with `missed_offer` (portal 0089).
+  api.current.markLapsed = (order) => {
+    if (order?.id) lapsedOrderIds.add(order.id);
+  };
+
   api.current.closeAndAdvance = () => {
     stopOrderAlertRinger();
     api.current.stopTimer();
+    dismissOrderOfferNotification(presentingIdRef.current);
     presentingIdRef.current = null;
+    presentingOrderRef.current = null;
     setVisible(false);
     setAssignedOrder(null);
     api.current.presentNext();
@@ -100,16 +113,26 @@ export function OrderAlertModal() {
     if (remaining <= 0) {
       // Waited in the queue past its own deadline — the server has (or is
       // about to have) withdrawn it.
-      lapsedOrderIds.add(order.id);
+      api.current.markLapsed(order);
       api.current.presentNext();
       return;
     }
 
     presentingIdRef.current = order.id;
+    presentingOrderRef.current = order;
     setAssignedOrder(order);
     setVisible(true);
     setSecondsLeft(remaining);
     startOrderAlertRinger().catch(() => {});
+    if (AppState.currentState !== 'active') {
+      const money = getOrderMoney(order);
+      postOrderOfferNotification(
+        order,
+        `${order.ref || formatOrderRef(order.id)} · Earn ${formatNaira(money.earningKobo)}` +
+          (money.isCash ? ` · Collect ${formatNaira(money.totalKobo)} cash` : '') +
+          '. Open the app to accept.'
+      );
+    }
 
     progressAnim.setValue(remaining / OFFER_TIMEOUT_SECS);
     Animated.timing(progressAnim, {
@@ -123,7 +146,7 @@ export function OrderAlertModal() {
       const left = remainingAt();
       setSecondsLeft(left);
       if (left <= 0) {
-        lapsedOrderIds.add(order.id);
+        api.current.markLapsed(order);
         api.current.closeAndAdvance();
       }
     }, 1000);
@@ -167,13 +190,14 @@ export function OrderAlertModal() {
     const liveIds = new Set(serverOffers.map((o) => o.id));
 
     if (queueRef.current.some((o) => !liveIds.has(o.id))) {
+      queueRef.current.filter((o) => !liveIds.has(o.id)).forEach(api.current.markLapsed);
       queueRef.current = queueRef.current.filter((o) => liveIds.has(o.id));
       setQueuedCount(queueRef.current.length);
     }
 
     const presenting = presentingIdRef.current;
     if (presenting && !liveIds.has(presenting) && !acceptingRef.current) {
-      lapsedOrderIds.add(presenting);
+      api.current.markLapsed(presentingOrderRef.current);
       api.current.closeAndAdvance();
     }
 
@@ -183,7 +207,7 @@ export function OrderAlertModal() {
   const dismissModal = useCallback(() => {
     // Back-button / swipe away: don't ring for this offer again. It stays
     // claimable from the Jobs tab until the server withdraws it.
-    if (presentingIdRef.current) lapsedOrderIds.add(presentingIdRef.current);
+    api.current.markLapsed(presentingOrderRef.current);
     api.current.closeAndAdvance();
   }, []);
 
@@ -213,10 +237,34 @@ export function OrderAlertModal() {
     let isMounted = true;
 
     const poll = async () => {
-      const riderId = riderIdRef.current;
-      if (!isMounted || !riderId) return;
+      if (!isMounted) return;
+      // This modal mounts with the root layout, before sign-in — so the rider
+      // id is re-read every tick rather than once at mount, or a rider who
+      // signs in would get no offer alerts until the app is restarted.
+      const sess = await session.get();
+      const riderId = sess?.riderId || null;
+      if (!isMounted) return;
+      if (riderId !== riderIdRef.current) {
+        riderIdRef.current = riderId;
+        if (unsubscribe) unsubscribe();
+        // Realtime on `orders` (portal 0069) is a HINT, not the data: its
+        // payload is missing the joined fields rider_available_orders()
+        // returns (e.g. estimated_rider_earning_kobo, customer details), so
+        // presenting from it could show the wrong earning. Just poll now.
+        // It can't tell us an offer was withdrawn either (filters match the
+        // NEW row) — the 5 s poll stays for that.
+        unsubscribe = riderId
+          ? subscribeToAssignedOrders(riderId, () => {
+              if (isMounted) poll();
+            })
+          : null;
+        // Signed out with an offer on screen: it isn't this session's to answer.
+        if (!riderId) api.current.syncOffers([]);
+      }
+      if (!riderId) return;
       const res = await fetchRiderJobsAndOffers(riderId);
       if (!isMounted || !res) return; // offline: keep what we have
+      if (riderIdRef.current !== riderId) return; // signed out / switched mid-request
 
       setActiveJobs(res.jobs);
       res.jobs.forEach((j) => acceptedOrderIds.add(j.id));
@@ -224,31 +272,8 @@ export function OrderAlertModal() {
       api.current.syncOffers(res.jobs.length >= MAX_RIDER_BATCH_JOBS ? [] : res.offers);
     };
 
-    const start = async () => {
-      try {
-        const sess = await session.get();
-        const riderId = sess?.riderId;
-        if (!riderId || !isMounted) return;
-        riderIdRef.current = riderId;
-
-        if (!unsubscribe) {
-          // Realtime on `orders` (portal 0069) is a HINT, not the data: its
-          // payload is missing the joined fields rider_available_orders()
-          // returns (e.g. estimated_rider_earning_kobo, customer details), so
-          // presenting from it could show the wrong earning. Just poll now.
-          // It can't tell us an offer was withdrawn either (filters match the
-          // NEW row) — the 5 s poll stays for that.
-          unsubscribe = subscribeToAssignedOrders(riderId, () => {
-            if (isMounted) poll();
-          });
-        }
-
-        poll();
-        pollInterval = setInterval(poll, POLL_MS);
-      } catch (_) {}
-    };
-
-    start();
+    poll().catch(() => {});
+    pollInterval = setInterval(() => poll().catch(() => {}), POLL_MS);
 
     return () => {
       isMounted = false;
@@ -262,9 +287,7 @@ export function OrderAlertModal() {
   if (!assignedOrder || !visible) return null;
 
   const orderRef = assignedOrder.ref || formatOrderRef(assignedOrder.id);
-  const earning =
-    assignedOrder.rider_earning_kobo ||
-    (assignedOrder.price_kobo ? Math.round(assignedOrder.price_kobo * 0.8) : 0);
+  const { isCash, earningKobo: earning } = getOrderMoney(assignedOrder);
   const pickup = assignedOrder.pickup_node_name || assignedOrder.node_name || assignedOrder.pickup_label || 'Service Node';
   const recipientName =
     assignedOrder.receiver_name ||
@@ -274,11 +297,6 @@ export function OrderAlertModal() {
   const pkgType = (assignedOrder.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
-  const isCash =
-    assignedOrder.payment_method === 'cash' ||
-    assignedOrder.payment_mode === 'cash' ||
-    assignedOrder.payment_mode === 'cod' ||
-    assignedOrder.payment_mode === 'pod';
   const deliveryOption = (assignedOrder.delivery_option || 'INSTANT').toUpperCase();
   const isScheduled = deliveryOption === 'SCHEDULED';
   const isInstant = deliveryOption === 'INSTANT';
@@ -507,19 +525,17 @@ export function OrderAlertModal() {
             </Text>
           </View>
 
-          {/* Payment Method Badge: COD vs Online Paid */}
-          <View style={[styles.paymentMethodRow, isCash ? styles.paymentMethodCod : styles.paymentMethodOnline]}>
-            <Ionicons
-              name={isCash ? 'cash-outline' : 'card-outline'}
-              size={14}
-              color={isCash ? '#B45309' : '#0369A1'}
-            />
-            <Text style={[styles.paymentMethodText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
-              {isCash
-                ? `COD (Cash on Delivery) • Collect ${formatNaira(assignedOrder.price_kobo)}`
-                : 'Prepaid Online • No Cash Collection'}
-            </Text>
-          </View>
+          {/* Payment: COD shows the full amount to collect and how it splits */}
+          {isCash ? (
+            <CashBreakdown order={assignedOrder} style={{ marginBottom: spacing.xs }} />
+          ) : (
+            <View style={[styles.paymentMethodRow, styles.paymentMethodOnline]}>
+              <Ionicons name="card-outline" size={14} color="#0369A1" />
+              <Text style={[styles.paymentMethodText, { color: '#0369A1' }]}>
+                Prepaid Online • No Cash Collection
+              </Text>
+            </View>
+          )}
 
           {/* Customer / Merchant In Service Node with Rating & Address */}
           <View style={styles.customerBox}>
@@ -799,11 +815,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: radius.md,
     marginBottom: spacing.xs,
-  },
-  paymentMethodCod: {
-    backgroundColor: '#FEF3C7',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
   },
   paymentMethodOnline: {
     backgroundColor: '#F0F9FF',

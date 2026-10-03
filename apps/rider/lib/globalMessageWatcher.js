@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { supabase } from './supabaseClient';
 import { playMessageChime } from './notifications';
@@ -121,6 +122,11 @@ export function startGlobalMessageWatcher(riderId) {
 
         const isAgent = msg.sender_role === 'agent' || msg.sender_type === 'agent';
         const senderLabel = isAgent ? 'Node Agent' : (targetJob?.customer_name || 'Customer');
+
+        // With the app off screen the server's push already shows a customer
+        // message (portal 0091) — a second, local notification would double
+        // it. Node-agent threads get no push, so those are always posted.
+        if (!isAgent && AppState.currentState !== 'active') return;
 
         // Post system notification (triggers notification handler + playMessageChime)
         Notifications.scheduleNotificationAsync({

@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["ng.nodelink.rider.overlay.RiderOverlayModule"]
+  }
+}

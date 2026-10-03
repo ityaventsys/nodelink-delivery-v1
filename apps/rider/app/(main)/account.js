@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,9 @@ import {
   Linking,
   Modal,
   TextInput,
+  Switch,
+  AppState,
+  Platform,
 } from 'react-native';
 import Constants from 'expo-constants';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -28,7 +31,16 @@ import { checkOut as checkOutPresence } from '../../lib/presence';
 import { supabase } from '../../lib/supabaseClient';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
 import { ensureRiderSession } from '../../lib/authSession';
+import { unregisterDeviceToken } from '../../lib/deviceToken';
 import { setSosVisibility, useSosVisibility } from '../../lib/sos/visibility';
+import {
+  isOverlaySupported,
+  hasOverlayPermission,
+  openOverlayPermissionSettings,
+  getOverlayPreference,
+  enableOverlay,
+  disableOverlay,
+} from '../../lib/overlayBubble';
 
 function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast = false }) {
   const handlePress = () => {
@@ -105,6 +117,92 @@ function SosVisibilityRow() {
         })}
       </View>
     </View>
+  );
+}
+
+function OverlayBubbleRow() {
+  const [enabled, setEnabled] = useState(false);
+  // Set while the rider is away in Android settings granting the permission.
+  const awaitingPermission = useRef(false);
+
+  useEffect(() => {
+    getOverlayPreference().then((pref) => setEnabled(pref && hasOverlayPermission()));
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active' || !awaitingPermission.current) return;
+      awaitingPermission.current = false;
+      enableOverlay().then((result) => setEnabled(result === 'enabled'));
+    });
+    return () => sub.remove();
+  }, []);
+
+  const handleToggle = async (next) => {
+    Haptics.selectionAsync().catch(() => {});
+    if (!next) {
+      setEnabled(false);
+      await disableOverlay();
+      return;
+    }
+    const result = await enableOverlay();
+    if (result === 'enabled') {
+      setEnabled(true);
+      return;
+    }
+    if (result === 'needs_permission') {
+      Alert.alert(
+        'Allow display over other apps',
+        'To show the NodeLink icon on top of other apps, turn on "Allow display over other apps" for NodeLink Rider on the next screen.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Open Settings',
+            onPress: () => {
+              awaitingPermission.current = true;
+              openOverlayPermissionSettings();
+            },
+          },
+        ]
+      );
+    }
+  };
+
+  return (
+    <View style={styles.row}>
+      <View style={[styles.rowIconBox, { backgroundColor: '#10B98115' }]}>
+        <Ionicons name="albums-outline" size={20} color="#10B981" />
+      </View>
+      <View style={styles.rowCopy}>
+        <Text style={styles.rowLabel}>Floating NodeLink icon</Text>
+        <Text style={styles.rowSubtitle}>
+          Keeps a NodeLink icon on top of other apps so you can jump back in one tap. Stays on until you sign out.
+        </Text>
+      </View>
+      <Switch
+        value={enabled}
+        onValueChange={handleToggle}
+        trackColor={{ false: '#CBD5E1', true: '#6EE7B7' }}
+        thumbColor={enabled ? '#10B981' : '#F8FAFC'}
+      />
+    </View>
+  );
+}
+
+// A job-offer push can't reach an app the phone's battery manager has
+// force-stopped (common on Tecno, Infinix, Xiaomi) — portal 2026-10-03.
+function openBatterySettings() {
+  Alert.alert(
+    'Keep job alerts working',
+    'Some phones stop NodeLink Rider in the background to save battery, and then new job offers cannot ring.\n\nOn the next screen, find NodeLink Rider and choose "Don\'t optimise" / "Unrestricted". If your phone has an "Auto-start" setting, allow it for NodeLink Rider too.',
+    [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Open Settings',
+        onPress: () => {
+          Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS').catch(() =>
+            Linking.openSettings().catch(() => {})
+          );
+        },
+      },
+    ]
   );
 }
 
@@ -252,6 +350,7 @@ export default function AccountScreen() {
           style: 'destructive',
           onPress: async () => {
             setSignOutLoading(true);
+            await unregisterDeviceToken();
             await supabase.auth.signOut().catch(() => {});
             await presenceStore.clear().catch(() => {});
             await session.clear();
@@ -398,6 +497,24 @@ export default function AccountScreen() {
             isLast
           />
         </View>
+
+        {/* Section: App behaviour (Android only) */}
+        {Platform.OS === 'android' ? (
+          <>
+            <Text style={styles.sectionHeader}>APP</Text>
+            <View style={styles.cardGroup}>
+              <SettingsRow
+                icon="battery-charging-outline"
+                iconColor={colors.orange}
+                label="Keep job alerts working"
+                subtitle="Stop your phone from closing the app in the background"
+                onPress={openBatterySettings}
+                isLast={!isOverlaySupported()}
+              />
+              {isOverlaySupported() ? <OverlayBubbleRow /> : null}
+            </View>
+          </>
+        ) : null}
 
         {/* Section: Security */}
         <Text style={styles.sectionHeader}>SECURITY</Text>

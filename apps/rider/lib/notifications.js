@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
@@ -11,12 +11,23 @@ import { refreshDiscipline } from './discipline';
 
 // 1. Configure default in-app notification handler (banner, sound, badge)
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async (notification) => {
+    // The server pushes every new offer (portal 0089). With the app on screen
+    // the offer popup is already ringing — no banner or second sound on top.
+    // Same for a chat-message push (portal 0091): globalMessageWatcher already
+    // posts its own notification for that message while the app is running.
+    const type = notification?.request?.content?.data?.type;
+    const isRemote = notification?.request?.trigger?.type === 'push';
+    const quiet =
+      AppState.currentState === 'active' &&
+      (type === 'order_offer' || (type === 'chat_message' && isRemote));
+    return {
+      shouldShowBanner: !quiet,
+      shouldShowList: !quiet,
+      shouldPlaySound: !quiet,
+      shouldSetBadge: false,
+    };
+  },
 });
 
 let activeRingerSound = null;
@@ -290,13 +301,12 @@ export async function ensureNotificationChannels() {
 
 /**
  * Requests push notification permissions, creates high-priority Android channels,
- * fetches the Expo Push Token, and persists it to the rider's profile.
+ * fetches the device's FCM token, and registers it for the rider.
  *
  * @param {string} [riderId]
- * @returns {Promise<string|null>} The generated Expo Push Token or null
+ * @returns {Promise<string|null>} The device push token or null
  */
 export async function registerForPushNotificationsAsync(riderId) {
-  let token = null;
   let nativeFcmToken = null;
 
   // 1. Set up high-priority notification channels on Android with NodeLink branding
@@ -339,29 +349,9 @@ export async function registerForPushNotificationsAsync(riderId) {
     return null;
   }
 
-  // 5. Retrieve EAS project ID from Expo config or fallback
+  // 5. (The Expo push token is no longer fetched or registered: every portal
+  //    push goes through FCM, which rejects Expo tokens — portal 2026-10-03.)
   try {
-    const projectId =
-      Constants?.expoConfig?.extra?.eas?.projectId ??
-      Constants?.easConfig?.projectId ??
-      '84267a22-c400-4bbf-a561-e8eb6655c65c';
-
-    try {
-      const tokenResponse = await Notifications.getExpoPushTokenAsync({ projectId });
-      token = tokenResponse?.data || null;
-      if (token) {
-        console.log('[Notifications] Obtained Expo Push Token:', token);
-      }
-    } catch (expoErr) {
-      if (expoErr.message?.includes('FirebaseApp is not initialized')) {
-        console.info(
-          '[Notifications] Native FCM not compiled in current development binary. Rebuild app with "npx expo run:android" or EAS build to bundle google-services.json.'
-        );
-      } else {
-        console.info('[Notifications] Expo Push Token lookup note:', expoErr.message);
-      }
-    }
-
     // 6. Retrieve native device FCM token on Android (configured via google-services.json)
     try {
       const nativeResponse = await Notifications.getDevicePushTokenAsync();
@@ -375,45 +365,28 @@ export async function registerForPushNotificationsAsync(riderId) {
       }
     }
 
-    const effectiveToken = token || nativeFcmToken;
-
-    // 7. Persist tokens to Supabase for voice call signaling (migration 0033) & order broadcasts
-    if (effectiveToken) {
-      if (token) {
-        try {
-          await registerDeviceToken({
-            token,
-            platform: Platform.OS === 'ios' ? 'ios' : 'android',
-            kind: 'expo',
-            app: 'rider',
-          });
-        } catch (callTokenErr) {
-          console.info('[Notifications] Expo call token registration note:', callTokenErr?.message || callTokenErr);
-        }
-      }
-
-      if (nativeFcmToken && nativeFcmToken !== token) {
-        try {
-          await registerDeviceToken({
-            token: nativeFcmToken,
-            platform: 'android',
-            kind: 'fcm',
-            app: 'rider',
-          });
-        } catch (fcmCallErr) {
-          console.info('[Notifications] FCM call token registration note:', fcmCallErr?.message || fcmCallErr);
-        }
+    // 7. Persist the token to Supabase for call, order-offer and discipline pushes
+    if (nativeFcmToken) {
+      try {
+        await registerDeviceToken({
+          token: nativeFcmToken,
+          platform: 'android',
+          kind: 'fcm',
+          app: 'rider',
+        });
+      } catch (fcmCallErr) {
+        console.info('[Notifications] FCM call token registration note:', fcmCallErr?.message || fcmCallErr);
       }
 
       if (riderId) {
-        await saveRiderPushToken(riderId, token, nativeFcmToken);
+        await saveRiderPushToken(riderId, null, nativeFcmToken);
       }
     }
   } catch (err) {
     console.info('[Notifications] Push token registration skipped or unavailable:', err.message);
   }
 
-  return token || nativeFcmToken;
+  return nativeFcmToken;
 }
 
 /**
@@ -566,6 +539,39 @@ export async function dismissOngoingCallNotification() {
 }
 
 /**
+ * Heads-up alert for a new delivery offer while the app is not on screen —
+ * the in-app popup and ringer can't be seen or (reliably) heard from there.
+ * Tapping it just opens the app, where the offer popup is already waiting.
+ */
+export async function postOrderOfferNotification(order, body) {
+  if (!order?.id) return;
+  try {
+    await ensureNotificationChannels();
+    await Notifications.scheduleNotificationAsync({
+      identifier: `order-offer-${order.id}`,
+      content: {
+        title: 'New delivery offer',
+        body,
+        sound: 'default',
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        channelId: 'orders',
+        data: { type: 'order_offer', orderId: order.id },
+      },
+      trigger: null,
+    });
+  } catch (err) {
+    console.warn('[Notifications] postOrderOfferNotification error:', err?.message || err);
+  }
+}
+
+export async function dismissOrderOfferNotification(orderId) {
+  if (!orderId) return;
+  try {
+    await Notifications.dismissNotificationAsync(`order-offer-${orderId}`);
+  } catch (_) {}
+}
+
+/**
  * Sets up foreground notification and tap response listeners.
  *
  * @param {Object} [handlers]
@@ -576,6 +582,7 @@ export async function dismissOngoingCallNotification() {
  * @param {(callId: string) => void} [handlers.onCallDecline]
  * @param {(orderId: string) => void} [handlers.onReceiverPhoneUpdated]
  * @param {(sanctionId: string) => void} [handlers.onDisciplineTap]
+ * @param {(orderId: string) => void} [handlers.onOfferTap]
  * @returns {() => void} cleanup function
  */
 const isDisciplinePush = (data) =>
@@ -589,6 +596,7 @@ export function setupNotificationListeners({
   onCallDecline,
   onReceiverPhoneUpdated,
   onDisciplineTap,
+  onOfferTap,
 } = {}) {
   // Ensure categories are registered
   setupNotificationCategories().catch(() => {});
@@ -602,6 +610,14 @@ export function setupNotificationListeners({
     }
     if (data?.type === 'arrival') {
       // arrivalWatch plays its own chime; not a new-order alert
+      return;
+    }
+    if (data?.type === 'order_offer') {
+      // OrderAlertModal is already ringing for this offer
+      return;
+    }
+    if (data?.type === 'chat_message' && notification?.request?.trigger?.type === 'push') {
+      // globalMessageWatcher's own notification chimes for this message
       return;
     }
     if (isDisciplinePush(data)) {
@@ -651,6 +667,14 @@ export function setupNotificationListeners({
           onCallAccept(data.callId, data.orderId);
         }
       }
+      return;
+    }
+
+    // An offer isn't a held job yet. If it's still live the offer popup is
+    // already up; if it has lapsed, the order is on the Jobs tab as a missed
+    // offer (portal 0089) — so Jobs is the right place either way.
+    if (data.type === 'order_offer') {
+      if (onOfferTap) onOfferTap(data.orderId || data.order_id);
       return;
     }
 

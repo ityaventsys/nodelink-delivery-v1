@@ -55,6 +55,35 @@ export function calculateOrderSplit(totalKobo, commissionPct = 20) {
   };
 }
 
+export function isCashOrder(order) {
+  return (
+    order?.payment_method === 'cash' ||
+    order?.payment_mode === 'cash' ||
+    order?.payment_mode === 'cod' ||
+    order?.payment_mode === 'pod'
+  );
+}
+
+/**
+ * The three amounts every job surface shows: what the receiver pays
+ * (`price_kobo` — the same figure the sender sees), what the rider keeps, and
+ * NodeLink's share. Uses the server's earning when present (it carries zone
+ * discounts / customer extras), so commission is the remainder, not a flat 20%.
+ */
+export function getOrderMoney(order) {
+  const totalKobo = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
+  const earningKobo =
+    order?.rider_earning_kobo != null
+      ? Math.max(0, Math.round(Number(order.rider_earning_kobo) || 0))
+      : calculateOrderSplit(totalKobo).riderEarningKobo;
+  return {
+    isCash: isCashOrder(order),
+    totalKobo,
+    earningKobo,
+    commissionKobo: Math.max(0, totalKobo - earningKobo),
+  };
+}
+
 /**
  * Calculates current rider debt and blocking status.
  * @param {number} outstandingDebtKobo

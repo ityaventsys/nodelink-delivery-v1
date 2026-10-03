@@ -4,7 +4,8 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo, calculateOrderSplit } from '../lib/payments';
+import { formatKobo, getOrderMoney } from '../lib/payments';
+import { CashBreakdown } from './CashBreakdown';
 import { formatOrderRef } from '../lib/orders';
 
 function timeAgo(iso) {
@@ -33,11 +34,7 @@ export function JobCard({
   const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   if (!order) return null;
 
-  const split = calculateOrderSplit(order.price_kobo || 0);
-  const rawEarning =
-    order.rider_earning_kobo != null
-      ? order.rider_earning_kobo
-      : split.riderEarningKobo;
+  const { isCash, earningKobo: rawEarning } = getOrderMoney(order);
 
   const formattedEarning = rawEarning != null ? formatNaira(rawEarning) : null;
   const pkgType = (order.package_type || 'dry').toLowerCase();
@@ -52,12 +49,6 @@ export function JobCard({
   const pickupText = pickupNodeName;
   const dropoffText = order.dropoff_address || order.dropoff_label || 'Delivery Destination';
   const shortRef = order.ref || order.order_code || formatOrderRef(order.id);
-
-  const isCash =
-    order.payment_method === 'cash' ||
-    order.payment_mode === 'cash' ||
-    order.payment_mode === 'cod' ||
-    order.payment_mode === 'pod';
 
   const deliveryOption = (order.delivery_option || 'INSTANT').toUpperCase();
   const isScheduled = deliveryOption === 'SCHEDULED';
@@ -155,6 +146,13 @@ export function JobCard({
           </View>
         ) : null}
 
+        {order.missed_offer ? (
+          <View style={styles.missedBadge}>
+            <Ionicons name="alert-circle" size={11} color="#B91C1C" />
+            <Text style={styles.missedBadgeText}>Missed offer · still available</Text>
+          </View>
+        ) : null}
+
         {isCustomerPick ? (
           <View style={styles.chosenBadge}>
             <Ionicons name="heart" size={11} color="#1D4ED8" />
@@ -194,19 +192,17 @@ export function JobCard({
         ) : null}
       </View>
 
-      {/* Payment Method Badge: COD vs Prepaid Online */}
-      <View style={[styles.paymentBadge, isCash ? styles.paymentCod : styles.paymentOnline]}>
-        <Ionicons
-          name={isCash ? 'cash-outline' : 'card-outline'}
-          size={13}
-          color={isCash ? '#B45309' : '#0369A1'}
-        />
-        <Text style={[styles.paymentText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
-          {isCash
-            ? `COD (Cash on Delivery) • Collect ${formatNaira(order.price_kobo)}`
-            : 'Prepaid Online • No cash collection'}
-        </Text>
-      </View>
+      {/* Payment: COD shows the full amount to collect and how it splits */}
+      {isCash ? (
+        <CashBreakdown order={order} />
+      ) : (
+        <View style={[styles.paymentBadge, styles.paymentOnline]}>
+          <Ionicons name="card-outline" size={13} color="#0369A1" />
+          <Text style={[styles.paymentText, { color: '#0369A1' }]}>
+            Prepaid Online • No cash collection
+          </Text>
+        </View>
+      )}
 
       {/* Package Specs Badge Row */}
       <View style={styles.metaRow}>
@@ -450,6 +446,18 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   chosenBadgeText: { color: '#1D4ED8', fontSize: 10, fontWeight: '800' },
+  missedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  missedBadgeText: { color: '#B91C1C', fontSize: 10, fontWeight: '800' },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -498,9 +506,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 8,
     marginBottom: 10,
-  },
-  paymentCod: {
-    backgroundColor: '#FEF3C7',
   },
   paymentOnline: {
     backgroundColor: '#F0F9FF',

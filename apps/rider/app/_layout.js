@@ -26,6 +26,7 @@ import { watchPresenceHeartbeat } from '../lib/presenceHeartbeat';
 import { watchArrivals } from '../lib/arrivalWatch';
 import { watchDiscipline } from '../lib/discipline';
 import { openDiscipline } from '../lib/disciplineNav';
+import { restoreOverlay } from '../lib/overlayBubble';
 
 LogBox.ignoreLogs([
   '[expo-av]: Expo AV has been deprecated',
@@ -63,6 +64,13 @@ export default function RootLayout() {
       onDisciplineTap: () => {
         openDiscipline();
       },
+      onOfferTap: () => {
+        // Live offer → the popup is over whatever screen this is; lapsed
+        // offer → it's listed on Jobs as a missed offer.
+        session.get().then((sess) => {
+          if (sess?.riderId) router.push('/(main)/jobs');
+        });
+      },
       onReceiverPhoneUpdated: (orderId) => {
         // Navigate to active job screen to trigger order refresh with new phone number
         router.push({ pathname: '/active-job', params: { orderId } });
@@ -85,6 +93,7 @@ export default function RootLayout() {
     };
 
     registerPushAndWatchers();
+    restoreOverlay().catch(() => {});
     const stopPresenceWatch = watchPresenceHeartbeat();
     const stopArrivalWatch = watchArrivals();
     const stopDisciplineWatch = watchDiscipline();
