@@ -101,8 +101,8 @@ export default function ChooseRiderPanel({ order, assignedRiderName, onOrderPatc
     Alert.alert(
       'Match automatically?',
       waiting
-        ? "We'll withdraw your pick and find a rider for you. You can't go back to choosing."
-        : "We'll find a rider for you. You can't go back to choosing.",
+        ? "We'll withdraw your pick and find a rider for you. You can switch back to choosing while we search."
+        : "We'll find a rider for you. You can switch back to choosing while we search.",
       [
         { text: 'Keep choosing', style: 'cancel' },
         { text: 'Match automatically', onPress: doSwitchToAuto },

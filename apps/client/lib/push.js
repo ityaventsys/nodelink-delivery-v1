@@ -2,6 +2,8 @@ import { Platform } from 'react-native';
 import { router } from 'expo-router';
 import messaging from '@react-native-firebase/messaging';
 import { registerDeviceToken } from './calls';
+import { supabase } from './supabaseClient';
+import { isChatOrderCovered } from './chatForeground';
 import RNCallKeep, { setupCallKeep } from './callKeep';
 import { showIncomingCallNotification, showMissedCallNotification } from './incomingCallNotification';
 import { showOrderStatusNotification } from './orderStatusNotification';
@@ -14,7 +16,9 @@ import {
 
 const ORDER_STATUS_TYPES = ['order_delivered', 'order_failed'];
 // Pushes whose tap opens the order (tracking, or rating for delivered).
-const ORDER_TAP_TYPES = [...ORDER_STATUS_TYPES, RIDER_ARRIVED_PUSH_TYPE];
+// A new message from the rider on an order's chat (portal 0091).
+const CHAT_MESSAGE_PUSH_TYPE = 'chat_message';
+const ORDER_TAP_TYPES = [...ORDER_STATUS_TYPES, RIDER_ARRIVED_PUSH_TYPE, CHAT_MESSAGE_PUSH_TYPE];
 
 // Tap on an order push that FCM itself displayed (app backgrounded/killed —
 // notifee never sees these, so lib/orderWatcher.js can't route them).
@@ -48,12 +52,11 @@ let started = false;
  * registration of the same token a no-op server-side.
  */
 export async function initPush() {
-  if (Platform.OS !== 'android' || started) return;
-  started = true;
+  if (Platform.OS !== 'android') return;
 
-  // The rider-arrived push only plays its chime if this channel already exists.
-  ensureRiderArrivedChannel();
-
+  // Registered on EVERY call, not once per launch: sign-out removes the token
+  // (unregisterPushToken), so the next sign-in in the same app session has to
+  // put it back. The upsert makes a repeat a no-op.
   try {
     const token = await messaging().getToken();
     if (token) {
@@ -63,6 +66,13 @@ export async function initPush() {
   } catch (e) {
     console.warn('[push] getToken failed:', e?.message || e);
   }
+
+  // Listeners and channels are set up once.
+  if (started) return;
+  started = true;
+
+  // The rider-arrived push only plays its chime if this channel already exists.
+  ensureRiderArrivedChannel();
 
   messaging().onNotificationOpenedApp(openOrderFromPush);
   messaging()
@@ -106,8 +116,33 @@ export async function initPush() {
       );
       return;
     }
+    // Rider-chat message (portal 0091): shown unless the chat screen or Track
+    // is already showing it for this order (lib/chatForeground.js).
+    if (type === CHAT_MESSAGE_PUSH_TYPE && remoteMessage?.notification) {
+      const chatOrderId = remoteMessage.data?.orderId || remoteMessage.data?.order_id;
+      if (!isChatOrderCovered(chatOrderId)) {
+        await showOrderStatusNotification(
+          remoteMessage.data,
+          remoteMessage.notification.title,
+          remoteMessage.notification.body
+        );
+      }
+      return;
+    }
     console.log('[push] foreground message:', type);
   });
+}
+
+/**
+ * Removes this phone's push token from the signed-in customer (portal 0090).
+ * Call BEFORE supabase.auth.signOut() — the RPC needs the session.
+ * Best-effort: a failure never blocks the logout.
+ */
+export async function unregisterPushToken() {
+  try {
+    const token = await messaging().getToken();
+    if (token) await supabase.rpc('unregister_device_token', { p_token: token });
+  } catch (_) {}
 }
 
 /**

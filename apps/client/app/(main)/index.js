@@ -10,6 +10,7 @@ import StatusPill from '../../components/StatusPill';
 import { requestAppPermissions } from '../../lib/permissions';
 import { initPush } from '../../lib/push';
 import { useOrderDraft } from '../../lib/orderDraft';
+import PendingOrderCard from '../../components/PendingOrderCard';
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -40,6 +41,9 @@ export default function HomeScreen() {
             <ProfileIcon size={20} color={colors.charcoal} />
           </Pressable>
         </View>
+
+        {/* An order still waiting for a rider — send the customer back to tracking */}
+        <PendingOrderCard style={{ marginTop: 16, marginBottom: 0 }} />
 
         <View style={styles.headerBlock}>
           <Text style={styles.hello}>Where should it go?</Text>

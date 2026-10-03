@@ -6,6 +6,7 @@ import { fetchAssignedRider } from '../../lib/calls';
 import { supabase } from '../../lib/supabaseClient';
 import { useCall } from '../../lib/callContext';
 import { canCallOnOrder } from '../../components/CallButton';
+import { coverChatOrder } from '../../lib/chatForeground';
 
 const STARTERS = [
   "Hi, I'm the sender for this order.",
@@ -56,6 +57,9 @@ export default function RiderChatScreen() {
       cancelled = true;
     };
   }, [orderId]);
+
+  // The conversation is on screen — no system notification for its pushes.
+  useEffect(() => coverChatOrder(orderId), [orderId]);
 
   // Real rider name for the incoming bubbles (Track doesn't pass one).
   useEffect(() => {

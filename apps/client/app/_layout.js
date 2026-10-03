@@ -11,6 +11,7 @@ import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
 import NetworkStatusBar from '../components/NetworkStatusBar';
 import { startOrderWatcher } from '../lib/orderWatcher';
+import { startPendingOrderReminder } from '../lib/pendingOrders';
 
 // Keep the native OS splash up (icon-only — Android 12+'s splash slot is
 // masked to a ~66%-visible inner circle, same rule as adaptive icons, so it
@@ -42,6 +43,10 @@ export default function RootLayout() {
   useEffect(() => {
     return startOrderWatcher(router);
   }, [router]);
+
+  // Leaving the app with an order still waiting for a rider → a reminder to
+  // come back to tracking.
+  useEffect(() => startPendingOrderReminder(), []);
 
   useEffect(() => {
     Font.loadAsync(Ionicons.font)
