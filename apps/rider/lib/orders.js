@@ -307,6 +307,9 @@ export function normalizeOrder(row) {
     // extra is already inside estimated_rider_earning_kobo — badge only.
     price_boost_kobo: Number(row.price_boost_kobo) || 0,
     matching_mode: row.matching_mode === 'manual' ? 'manual' : 'auto',
+    // Portal 0089: an open order whose offer to this rider expired. Still
+    // listed and claimable by hand; auto-match won't offer it to them again.
+    missed_offer: row.missed_offer === true,
   };
 }
 

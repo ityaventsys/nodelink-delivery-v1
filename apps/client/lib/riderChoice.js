@@ -36,6 +36,17 @@ function mapChoiceError(message = '') {
     return { code: 'rider_unavailable', error: 'That rider just became unavailable. Pick someone else.' };
   if (message.includes('already accepted'))
     return { code: 'accepted', error: 'A rider has already accepted this order.' };
+  // customer_switch_to_manual_matching / customer_set_price_boost (portal 0091)
+  if (message.includes('already paid'))
+    return { code: 'paid', error: "This order is already paid, so the extra can't be changed." };
+  if (message.includes('can only be raised'))
+    return { code: 'not_raised', error: 'The extra can only go up, not down.' };
+  if (message.includes('cannot be more than'))
+    return { code: 'over_cap', error: "That's more than the maximum extra for this order." };
+  if (message.includes('whole naira'))
+    return { code: 'not_whole', error: 'The extra must be a whole naira amount.' };
+  if (message.includes('can no longer change'))
+    return { code: 'locked', error: 'This order can no longer be changed.' };
   if (message.includes('uses automatic matching'))
     return { code: 'auto', error: "This order is already being matched automatically." };
   if (message.includes('not found or not yours'))
@@ -64,11 +75,46 @@ export async function chooseRider(orderId, riderId) {
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 
-/** `customer_switch_to_auto_matching` — one way; withdraws any pending pick. */
+/** `customer_switch_to_auto_matching` — withdraws any pending pick. `switchToManualMatching` takes it back. */
 export async function switchToAutoMatching(orderId) {
   const res = await supabase.rpc('customer_switch_to_auto_matching', { p_order_id: orderId });
   if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
   return { data: one(res.data) ?? null, error: null, code: null };
+}
+
+/**
+ * `customer_switch_to_manual_matching` (portal 0091) — withdraws any pending
+ * automatic offer and lets the customer pick. Allowed until a rider accepts;
+ * `customer_switch_to_auto_matching` takes it back.
+ */
+export async function switchToManualMatching(orderId) {
+  const res = await supabase.rpc('customer_switch_to_manual_matching', { p_order_id: orderId });
+  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  return { data: one(res.data) ?? null, error: null, code: null };
+}
+
+/**
+ * `customer_set_price_boost` (portal 0091). `extraKobo` is the NEW TOTAL
+ * extra, not an increment; it can only go up. Riders who ignored or declined
+ * the order become eligible again, and an auto order is re-matched at once —
+ * the returned row may already be `assigned`.
+ */
+export async function setPriceBoost(orderId, extraKobo) {
+  const res = await supabase.rpc('customer_set_price_boost', {
+    p_order_id: orderId,
+    p_price_boost_kobo: extraKobo,
+  });
+  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  return { data: one(res.data) ?? null, error: null, code: null };
+}
+
+/** Whether the extra can still be raised: cash always, online until it's paid. */
+export function canRaiseExtra(order) {
+  if (!order) return false;
+  const boost = Number(order.price_boost_kobo) || 0;
+  const cap = maxExtraKobo((Number(order.price_kobo) || 0) - boost);
+  if (boost >= cap) return false;
+  return order.payment_method === 'cash' || order.payment_status === 'unpaid';
 }
 
 export function riderDisplayName(rider) {

@@ -34,6 +34,8 @@ import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
+import FindingRiderCard from '../../components/FindingRiderCard';
+import { useRiderChatUnread } from '../../lib/riderChatUnread';
 import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
 import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
 import { formatRiderRating } from '../../lib/ratings';
@@ -601,10 +603,15 @@ export default function TrackOrderScreen() {
   // RPC no-raises/no-ops when nobody's available (portal 0027, see
   // DEVELOPMENT.md → "Rider matching"). Manual orders (portal 0082) wait for
   // the customer's own pick instead — the RPC is a no-op for them.
+  const [matchSearching, setMatchSearching] = useState(false);
+  const [lastMatchAttemptAt, setLastMatchAttemptAt] = useState(null);
   const matchOrderNow = useCallback(async (orderId) => {
+    setMatchSearching(true);
     const { data, error } = await supabase.rpc('match_rider_to_order', {
       p_order_id: orderId,
     });
+    setMatchSearching(false);
+    setLastMatchAttemptAt(Date.now());
     if (error) return;
     const matched = Array.isArray(data) ? data[0] : data;
     if (matched?.assigned_rider_id) {
@@ -616,9 +623,42 @@ export default function TrackOrderScreen() {
     if (!selected || selected.status !== 'created' || isManualMatching(selected)) return;
 
     const orderId = selected.id;
+    // Try straight away too — this also runs the moment an offer lapses and
+    // the order drops back to `created`.
+    matchOrderNow(orderId);
     const interval = setInterval(() => matchOrderNow(orderId), ORDER_MATCH_POLL_MS);
     return () => clearInterval(interval);
   }, [selected?.id, selected?.status, selected?.matching_mode, matchOrderNow]);
+
+  // assigned → created on the same order = the offered rider declined or let
+  // the offer expire. Remembered per order so the search card can say so.
+  const prevStatusRef = useRef({ orderId: null, status: null });
+  const [lapsedOrderIds, setLapsedOrderIds] = useState(() => new Set());
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const orderId = selected?.id ?? null;
+    const nextStatus = selected?.status ?? null;
+    if (orderId && prev.orderId === orderId && prev.status === 'assigned' && nextStatus === 'created') {
+      setLapsedOrderIds((cur) => new Set(cur).add(orderId));
+    }
+    prevStatusRef.current = { orderId, status: nextStatus };
+  }, [selected?.id, selected?.status]);
+
+  // Automatic order with no rider yet — show the live search card.
+  const findingRider = !!selected && selected.status === 'created' && !isManualMatching(selected);
+
+  // Unread rider messages for the Message button (live deliveries only).
+  const riderChatUnread = useRiderChatUnread(
+    selected?.assigned_rider_id && isActiveDelivery(selected.status)
+      ? selected.id
+      : null,
+    () => {
+      // Stands in for the server's chat push while Track is on screen
+      // (lib/chatForeground.js keeps the push handler quiet for this order).
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      showToast('New message from your rider');
+    }
+  );
 
   const patchOrder = useCallback((orderId, patch) => {
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)));
@@ -1122,6 +1162,17 @@ export default function TrackOrderScreen() {
           </Text>
         ) : null}
 
+        {findingRider ? (
+          <FindingRiderCard
+            order={selected}
+            onOrderPatch={(patch) => patchOrder(selected.id, patch)}
+            riderLapsed={lapsedOrderIds.has(selected.id)}
+            searching={matchSearching}
+            lastAttemptAt={lastMatchAttemptAt}
+            onRetry={() => matchOrderNow(selected.id)}
+          />
+        ) : null}
+
         {choosingRider ? (
           <ChooseRiderPanel
             order={selected}
@@ -1209,6 +1260,13 @@ export default function TrackOrderScreen() {
                 >
                   <Ionicons name="chatbubble-ellipses-outline" size={16} color={colors.green} />
                   <Text style={styles.courierMsgBtnText}>Message</Text>
+                  {riderChatUnread > 0 ? (
+                    <View style={styles.courierMsgBadge}>
+                      <Text style={styles.courierMsgBadgeText}>
+                        {riderChatUnread > 9 ? '9+' : riderChatUnread}
+                      </Text>
+                    </View>
+                  ) : null}
                 </Pressable>
                 <CallButton order={selected} compact style={styles.courierCallBtn} />
               </View>
@@ -2023,6 +2081,16 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  courierMsgBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  courierMsgBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   courierCallBtn: {
     flex: 1,
     backgroundColor: '#EFF6FF',

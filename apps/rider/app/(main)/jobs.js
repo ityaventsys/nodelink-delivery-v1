@@ -18,6 +18,7 @@ import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { getActiveZone, subscribeActiveZone } from '../../lib/zones';
 import { Card } from '../../components/Card';
 import { EmptyState } from '../../components/EmptyState';
+import { JobsSearching } from '../../components/JobsSearching';
 import { JobCardSkeleton } from '../../components/Skeleton';
 import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
 import {
@@ -46,6 +47,9 @@ export default function JobsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [claimingId, setClaimingId] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState(null);
+  const [checkFailed, setCheckFailed] = useState(false);
 
   const [activeZone, setActiveZoneState] = useState(null);
   const [zoneModalVisible, setZoneModalVisible] = useState(false);
@@ -79,6 +83,7 @@ export default function JobsScreen() {
 
   const loadJobs = useCallback(async () => {
     setErrorMsg('');
+    setChecking(true);
     try {
       // 1. Sync active order if session is present
       const currentRiderSession = await session.get();
@@ -97,7 +102,10 @@ export default function JobsScreen() {
         (o) => o.status === 'created' || (o.status === 'assigned' && !o.accepted_by_rider_at)
       );
       setOpenOrders(availableUnclaimed);
+      setLastCheckedAt(Date.now());
+      setCheckFailed(false);
     } catch (err) {
+      setCheckFailed(true);
       const msg = (err?.message || '').toLowerCase();
       if (!msg.includes('permission denied') && !msg.includes('riders')) {
         setErrorMsg(err?.message || 'Could not load jobs from server.');
@@ -105,6 +113,7 @@ export default function JobsScreen() {
     } finally {
       setLoading(false);
       setRefreshing(false);
+      setChecking(false);
     }
   }, [currentNode?.id]);
 
@@ -153,7 +162,7 @@ export default function JobsScreen() {
         return;
       }
 
-      const order = await acceptOrder(orderId, riderSession.riderId);
+      const order = await acceptOrder(orderId);
       claimOrderState(order);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       router.push({ pathname: '/active-job', params: { orderId: order.id } });
@@ -293,11 +302,11 @@ export default function JobsScreen() {
         ) : openOrders.length === 0 ? (
           activeJobs.length > 0 ? null : (
             <Card variant="elevated">
-              <EmptyState
-                icon="cube-outline"
-                iconColor={colors.muted}
-                title={`No open jobs at ${currentNode.name}`}
-                body="When customers place deliveries from this service node, they will appear here in real time."
+              <JobsSearching
+                nodeName={currentNode.name}
+                lastCheckedAt={lastCheckedAt}
+                checking={checking}
+                stale={checkFailed}
               />
             </Card>
           )

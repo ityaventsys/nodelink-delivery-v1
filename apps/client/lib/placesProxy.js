@@ -54,16 +54,25 @@ export async function getPlaceDetails(placeId, sessionToken) {
  * documented fallback: route-matched quotes ignore duration entirely, and
  * the fallback tier's time term just comes out as 0).
  *
- * @returns {Promise<{ durationSeconds: number|null, distanceMeters: number|null, error: string|null }>}
+ * `traffic: true` (price quotes only — a pricier Routes SKU) also returns
+ * `trafficDurationSeconds`, the drive time in current traffic;
+ * `durationSeconds` stays the no-traffic time either way.
+ *
+ * @returns {Promise<{ durationSeconds: number|null, distanceMeters: number|null, trafficDurationSeconds: number|null, error: string|null }>}
  */
-export async function getRouteDuration(originLat, originLng, destLat, destLng) {
+export async function getRouteDuration(originLat, originLng, destLat, destLng, { traffic = false } = {}) {
   const { data, error } = await supabase.functions.invoke('places-proxy', {
-    body: { action: 'directions', originLat, originLng, destLat, destLng },
+    body: { action: 'directions', originLat, originLng, destLat, destLng, ...(traffic ? { traffic: true } : {}) },
   });
   if (error) {
-    return { durationSeconds: null, distanceMeters: null, error: error.message ?? 'Could not get route duration' };
+    return {
+      durationSeconds: null,
+      distanceMeters: null,
+      trafficDurationSeconds: null,
+      error: error.message ?? 'Could not get route duration',
+    };
   }
-  return { ...data, error: null };
+  return { trafficDurationSeconds: null, ...data, error: null };
 }
 
 /**

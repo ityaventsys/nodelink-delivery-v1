@@ -88,6 +88,8 @@ export default function SendElsewhereScreen() {
     patch({
       nodeId: node.id,
       nodeName: node.name,
+      nodeLat: node.lat,
+      nodeLng: node.lng,
       pickupLat: node.lat,
       pickupLng: node.lng,
       pickupLabel: node.address || node.name,

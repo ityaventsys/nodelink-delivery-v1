@@ -1,5 +1,6 @@
 import { router } from 'expo-router';
 import { supabase } from './supabaseClient';
+import { unregisterDeviceToken } from './deviceToken';
 import { session } from './session';
 import { presenceStore } from './presenceStore';
 import { clearPresence } from './riderState';
@@ -74,6 +75,7 @@ export async function ensureRiderSession(forceRefresh = false) {
  * closing any open UI and redirecting to the login screen.
  */
 export async function forceSignOut() {
+  await unregisterDeviceToken();
   await supabase.auth.signOut().catch(() => {});
   await presenceStore.clear().catch(() => {});
   clearPresence(); // stops the presence heartbeat

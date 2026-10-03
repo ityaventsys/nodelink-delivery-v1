@@ -71,7 +71,7 @@ export default function PickupScreen() {
     autoSearchedRef.current = true;
     // Drop whatever pickup an earlier visit left in the draft, so the old node
     // isn't shown (or submitted) while the GPS fix is still coming in.
-    patch({ pickupLabel: '', pickupLat: null, pickupLng: null, nodeId: null, nodeName: '' });
+    patch({ pickupLabel: '', pickupLat: null, pickupLng: null, nodeId: null, nodeName: '', nodeLat: null, nodeLng: null });
     handleUseMyLocation();
     // Deliberately once per visit — not re-run when patch/handleUseMyLocation change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -117,7 +117,7 @@ export default function PickupScreen() {
         setError('Could not check service nodes. Check your connection and try again.');
         setNode(null);
         setRiderCount(null);
-        patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null });
+        patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null, nodeLat: null, nodeLng: null });
         return;
       }
 
@@ -169,6 +169,8 @@ export default function PickupScreen() {
           pickupLng: longitude,
           nodeId: found.node_id,
           nodeName: found.node_name,
+          nodeLat: found.latitude,
+          nodeLng: found.longitude,
         });
       } else {
         patch({
@@ -177,6 +179,8 @@ export default function PickupScreen() {
           pickupLng: longitude,
           nodeId: null,
           nodeName: null,
+          nodeLat: null,
+          nodeLng: null,
         });
       }
     },

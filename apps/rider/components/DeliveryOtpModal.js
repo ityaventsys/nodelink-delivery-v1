@@ -17,6 +17,7 @@ import { PinField } from './Field';
 import { supabase } from '../lib/supabaseClient';
 import { ensureRiderSession, forceSignOut } from '../lib/authSession';
 import { setActiveOrder } from '../lib/riderState';
+import { CashBreakdown } from './CashBreakdown';
 
 const RESEND_COOLDOWN_SEC = 60;
 
@@ -252,6 +253,7 @@ export function DeliveryOtpModal({
 
           {/* PIN Entry Content */}
           <View style={styles.stepContent}>
+            <CashBreakdown order={order} />
             <View style={styles.infoBox}>
               <Ionicons name="chatbox-ellipses" size={18} color="#059669" />
               <Text style={styles.infoText}>

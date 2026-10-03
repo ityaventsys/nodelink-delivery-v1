@@ -54,7 +54,8 @@ import {
   fetchActiveOrdersForRider,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
-import { formatKobo, calculateOrderSplit } from '../lib/payments';
+import { formatKobo, getOrderMoney } from '../lib/payments';
+import { CashBreakdown } from '../components/CashBreakdown';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
 import { session } from '../lib/session';
 import { getDirectionsRoute } from '../lib/directions';
@@ -557,11 +558,7 @@ export default function ActiveJobScreen() {
 
   // Consistent order reference across all screens
   const orderRef = formatOrderRef(order);
-  const split = calculateOrderSplit(order?.price_kobo || 0);
-  const rawEarning =
-    order?.rider_earning_kobo != null
-      ? order.rider_earning_kobo
-      : split.riderEarningKobo;
+  const { isCash, earningKobo: rawEarning } = getOrderMoney(order);
 
   const matchedNode =
     nodes.find((n) => n.id === order?.pickup_node_id) ||
@@ -592,11 +589,6 @@ export default function ActiveJobScreen() {
   const pkgType = (order?.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
-  const isCash =
-    order?.payment_method === 'cash' ||
-    order?.payment_mode === 'cash' ||
-    order?.payment_mode === 'cod' ||
-    order?.payment_mode === 'pod';
   const customerRating =
     order?.customer_rating != null
       ? Number(order.customer_rating).toFixed(1)
@@ -698,6 +690,8 @@ export default function ActiveJobScreen() {
       setActiveOrder(nextOrder);
       updateActiveStatus('in_transit');
       setNavigating(true);
+      // Trip started: get the card out of the way so the route map shows.
+      setIsJobCardMinimized(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
       Alert.alert('Trip Start Error', err?.message || 'Could not start trip.');
@@ -1050,8 +1044,7 @@ export default function ActiveJobScreen() {
   // Celebration View upon delivery completion
   if (justDelivered) {
     const summaryOrder = completedOrder || order;
-    const totalFee = summaryOrder?.price_kobo || 250000;
-    const split = calculateOrderSplit(totalFee);
+    const summaryMoney = getOrderMoney(summaryOrder);
 
     return (
       <View style={[styles.container, styles.celebrateContainer]}>
@@ -1066,23 +1059,27 @@ export default function ActiveJobScreen() {
 
           <View style={styles.earningSummaryBox}>
             <Text style={styles.earningSummaryLabel}>YOUR NET EARNING</Text>
-            <Text style={styles.earningSummaryAmount}>{formatNaira(split.riderEarningKobo)}</Text>
+            <Text style={styles.earningSummaryAmount}>{formatNaira(summaryMoney.earningKobo)}</Text>
             <Text style={styles.earningSummarySub}>
-              {isCash
-                ? 'Collected directly from customer in cash'
+              {summaryMoney.isCash
+                ? 'Your share of the cash the receiver pays'
                 : 'Customer prepaid online · Awaiting node settlement'}
             </Text>
           </View>
 
-          {isCash ? (
-            <View style={styles.debtRemitNoticeBox}>
-              <Text style={styles.debtRemitNoticeTitle}>
-                NodeLink Commission: -{formatNaira(split.commissionKobo)}
-              </Text>
-              <Text style={styles.debtRemitNoticeSub}>
-                Logged to your Cash Debt ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
-              </Text>
-            </View>
+          {summaryMoney.isCash ? (
+            <>
+              <CashBreakdown order={summaryOrder} collected style={{ marginBottom: 8 }} />
+              <View style={styles.debtRemitNoticeBox}>
+                <Text style={styles.debtRemitNoticeTitle}>
+                  The receiver pays you the full {formatNaira(summaryMoney.totalKobo)}
+                </Text>
+                <Text style={styles.debtRemitNoticeSub}>
+                  {formatNaira(summaryMoney.commissionKobo)} of it is NodeLink's commission, logged to your Cash Debt
+                  ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
+                </Text>
+              </View>
+            </>
           ) : null}
 
           <View style={styles.celebrateActions}>
@@ -1435,19 +1432,17 @@ export default function ActiveJobScreen() {
           {/* 3-Stage Milestone Stepper */}
           <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
 
-          {/* Payment Method Badge: COD vs Prepaid Online */}
-          <View style={[styles.paymentBadge, isCash ? styles.payCodBadge : styles.payOnlineBadge]}>
-            <Ionicons
-              name={isCash ? 'cash-outline' : 'card-outline'}
-              size={13}
-              color={isCash ? '#B45309' : '#0369A1'}
-            />
-            <Text style={[styles.paymentText, isCash ? { color: '#92400E' } : { color: '#0369A1' }]}>
-              {isCash
-                ? `COD (Cash on Delivery) • Collect ${formatNaira(order.price_kobo)}`
-                : 'Prepaid Online • No cash collection'}
-            </Text>
-          </View>
+          {/* Payment: COD shows the full amount to collect and how it splits */}
+          {isCash ? (
+            <CashBreakdown order={order} />
+          ) : (
+            <View style={[styles.paymentBadge, styles.payOnlineBadge]}>
+              <Ionicons name="card-outline" size={13} color="#0369A1" />
+              <Text style={[styles.paymentText, { color: '#0369A1' }]}>
+                Prepaid Online • No cash collection
+              </Text>
+            </View>
+          )}
 
           {/* Route Details: Pickup Node (Order Origin), Sender/Merchant, Recipient */}
           <View style={styles.expandedRouteBox}>
@@ -2338,7 +2333,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     marginVertical: 4,
   },
-  payCodBadge: { backgroundColor: '#FEF3C7' },
   payOnlineBadge: { backgroundColor: '#F0F9FF' },
   paymentText: { fontSize: 11, fontWeight: '700' },
 

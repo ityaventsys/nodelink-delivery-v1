@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { toE164Ng } from '@nodelink/shared';
 import { colors, radius, elevation } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
+import { unregisterPushToken } from '../../lib/push';
 import { useToast } from '../../lib/toast';
 
 const DEFAULT_RATING = 5.0;
@@ -147,6 +148,7 @@ export default function ProfileScreen() {
         onPress: async () => {
           setLoggingOut(true);
           try {
+            await unregisterPushToken();
             await supabase.auth.signOut();
           } catch (e) {
             console.warn('[profile] signOut error:', e?.message || e);
