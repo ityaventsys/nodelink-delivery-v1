@@ -14,9 +14,16 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, formatNaira } from '../lib/payments';
-import { formatOrderRef, rejectOrder, acceptOrder, fetchRiderJobsAndOffers } from '../lib/orders';
+import {
+  formatOrderRef,
+  rejectOrder,
+  acceptOrder,
+  fetchRiderJobsAndOffers,
+  CUSTOMER_PICK_NO_PENALTY,
+} from '../lib/orders';
 import { setActiveOrder, setActiveJobs, removeJob, getState, MAX_RIDER_BATCH_JOBS } from '../lib/riderState';
 import { session } from '../lib/session';
+import { showBlockedIfDisciplined } from '../lib/disciplineNav';
 import {
   subscribeToAssignedOrders,
   startOrderAlertRinger,
@@ -279,6 +286,10 @@ export function OrderAlertModal() {
   const isStandard = deliveryOption === 'STANDARD';
 
   const bonusPct = Number(assignedOrder.zone_commission_discount_pct) || 0;
+  // Portal 0081/0082: extra the customer added (already in `earning`), and
+  // whether the customer picked this rider — declining that costs nothing.
+  const extraKobo = Number(assignedOrder.price_boost_kobo) || 0;
+  const isCustomerPick = assignedOrder.matching_mode === 'manual';
 
   const customerRating =
     assignedOrder.customer_rating != null
@@ -310,8 +321,12 @@ export function OrderAlertModal() {
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       api.current.closeAndAdvance();
-      // BATCH_FULL / BATCH_INCOMPATIBLE (0062) or TAKEN (offer lapsed, 0067)
-      Alert.alert('Could not accept order', err?.message || 'This job is no longer available.');
+      // A sanction that started while the offer was on screen (0088) opens the
+      // discipline screen; otherwise BATCH_FULL / BATCH_INCOMPATIBLE (0062) or
+      // TAKEN (offer lapsed, 0067).
+      if (!showBlockedIfDisciplined(err)) {
+        Alert.alert('Could not accept order', err?.message || 'This job is no longer available.');
+      }
     } finally {
       acceptingRef.current = false;
       setAccepting(false);
@@ -326,7 +341,7 @@ export function OrderAlertModal() {
     stopOrderAlertRinger();
 
     try {
-      await rejectOrder(declinedId);
+      await rejectOrder(declinedId, isCustomerPick ? CUSTOMER_PICK_NO_PENALTY : undefined);
       removeJob(declinedId); // an offer isn't held, but never clear the rest of the batch
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     } catch (_) {
@@ -439,6 +454,20 @@ export function OrderAlertModal() {
             {bonusPct > 0 ? (
               <View style={styles.surgeBonusBadge}>
                 <Text style={styles.surgeBonusText}>🔥 +{bonusPct}% Zone Bonus</Text>
+              </View>
+            ) : null}
+
+            {extraKobo > 0 ? (
+              <View style={styles.extraBadge}>
+                <Ionicons name="gift" size={12} color="#15803D" />
+                <Text style={styles.extraBadgeText}>+{formatNaira(extraKobo)} extra from customer</Text>
+              </View>
+            ) : null}
+
+            {isCustomerPick ? (
+              <View style={styles.chosenBadge}>
+                <Ionicons name="heart" size={12} color="#1D4ED8" />
+                <Text style={styles.chosenBadgeText}>The customer chose you</Text>
               </View>
             ) : null}
           </View>
@@ -576,6 +605,9 @@ export function OrderAlertModal() {
             >
               Decline Offer
             </Button>
+            {isCustomerPick ? (
+              <Text style={styles.noPenaltyText}>No penalty if you decline</Text>
+            ) : null}
           </View>
         </View>
       </View>
@@ -677,8 +709,9 @@ const styles = StyleSheet.create({
   },
   optionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 6,
     marginBottom: 8,
   },
   optionPill: {
@@ -891,6 +924,37 @@ const styles = StyleSheet.create({
   acceptBtn: {
     height: 52,
     borderRadius: 14,
+  },
+  extraBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  extraBadgeText: { color: '#15803D', fontSize: 11, fontWeight: '800' },
+  chosenBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  chosenBadgeText: { color: '#1D4ED8', fontSize: 11, fontWeight: '800' },
+  noPenaltyText: {
+    color: '#64748B',
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 6,
   },
   declineBtn: {
     height: 44,

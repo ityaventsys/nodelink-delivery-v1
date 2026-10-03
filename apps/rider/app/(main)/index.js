@@ -44,6 +44,11 @@ import {
   getJobsAwaitingPickup,
 } from '../../lib/riderState';
 import { JobSwitcher } from '../../components/JobSwitcher';
+import { ArrivedButton } from '../../components/ArrivedButton';
+import { DisciplineBlockCard, DisciplineBanner } from '../../components/DisciplineCard';
+import { useDiscipline, refreshDiscipline, isRiderBlockedError } from '../../lib/discipline';
+import { getJobTarget, targetPoint } from '../../lib/jobTarget';
+import { checkArrival } from '../../lib/arrivalWatch';
 import { OtherJobMarkers } from '../../components/OtherJobMarkers';
 import { presenceStore } from '../../lib/presenceStore';
 import { fetchActiveNodes } from '../../lib/nodes';
@@ -52,7 +57,14 @@ import {
   watchForegroundLocation,
   getCachedLocation,
 } from '../../lib/location';
-import { checkIn as checkInPresence, checkOut as checkOutPresence, pingLocation } from '../../lib/presence';
+import { checkIn as checkInPresence, checkOut as checkOutPresence } from '../../lib/presence';
+import {
+  notePresencePosition,
+  pingPresenceNow,
+  markCheckedInNow,
+  onAutoCheckOut,
+  requestBackgroundPresencePermission,
+} from '../../lib/presenceHeartbeat';
 import {
   fetchActiveOrdersForRider,
   updateOrderStatus,
@@ -139,6 +151,7 @@ export default function Home() {
   const [presenceError, setPresenceError] = useState('');
   const [mapTheme, setMapTheme] = useState('light');
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0); // bumps on manual refresh to redraw routes
   const [nodeRoute, setNodeRoute] = useState(null);
   const [deliveryRoute, setDeliveryRoute] = useState(null);
   const [updatingJob, setUpdatingJob] = useState(false);
@@ -153,6 +166,9 @@ export default function Home() {
   const [vehicleType, setVehicleType] = useState('motorcycle');
   const [callTarget, setCallTarget] = useState('sender');
   const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
+
+  const discipline = useDiscipline();
+  const isBlocked = Boolean(discipline.data?.block);
 
   const mapRef = useRef(null);
   const hasCenteredOnMount = useRef(false);
@@ -199,6 +215,32 @@ export default function Home() {
     });
     return subscribe(setState);
   }, []);
+
+  // The presence heartbeat found the rider outside the node's geofence and
+  // the server checked them out.
+  useEffect(
+    () =>
+      onAutoCheckOut(({ nodeName }) => {
+        setPresenceError(
+          nodeName
+            ? `You left ${nodeName}, so you've been checked out. Check in again to receive orders.`
+            : "You left the service node, so you've been checked out. Check in again to receive orders."
+        );
+      }),
+    []
+  );
+
+  // Discipline state (portal 0088): read it when Home opens. A sanction closes
+  // the rider's check-in server-side, so mirror that here once no job is held.
+  useEffect(() => {
+    refreshDiscipline().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isBlocked || !state.currentNode || state.activeJobs.length > 0) return;
+    clearLocalCheckOut();
+    presenceStore.clear().catch(() => {});
+  }, [isBlocked, state.currentNode, state.activeJobs.length]);
 
   // 2. Continuous sync of active order for the rider
   useEffect(() => {
@@ -249,11 +291,34 @@ export default function Home() {
 
     // Refresh GPS location and ping presence
     try {
-      const { granted, position } = await requestForegroundLocation();
+      let { granted, position } = await requestForegroundLocation();
+      if (!granted && isManual) {
+        // Rider asked for a position update: explain how to fix it.
+        const perm = await ensureLocationPermission({ showDialog: true });
+        if (perm.granted) ({ granted, position } = await requestForegroundLocation());
+      }
       setLocationGranted(granted);
       if (position?.coords) {
-        setLocation(position.coords);
-        pingLocation(position.coords.latitude, position.coords.longitude).catch(() => {});
+        setLocation((prev) => {
+          if (prev) prevLocationRef.current = prev;
+          return position.coords;
+        });
+        if (isManual) {
+          // Show the rider where they are now, and get the server's
+          // inside/outside verdict for their node right away.
+          mapRef.current?.animateToRegion(
+            {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              latitudeDelta: 0.009,
+              longitudeDelta: 0.009,
+            },
+            600
+          );
+          pingPresenceNow(position.coords).catch(() => {});
+        } else {
+          notePresencePosition(position.coords);
+        }
         const heldIds = getState().activeJobs.map((j) => j.id);
         if (heldIds.length > 0) {
           // One ping keeps every held order's dot live (server fans it out);
@@ -266,6 +331,8 @@ export default function Home() {
     } finally {
       setLocationLoading(false);
       if (isManual) {
+        setRefreshTick((t) => t + 1);
+        setLocationAttempt((n) => n + 1); // restarts the GPS watcher if it died
         setRefreshing(false);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
@@ -311,7 +378,8 @@ export default function Home() {
                   if (prev) prevLocationRef.current = prev;
                   return nextPosition.coords;
                 });
-                pingLocation(nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
+                notePresencePosition(nextPosition.coords);
+                checkArrival(nextPosition.coords).catch(() => {});
                 const heldIds = getState().activeJobs.map((j) => j.id);
                 if (heldIds.length > 0) {
                   pingOrderDeliveryLocation(heldIds[0], nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
@@ -336,13 +404,6 @@ export default function Home() {
   const isOnActiveJob = isActiveJobStatus(activeOrder);
 
   // Extract delivery points
-  const pickupPoint = useMemo(() => {
-    if (!activeOrder) return null;
-    const lat = activeOrder.pickup_lat || activeOrder.pickup_latitude;
-    const lng = activeOrder.pickup_lng || activeOrder.pickup_longitude;
-    return lat && lng ? { latitude: Number(lat), longitude: Number(lng) } : null;
-  }, [activeOrder]);
-
   const dropoffPoint = useMemo(() => {
     if (!activeOrder) return null;
     const lat = activeOrder.dropoff_lat || activeOrder.dropoff_latitude;
@@ -353,13 +414,18 @@ export default function Home() {
   // Destination for active delivery routing:
   // If 'assigned': target is pickup location
   // If 'picked_up' or 'in_transit': target is dropoff destination
-  const activeDeliveryTarget = useMemo(() => {
-    if (!isOnActiveJob) return null;
-    if (activeOrder.status === 'assigned') {
-      return pickupPoint || dropoffPoint;
-    }
-    return dropoffPoint || pickupPoint;
-  }, [isOnActiveJob, activeOrder?.status, pickupPoint, dropoffPoint]);
+  // Never the other end as a fallback — a missing pickup pin routes to the
+  // pickup node instead (lib/jobTarget.js).
+  const activeJobTarget = useMemo(
+    () => (isOnActiveJob ? getJobTarget(activeOrder, nodes) : null),
+    [isOnActiveJob, activeOrder, nodes]
+  );
+  const activeTargetLat = targetPoint(activeJobTarget)?.latitude;
+  const activeTargetLng = targetPoint(activeJobTarget)?.longitude;
+  const activeDeliveryTarget = useMemo(
+    () => (activeTargetLat != null ? { latitude: activeTargetLat, longitude: activeTargetLng } : null),
+    [activeTargetLat, activeTargetLng]
+  );
 
   // 1. DELIVERY ROUTE CALCULATION (when on active delivery)
   useEffect(() => {
@@ -391,7 +457,7 @@ export default function Home() {
     return () => {
       mounted = false;
     };
-  }, [isOnActiveJob, activeDeliveryTarget?.latitude, activeDeliveryTarget?.longitude, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000)]);
+  }, [isOnActiveJob, activeDeliveryTarget?.latitude, activeDeliveryTarget?.longitude, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000), refreshTick]);
 
   // 2. NODE ROUTE CALCULATION (when NOT on active delivery)
   const nearest = useMemo(() => {
@@ -429,7 +495,7 @@ export default function Home() {
     return () => {
       mounted = false;
     };
-  }, [isOnActiveJob, checkedIn, nearest?.node?.id, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000)]);
+  }, [isOnActiveJob, checkedIn, nearest?.node?.id, Math.round((location?.latitude || 0) * 1000), Math.round((location?.longitude || 0) * 1000), refreshTick]);
 
   const activeRouteCoordinates = useMemo(() => {
     if (isOnActiveJob && deliveryRoute?.coordinates?.length > 0) {
@@ -770,10 +836,19 @@ export default function Home() {
         return;
       }
       await checkInPresence(riderSession, nearest.node.id, location?.latitude, location?.longitude);
+      // Check-in already stored this position server-side; next ping in 30s.
+      markCheckedInNow();
       checkInToNode(nearest.node);
       presenceStore.set(nearest.node).catch(() => {});
+      requestBackgroundPresencePermission().catch(() => {});
     } catch (error) {
-      setPresenceError(error?.message || 'Could not check in at this service node.');
+      if (isRiderBlockedError(error)) {
+        // Suspended / on hold / deactivated: the discipline card that replaces
+        // this button explains it, so don't show a generic error.
+        await refreshDiscipline({ force: true });
+      } else {
+        setPresenceError(error?.message || 'Could not check in at this service node.');
+      }
     } finally {
       setPresenceLoading(false);
     }
@@ -927,17 +1002,19 @@ export default function Home() {
             ) : null}
 
             {/* Active Destination Pin */}
-            {activeOrder.status === 'assigned' && pickupPoint ? (
-              <Marker
-                coordinate={pickupPoint}
-                title="Pickup Point"
-                description={activeOrder.pickup_label || 'Collect package here'}
-                anchor={{ x: 0.5, y: 0.9 }}
-                image={require('../../assets/pins/pickup.png')}
-                zIndex={15}
-                accessibilityLabel="Pickup location marker"
-                accessibilityHint="Tap to view pickup details"
-              />
+            {activeOrder.status === 'assigned' ? (
+              activeDeliveryTarget ? (
+                <Marker
+                  coordinate={activeDeliveryTarget}
+                  title="Pickup Point"
+                  description={activeOrder.pickup_label || 'Collect package here'}
+                  anchor={{ x: 0.5, y: 0.9 }}
+                  image={require('../../assets/pins/pickup.png')}
+                  zIndex={15}
+                  accessibilityLabel="Pickup location marker"
+                  accessibilityHint="Tap to view pickup details"
+                />
+              ) : null
             ) : dropoffPoint ? (
               <Marker
                 coordinate={dropoffPoint}
@@ -1087,6 +1164,9 @@ export default function Home() {
             </Text>
           </View>
         ) : null}
+
+        {/* Warning notice, or the block reminder while finishing accepted jobs */}
+        <DisciplineBanner showBlock={isOnActiveJob} style={styles.disciplineBanner} />
       </SafeAreaView>
 
       {/* FLOATING MAP FABS */}
@@ -1290,6 +1370,10 @@ export default function Home() {
                 </View>
               </View>
 
+              {activeOrder.status === 'assigned' ? (
+                <ArrivedButton orderId={activeOrder.id} compact />
+              ) : null}
+
               {/* Quick Actions Row: Call Button, Chat Button, View Details Button */}
               <View style={styles.compactControlsRow}>
                 <Pressable
@@ -1331,6 +1415,11 @@ export default function Home() {
               </View>
             </View>
           )
+        ) : isBlocked ? (
+          /* Suspended / on hold / under review / deactivated: explains the
+             block in place of the check-in button (the server refuses
+             check-in and accept regardless). */
+          <DisciplineBlockCard />
         ) : (
           /* ------------------------------------------------------------ */
           /* SCENARIO 2: NO ACTIVE ORDER -> SERVICE NODE STATUS CARD      */
@@ -1510,6 +1599,9 @@ export default function Home() {
                 <Text style={styles.cancelSub}>
                   The order will be released back to the node queue for other riders.
                 </Text>
+                <Text style={styles.cancelRecordWarning}>
+                  Cancelling after accepting counts against your record. Continue?
+                </Text>
               </View>
             </View>
 
@@ -1595,6 +1687,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     maxWidth: 390,
   },
+  disciplineBanner: { marginTop: 8, maxWidth: 500 },
   headerGlass: {
     borderRadius: 30,
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
@@ -2012,6 +2105,7 @@ const styles = StyleSheet.create({
   },
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
   cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
   reasonItem: {
     flexDirection: 'row',

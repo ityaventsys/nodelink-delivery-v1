@@ -33,6 +33,9 @@ import Icon from '../../components/Icon';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
+import ChooseRiderPanel from '../../components/ChooseRiderPanel';
+import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
+import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
 import { formatRiderRating } from '../../lib/ratings';
 
 function naira(kobo) {
@@ -377,6 +380,34 @@ export default function TrackOrderScreen() {
     [orders, selectedId]
   );
 
+  // Rider arrived at pickup (portal 0087): orders.rider_arrived_at goes
+  // null → timestamp when they arrive, back to null if they walk away, and
+  // gets a new timestamp when they return. Chime on each null → value change
+  // for the order on screen; a value already set when we first saw the order
+  // only shows the banner. A foreground push for this same order stays quiet
+  // (lib/riderArrived.js) so the customer doesn't hear it twice.
+  const seenArrivalRef = useRef(new Map()); // orderId -> rider_arrived_at last seen
+  useEffect(() => {
+    const seen = seenArrivalRef.current;
+    for (const o of orders) {
+      const known = seen.has(o.id);
+      const before = seen.get(o.id) || null;
+      const now = o.rider_arrived_at || null;
+      seen.set(o.id, now);
+      if (known && !before && now && o.id === selectedId && o.status === 'assigned') {
+        playRiderArrivedChime();
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+    }
+  }, [orders, selectedId]);
+
+  useEffect(() => {
+    setTrackingOrderId(selectedId);
+    return () => setTrackingOrderId(null);
+  }, [selectedId]);
+
+  const riderAtPickup = selected?.status === 'assigned' && Boolean(selected?.rider_arrived_at);
+
   const hasRoutePoints =
     selected &&
     selected.pickup_lat != null &&
@@ -568,28 +599,38 @@ export default function TrackOrderScreen() {
   // nothing calls it again on its own, so an order can stay `created` forever
   // even after a rider checks in at the pickup node later. Safe to poll: the
   // RPC no-raises/no-ops when nobody's available (portal 0027, see
-  // DEVELOPMENT.md → "Rider matching").
-  useEffect(() => {
-    if (!selected || selected.status !== 'created') return;
-
-    let cancelled = false;
-    async function retryMatch() {
-      const { data, error } = await supabase.rpc('match_rider_to_order', {
-        p_order_id: selected.id,
-      });
-      if (cancelled || error) return;
-      const matched = Array.isArray(data) ? data[0] : data;
-      if (matched?.assigned_rider_id) {
-        setOrders((prev) => prev.map((o) => (o.id === matched.id ? { ...o, ...matched } : o)));
-      }
+  // DEVELOPMENT.md → "Rider matching"). Manual orders (portal 0082) wait for
+  // the customer's own pick instead — the RPC is a no-op for them.
+  const matchOrderNow = useCallback(async (orderId) => {
+    const { data, error } = await supabase.rpc('match_rider_to_order', {
+      p_order_id: orderId,
+    });
+    if (error) return;
+    const matched = Array.isArray(data) ? data[0] : data;
+    if (matched?.assigned_rider_id) {
+      setOrders((prev) => prev.map((o) => (o.id === matched.id ? { ...o, ...matched } : o)));
     }
+  }, []);
 
-    const interval = setInterval(retryMatch, ORDER_MATCH_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [selected?.id, selected?.status]);
+  useEffect(() => {
+    if (!selected || selected.status !== 'created' || isManualMatching(selected)) return;
+
+    const orderId = selected.id;
+    const interval = setInterval(() => matchOrderNow(orderId), ORDER_MATCH_POLL_MS);
+    return () => clearInterval(interval);
+  }, [selected?.id, selected?.status, selected?.matching_mode, matchOrderNow]);
+
+  const patchOrder = useCallback((orderId, patch) => {
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)));
+  }, []);
+
+  // Manual order nobody has accepted yet → the customer's rider picker
+  // replaces the courier card (spec "Screens by order state").
+  const choosingRider =
+    !!selected &&
+    isManualMatching(selected) &&
+    !selected.accepted_by_rider_at &&
+    (selected.status === 'created' || selected.status === 'assigned');
 
   // Assigned courier info (name, bike/van, plate)
   const [riderInfo, setRiderInfo] = useState(null);
@@ -1022,6 +1063,20 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {riderAtPickup ? (
+          <View style={styles.arrivedBanner}>
+            <View style={styles.arrivedIconWrap}>
+              <Ionicons name="bicycle" size={18} color="#047857" />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.arrivedTitle}>Your rider is here</Text>
+              <Text style={styles.arrivedText}>
+                Your rider is at the pickup point. Please have the package ready.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
         {selected?.payment_method === 'cash' && !isTerminal ? (
           <View style={styles.codBanner}>
@@ -1067,8 +1122,17 @@ export default function TrackOrderScreen() {
           </Text>
         ) : null}
 
+        {choosingRider ? (
+          <ChooseRiderPanel
+            order={selected}
+            assignedRiderName={riderInfo?.name}
+            onOrderPatch={(patch) => patchOrder(selected.id, patch)}
+            onSwitchedToAuto={matchOrderNow}
+          />
+        ) : null}
+
         {/* Courier Details Card (Bolt benchmark) */}
-        {selected?.assigned_rider_id ? (
+        {selected?.assigned_rider_id && !choosingRider ? (
           <View style={styles.courierCard}>
             <View style={styles.courierHeader}>
               <View style={styles.courierAvatarWrap}>
@@ -1270,7 +1334,12 @@ export default function TrackOrderScreen() {
               {selected.price_kobo != null ? (
                 <View style={styles.detailsRow}>
                   <Text style={styles.detailsLabel}>Delivery Fee</Text>
-                  <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
+                    {extraForRiderLine(selected, naira) ? (
+                      <Text style={styles.detailsExtraNote}>{extraForRiderLine(selected, naira)}</Text>
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -1606,6 +1675,28 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: 0.3,
   },
+  arrivedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  arrivedIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#D1FAE5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  arrivedTitle: { fontSize: 13, fontWeight: '800', color: '#065F46' },
+  arrivedText: { fontSize: 12, fontWeight: '600', color: '#047857', marginTop: 1 },
   codBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2157,6 +2248,7 @@ const styles = StyleSheet.create({
     color: colors.green,
     fontWeight: '800',
   },
+  detailsExtraNote: { color: colors.muted, fontSize: 11, fontWeight: '600', marginTop: 2 },
   detailsFleetPill: {
     flexDirection: 'row',
     alignItems: 'center',

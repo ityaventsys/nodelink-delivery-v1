@@ -7,8 +7,12 @@ import Icon from './Icon';
  * Bottom sheet for picking `draft.deliveryOption` — opened from Pickup's
  * "Confirm pickup" (first choice) and reopened from Dropoff via a "Change"
  * link (same component, same list, no duplicated option data).
+ *
+ * `availability` (optional) is draft.routeOptions — quote_delivery_options()
+ * keyed by option. Only Dropoff has it (it needs the dropoff point); an
+ * option it marks unavailable is shown disabled with the server's reason.
  */
-export default function DeliveryOptionSheet({ visible, selected, onSelect, onClose }) {
+export default function DeliveryOptionSheet({ visible, selected, onSelect, onClose, availability }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
@@ -27,7 +31,10 @@ export default function DeliveryOptionSheet({ visible, selected, onSelect, onClo
           <View style={styles.optionsList}>
             {DELIVERY_OPTIONS.map((option) => {
               const active = selected === option.value;
-              const disabled = option.enabled === false;
+              const comingSoon = option.enabled === false;
+              const routeRow = availability?.[option.value];
+              const blockedReason = !comingSoon && routeRow && !routeRow.available ? routeRow.reason : null;
+              const disabled = comingSoon || routeRow?.available === false;
               return (
                 <Pressable
                   key={option.value}
@@ -60,9 +67,13 @@ export default function DeliveryOptionSheet({ visible, selected, onSelect, onClo
                     </View>
                     <Text style={styles.rowHint}>{option.hint}</Text>
                     {option.detail ? <Text style={styles.rowDetail}>{option.detail}</Text> : null}
+                    {blockedReason ? <Text style={styles.rowBlocked}>{blockedReason}</Text> : null}
+                    {!disabled && routeRow?.required_vehicle_type === 'NODESEND' ? (
+                      <Text style={styles.rowDetail}>Long distance — goes by NodeSend</Text>
+                    ) : null}
                   </View>
 
-                  {disabled ? (
+                  {comingSoon ? (
                     <View style={styles.comingSoonBadge}>
                       <Text style={styles.comingSoon}>Coming soon</Text>
                     </View>
@@ -196,6 +207,13 @@ const styles = StyleSheet.create({
     color: colors.subtle,
     fontSize: 11,
     marginTop: 3,
+    fontWeight: '600',
+  },
+  rowBlocked: {
+    color: colors.orange,
+    fontSize: 12,
+    marginTop: 4,
+    lineHeight: 16,
     fontWeight: '600',
   },
   speedBadge: {

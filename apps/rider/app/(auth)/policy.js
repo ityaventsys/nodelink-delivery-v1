@@ -15,7 +15,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { session } from '../../lib/session';
-import { supabase } from '../../lib/supabaseClient';
+import { recordPolicyAcceptance } from '../../lib/policyAcceptance';
 import {
   POLICY_SECTIONS,
   SHORT_CHECKBOX_DECLARATION,
@@ -61,19 +61,7 @@ export default function RiderPolicyScreen() {
         policySessionToken: currentSessionToken,
       });
 
-      if (sess?.riderId) {
-        try {
-          await supabase
-            .from('riders')
-            .update({
-              policy_agreed_version: RIDER_POLICY_VERSION,
-              policy_agreed_at: nowIso,
-            })
-            .eq('id', sess.riderId);
-        } catch (dbErr) {
-          console.warn('[RiderPolicy] Could not update riders table policy stamp:', dbErr?.message);
-        }
-      }
+      await recordPolicyAcceptance(sess?.riderId, nowIso);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 

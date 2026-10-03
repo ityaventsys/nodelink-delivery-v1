@@ -43,6 +43,7 @@ export function normalizeNode(row) {
     id: row.id,
     name: row.name || 'Service node',
     city: row.city,
+    state: row.state || null,
     status: row.status,
     lat,
     lng,

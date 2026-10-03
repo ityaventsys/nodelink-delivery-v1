@@ -77,6 +77,18 @@ export function checkOut() {
   return true;
 }
 
+/**
+ * The server says the rider is no longer checked in (geofence auto-checkout,
+ * dispatched on pickup, or closed by a node agent). Unlike checkOut() this
+ * doesn't wait for held jobs to finish — the server is the source of truth.
+ */
+export function clearPresence() {
+  if (!state.currentNode && !state.isOnDuty) return;
+  state.isOnDuty = false;
+  state.currentNode = null;
+  emit();
+}
+
 export function setOpenOrders(orders) {
   state.openOrders = Array.isArray(orders) ? orders : [];
   emit();

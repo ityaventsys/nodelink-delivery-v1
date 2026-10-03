@@ -2,24 +2,16 @@ import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
 
 let arrivalSound = null;
-let lastArrivalKey = null;
 
 /**
- * Plays a loud, distinctive arrival chime and triggers success haptics
- * when the rider arrives at the pickup or dropoff destination.
- *
- * @param {string} destinationKey - Unique key like `${orderId}-dropoff` or `${orderId}-pickup`
+ * Plays the arrival chime (distinct from the new-order alert) with success
+ * haptics. Once-per-arrival is arrivalWatch's job, not this function's.
  */
-export async function playArrivalChime(destinationKey) {
-  if (!destinationKey || lastArrivalKey === destinationKey) return;
-  lastArrivalKey = destinationKey;
-
-  // Immediate tactile notification
+export async function playArrivalChime() {
   try {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   } catch (_) {}
 
-  // Audible arrival alert
   try {
     await Audio.setAudioModeAsync({
       allowsRecordingIOS: false,
@@ -34,18 +26,11 @@ export async function playArrivalChime(destinationKey) {
     }
 
     const { sound } = await Audio.Sound.createAsync(
-      require('../assets/sounds/order_alert.wav'),
+      require('../assets/sounds/arrival_chime.wav'),
       { shouldPlay: true, volume: 1.0 }
     );
     arrivalSound = sound;
   } catch (err) {
     console.warn('[ArrivalChime] Arrival alert audio error:', err?.message);
   }
-}
-
-/**
- * Resets arrival state when switching orders or stages.
- */
-export function resetArrivalState() {
-  lastArrivalKey = null;
 }

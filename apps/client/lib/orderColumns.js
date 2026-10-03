@@ -18,5 +18,6 @@ export const ORDER_COLUMNS =
   'modifiers_kobo, delivery_pin_generated_at, delivery_pin_verified_at, ' +
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
-  'vehicle_type, created_by_agent_id, sender_verification_id';
+  'vehicle_type, created_by_agent_id, sender_verification_id, price_boost_kobo, matching_mode, ' +
+  'rider_arrived_at';
 

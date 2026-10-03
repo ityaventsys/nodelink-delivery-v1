@@ -83,14 +83,17 @@ export function Button({
   style,
 }) {
   const isDisabled = disabled || loading;
+  // A loading button keeps its normal colours (e.g. white spinner on green)
+  // instead of greying out like a disabled one.
+  const looksDisabled = disabled && !loading;
   const v = VARIANTS[variant] || VARIANTS.primary;
   const s = SIZES[size] || SIZES.md;
-  const fg = isDisabled ? v.disabledFg : v.fg;
-  const bg = isDisabled ? v.disabledBg : v.bg;
+  const fg = looksDisabled ? v.disabledFg : v.fg;
+  const bg = looksDisabled ? v.disabledBg : v.bg;
   const border =
-    isDisabled && (variant === 'ghost' || variant === 'danger')
+    looksDisabled && (variant === 'ghost' || variant === 'danger')
       ? colors.border
-      : isDisabled
+      : looksDisabled
         ? v.disabledBg
         : v.border;
 

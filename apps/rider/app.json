@@ -19,7 +19,7 @@
       "icon": "./assets/riderappicon.png",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "NodeLink Rider uses your location to clock into a service node and navigate jobs.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider needs background location while you are on a job.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "NodeLink Rider uses your location in the background while you are checked in at a service node or on a job, so you are matched to orders and checked out when you leave the node.",
         "UIBackgroundModes": ["audio", "location", "remote-notification"]
       }
     },
@@ -83,7 +83,7 @@
         {
           "icon": "./assets/riderappicon.png",
           "color": "#111827",
-          "sounds": ["./assets/sounds/order_alert.wav"]
+          "sounds": ["./assets/sounds/order_alert.wav", "./assets/sounds/arrival_chime.wav"]
         }
       ],
       "./plugins/withFullscreenCallIntent"

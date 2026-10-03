@@ -50,6 +50,15 @@ const empty = {
   // deliveryOption === 'SCHEDULED'. Passed back verbatim into create_order()
   // on confirm, never recomputed (see confirm-price.js).
   scheduledQuote: null, // { route_mins, band, rbt_mins, price_kobo, latest_arrival_at }
+  // Route rules (portal migration 0084) — set by Dropoff once node + dropoff
+  // point are known. routeDurationSeconds is the Directions drive time (null
+  // if the lookup failed — the server then estimates from straight-line
+  // distance); it's reused for every quote and sent to create_order() as
+  // p_route_mins so the server judges the same number the customer saw.
+  // routeOptions is quote_delivery_options() keyed by delivery_option:
+  // { available, reason, required_vehicle_type, long_haul, route_mins, ... }.
+  routeDurationSeconds: null,
+  routeOptions: null,
 };
 
 /** Address string sent to create_order() and shown to the customer: the

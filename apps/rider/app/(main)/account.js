@@ -416,6 +416,13 @@ export default function AccountScreen() {
             onPress={() => router.push('/support')}
           />
           <SettingsRow
+            icon="ribbon-outline"
+            iconColor={colors.orange}
+            label="My Record"
+            subtitle="Warnings, suspensions & appeals"
+            onPress={() => router.push('/discipline')}
+          />
+          <SettingsRow
             icon="shield-checkmark-outline"
             iconColor="#6366F1"
             label="Safety & Transit Rules"

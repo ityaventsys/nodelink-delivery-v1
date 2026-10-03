@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
-import { estimateDurationSeconds } from '../../lib/routeDuration';
+import { estimateDurationSeconds, routeMinsFromSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
+import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
 
 function naira(kobo) {
   if (kobo == null) return '₦ —';
@@ -37,11 +38,31 @@ export default function ConfirmPriceScreen() {
   const [error, setError] = useState(null);
   const [manualQuoteBlocked, setManualQuoteBlocked] = useState(false);
   const [policyChecked, setPolicyChecked] = useState(false);
+  // Extra for the rider (portal 0081): whole naira, all of it to the rider,
+  // fixed once the order exists. `extraText` is the "other amount" field.
+  const [extraKobo, setExtraKobo] = useState(0);
+  const [extraText, setExtraText] = useState('');
+  // 'auto' (today's behaviour) or 'manual' — customer picks from the riders
+  // checked in at the pickup node after the order is created (portal 0082).
+  const [matchingMode, setMatchingMode] = useState('auto');
 
   const isNodesend = draft.vehicleType === 'NODESEND';
+  const extraCapKobo = maxExtraKobo(draft.quoteKobo);
+  const extraOverCap = extraKobo > extraCapKobo;
+
+  function pickQuickExtra(kobo) {
+    setExtraText('');
+    setExtraKobo((current) => (current === kobo ? 0 : kobo));
+  }
+
+  function changeExtraText(text) {
+    const digits = text.replace(/[^0-9]/g, '').slice(0, 7);
+    setExtraText(digits);
+    setExtraKobo(digits ? parseInt(digits, 10) * 100 : 0);
+  }
 
   async function handleConfirm() {
-    if (!policyChecked) return;
+    if (!policyChecked || extraOverCap) return;
     setCreating(true);
     setError(null);
     setManualQuoteBlocked(false);
@@ -50,6 +71,14 @@ export default function ConfirmPriceScreen() {
     const isScheduled = draft.deliveryOption === 'SCHEDULED';
     const isFlatRate = draft.deliveryOption === 'SAME_DAY' || draft.deliveryOption === 'STANDARD';
     const vehicleType = draft.vehicleType || 'BIKE';
+    // Standard is disabled in this app, but if it's ever re-enabled: on a long
+    // trip it must be priced by quote_long_haul_price, never quote_standard_price
+    // (flat ₦6,000, create_order would reject it) — portal 0084 §2.
+    if (draft.deliveryOption === 'STANDARD' && draft.routeOptions?.STANDARD?.long_haul) {
+      setCreating(false);
+      setError('Long-distance Standard delivery isn’t available in the app yet. Choose Instant.');
+      return;
+    }
     let freshPriceKobo;
 
     if (isScheduled) {
@@ -78,12 +107,11 @@ export default function ConfirmPriceScreen() {
       const quote = Array.isArray(data) ? data[0] : data;
       freshPriceKobo = quote?.price_kobo;
     } else {
-      const durationSeconds = await estimateDurationSeconds(
-        draft.pickupLat,
-        draft.pickupLng,
-        draft.dropoffLat,
-        draft.dropoffLng
-      );
+      // Same drive time Dropoff checked the route with, so the quote and
+      // create_order's p_route_mins agree.
+      const durationSeconds =
+        draft.routeDurationSeconds ??
+        (await estimateDurationSeconds(draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng));
       const { data, error: quoteError } = await supabase.rpc('quote_price', {
         p_pickup_node_id: draft.nodeId,
         p_dropoff_lat: draft.dropoffLat,
@@ -106,6 +134,14 @@ export default function ConfirmPriceScreen() {
       freshPriceKobo = data;
     }
 
+    // The quote can move between Dropoff and here; re-check the extra against
+    // the fresh one so the server's cap error is the exception, not the rule.
+    if (extraKobo > maxExtraKobo(freshPriceKobo)) {
+      setCreating(false);
+      setError(`The extra can be at most ${naira(maxExtraKobo(freshPriceKobo))} for this order.`);
+      return;
+    }
+
     const { data: authData } = await supabase.auth.getUser();
     const userId = authData?.user?.id;
     let customerPhone = null;
@@ -123,7 +159,12 @@ export default function ConfirmPriceScreen() {
       p_dropoff_lat: draft.dropoffLat,
       p_dropoff_lng: draft.dropoffLng,
       p_receiver_phone: draft.receiverPhone,
-      p_price_kobo: freshPriceKobo,
+      // p_price_kobo is the TOTAL; the server checks (total − extra) against
+      // the quote exactly as before. Always sending p_price_boost_kobo (even 0)
+      // selects the create_order version that accepts p_matching_mode.
+      p_price_kobo: freshPriceKobo + extraKobo,
+      p_price_boost_kobo: extraKobo,
+      p_matching_mode: matchingMode,
       p_package_weight_kg: weightKg,
       p_package_type: draft.packageType,
       p_package_description: draft.packageDescription || null,
@@ -133,6 +174,11 @@ export default function ConfirmPriceScreen() {
       p_width_cm: null,
       p_height_cm: null,
       p_vehicle_type: vehicleType,
+      // Portal 0084 route rules: the Directions drive time. Left out when the
+      // lookup failed, so the server estimates it from straight-line distance.
+      ...(draft.routeDurationSeconds != null
+        ? { p_route_mins: routeMinsFromSeconds(draft.routeDurationSeconds) }
+        : {}),
       ...(draft.senderName
         ? { p_sender_name: draft.senderName, p_sender_phone: draft.senderPhone || null }
         : {}),
@@ -165,14 +211,18 @@ export default function ConfirmPriceScreen() {
       return;
     }
 
-    const { data: matchData, error: matchError } = await supabase.rpc('match_rider_to_order', {
-      p_order_id: order.id,
-    });
-    if (matchError) {
-      console.warn('[confirm-price] match_rider_to_order failed (non-fatal):', matchError.message);
-    } else {
-      const matched = Array.isArray(matchData) ? matchData[0] : matchData;
-      if (matched?.id) order = matched;
+    // Manual orders wait for the customer's pick on the Track screen —
+    // match_rider_to_order is a no-op for them anyway.
+    if (matchingMode === 'auto') {
+      const { data: matchData, error: matchError } = await supabase.rpc('match_rider_to_order', {
+        p_order_id: order.id,
+      });
+      if (matchError) {
+        console.warn('[confirm-price] match_rider_to_order failed (non-fatal):', matchError.message);
+      } else {
+        const matched = Array.isArray(matchData) ? matchData[0] : matchData;
+        if (matched?.id) order = matched;
+      }
     }
 
     router.replace({
@@ -272,7 +322,14 @@ export default function ConfirmPriceScreen() {
         {/* Price Hero Card */}
         <View style={styles.priceCard}>
           <Text style={styles.priceLabel}>TOTAL AMOUNT</Text>
-          <Text style={styles.price}>{naira(draft.quoteKobo)}</Text>
+          <Text style={styles.price}>
+            {draft.quoteKobo == null ? naira(null) : naira(draft.quoteKobo + extraKobo)}
+          </Text>
+          {extraKobo > 0 && draft.quoteKobo != null ? (
+            <Text style={styles.priceBreakdown}>
+              ({naira(draft.quoteKobo)} + {naira(extraKobo)} extra)
+            </Text>
+          ) : null}
           
           {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
             <View style={styles.arrivalBox}>
@@ -289,9 +346,90 @@ export default function ConfirmPriceScreen() {
             </View>
           ) : null}
           
-          <Text style={styles.note}>
-            A rider will be automatically matched upon confirmation.
-          </Text>
+        </View>
+
+        {/* Extra for the rider — optional, all of it goes to the rider */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>ADD EXTRA FOR THE RIDER (OPTIONAL)</Text>
+          <View style={styles.chipRow}>
+            {EXTRA_QUICK_PICKS_KOBO.map((kobo) => {
+              const active = extraKobo === kobo && !extraText;
+              const tooMuch = kobo > extraCapKobo;
+              return (
+                <Pressable
+                  key={kobo}
+                  style={[styles.chip, active && styles.chipActive, tooMuch && styles.chipDisabled]}
+                  onPress={() => pickQuickExtra(kobo)}
+                  disabled={tooMuch || creating}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active, disabled: tooMuch }}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>+{naira(kobo)}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={[styles.extraInputRow, extraText ? styles.extraInputRowActive : null]}>
+            <Text style={styles.extraInputPrefix}>₦</Text>
+            <TextInput
+              style={styles.extraInput}
+              value={extraText}
+              onChangeText={changeExtraText}
+              placeholder="Other amount"
+              placeholderTextColor={colors.subtle}
+              keyboardType="number-pad"
+              editable={!creating}
+            />
+          </View>
+          {extraOverCap ? (
+            <Text style={styles.extraError}>
+              The extra can be at most {naira(extraCapKobo)} for this order.
+            </Text>
+          ) : (
+            <Text style={styles.extraHelp}>
+              The rider gets all of it. It can help your order get picked up faster.
+            </Text>
+          )}
+        </View>
+
+        {/* Matching mode — automatic (default) or the customer picks a rider */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>RIDER</Text>
+          {[
+            {
+              key: 'auto',
+              icon: 'flash-outline',
+              title: 'Match me with a rider automatically',
+              sub: 'We offer your order to the best available rider.',
+            },
+            {
+              key: 'manual',
+              icon: 'people-outline',
+              title: "I'll choose my rider",
+              sub: 'After you confirm, pick from the riders at the pickup point.',
+            },
+          ].map((opt) => {
+            const active = matchingMode === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                style={[styles.modeOption, active && styles.modeOptionActive]}
+                onPress={() => setMatchingMode(opt.key)}
+                disabled={creating}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+              >
+                <View style={[styles.radio, active && styles.radioOn]}>
+                  {active ? <View style={styles.radioDot} /> : null}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modeTitle}>{opt.title}</Text>
+                  <Text style={styles.modeSub}>{opt.sub}</Text>
+                </View>
+                <Ionicons name={opt.icon} size={18} color={active ? colors.green : colors.subtle} />
+              </Pressable>
+            );
+          })}
         </View>
 
         {/* Policy Checkbox */}
@@ -327,7 +465,7 @@ export default function ConfirmPriceScreen() {
         <Button
           label="Confirm and create order"
           variant="accent"
-          disabled={!policyChecked}
+          disabled={!policyChecked || extraOverCap}
           loading={creating}
           onPress={handleConfirm}
         />
@@ -340,6 +478,16 @@ export default function ConfirmPriceScreen() {
 
 function friendlyError(error) {
   const msg = error?.message ?? '';
+  const extraCap = msg.match(/the extra can be at most (₦[\d,]+)/i);
+  if (extraCap) {
+    return `The extra can be at most ${extraCap[1]} for this order.`;
+  }
+  if (/price_boost_kobo (cannot be negative|must be a whole naira)/i.test(msg)) {
+    return 'Enter the extra as a whole naira amount.';
+  }
+  if (/matching_mode must be auto or manual/i.test(msg)) {
+    return 'Choose how to find your rider and try again.';
+  }
   if (OVER_WEIGHT_ERROR_RE.test(msg)) {
     return 'This package is too heavy or bulky for automated pricing.';
   }
@@ -521,13 +669,59 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   arrival: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
-  note: {
-    color: colors.muted,
-    fontSize: 12,
-    marginTop: 12,
-    textAlign: 'center',
-    lineHeight: 16,
+  priceBreakdown: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 2 },
+  chipRow: { flexDirection: 'row', gap: 8 },
+  chip: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderRadius: radius.full,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
   },
+  chipActive: { borderColor: colors.green, backgroundColor: '#F0FDF4' },
+  chipDisabled: { opacity: 0.4 },
+  chipText: { color: colors.charcoal, fontSize: 14, fontWeight: '700' },
+  chipTextActive: { color: '#16A34A' },
+  extraInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+  },
+  extraInputRowActive: { borderColor: colors.green },
+  extraInputPrefix: { color: colors.muted, fontSize: 15, fontWeight: '700', marginRight: 6 },
+  extraInput: { flex: 1, paddingVertical: 11, fontSize: 15, color: colors.charcoal },
+  extraHelp: { color: colors.muted, fontSize: 12, marginTop: 10, lineHeight: 16 },
+  extraError: { color: colors.orange, fontSize: 12, fontWeight: '600', marginTop: 10, lineHeight: 16 },
+  modeOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    marginTop: 8,
+  },
+  modeOptionActive: { borderColor: colors.green, backgroundColor: '#F0FDF4' },
+  modeTitle: { color: colors.charcoal, fontSize: 14, fontWeight: '700' },
+  modeSub: { color: colors.muted, fontSize: 12, marginTop: 2, lineHeight: 16 },
+  radio: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioOn: { borderColor: colors.green },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.green },
   error: { color: colors.orange, fontSize: 13, fontWeight: '600', textAlign: 'center' },
   contactAgentLink: { alignSelf: 'center', marginVertical: 4 },
   contactAgentLinkText: { color: colors.blue, fontSize: 13, fontWeight: '700' },

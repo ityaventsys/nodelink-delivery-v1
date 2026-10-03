@@ -48,8 +48,7 @@ export default function PickupScreen() {
   const [checkingNode, setCheckingNode] = useState(false);
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const [error, setError] = useState(null);
-  const [savedAddress, setSavedAddress] = useState(null); // client's saved business address, if any
-  const [addressLookupDone, setAddressLookupDone] = useState(false);
+  const [notice, setNotice] = useState(null); // e.g. "using your business address"
   // Map is full screen with the sheet floating over it (mirrors the rider
   // home screen). The sheet can collapse to a pill to reveal the whole map.
   const [sheetMinimized, setSheetMinimized] = useState(false);
@@ -58,54 +57,25 @@ export default function PickupScreen() {
   const insets = useSafeAreaInsets();
   const sheetMaxHeight = Math.round(windowHeight * 0.55);
 
-  // The customer's saved business address is the default pickup point —
-  // create_order sends it as-is unless they override the pin below for this
-  // one order. Loaded once up front so the auto-search effect can prefer it
-  // over GPS.
-  useEffect(() => {
-    supabase.auth.getUser().then(async ({ data }) => {
-      const user = data?.user;
-      if (!user?.id) {
-        setAddressLookupDone(true);
-        return;
-      }
-      const { data: client } = await supabase
-        .from('clients')
-        .select('address, address_lat, address_lng')
-        .eq('id', user.id)
-        .single();
-      if (client?.address_lat != null && client?.address_lng != null) {
-        setSavedAddress({
-          label: client.address || null,
-          latitude: client.address_lat,
-          longitude: client.address_lng,
-        });
-      }
-      setAddressLookupDone(true);
-    });
-  }, []);
-
-  // Search automatically as soon as the map's ready and we have a position —
-  // "Use my location" is now for re-searching after moving, not the only
-  // way to start. Only runs once per screen visit (autoSearchedRef), so
-  // walking away and tapping the button again doesn't get overridden by
-  // this effect re-firing. Prefers the saved business address over GPS when
-  // one's set (see savedAddress above); waits for that lookup to settle
-  // first so it doesn't start a GPS search that immediately gets overridden
-  // a moment later.
+  // Always start from where the customer is right now: as soon as the map's
+  // ready, run the same search as the "Use my location" button. Neither the
+  // saved business address nor the last order's pickup is used as a default —
+  // a customer who has moved (say Abuja to Lagos) was being shown their old
+  // node. The business address is only the fallback when GPS can't be used
+  // (see fallbackToBusinessAddress below). Runs once per screen visit (autoSearchedRef), so a pin dropped by
+  // hand afterwards isn't overridden by this effect re-firing.
   const autoSearchedRef = useRef(false);
 
   useEffect(() => {
-    if (!mapReady || !addressLookupDone || autoSearchedRef.current) return;
+    if (!mapReady || autoSearchedRef.current) return;
     autoSearchedRef.current = true;
-    if (savedAddress) {
-      applyPoint(savedAddress.latitude, savedAddress.longitude, savedAddress.label);
-    } else {
-      handleUseMyLocation();
-    }
-    // applyPoint/handleUseMyLocation are stable (useCallback below).
+    // Drop whatever pickup an earlier visit left in the draft, so the old node
+    // isn't shown (or submitted) while the GPS fix is still coming in.
+    patch({ pickupLabel: '', pickupLat: null, pickupLng: null, nodeId: null, nodeName: '' });
+    handleUseMyLocation();
+    // Deliberately once per visit — not re-run when patch/handleUseMyLocation change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, addressLookupDone, savedAddress]);
+  }, [mapReady]);
 
   const applyPoint = useCallback(
     // presetLabel: skip reverse geocoding when the label is already known
@@ -213,27 +183,64 @@ export default function PickupScreen() {
     [patch]
   );
 
+  // Fallback for when GPS can't be used (permission denied, no fix): pick up
+  // from the customer's saved business address instead. Returns false when
+  // none is saved, so the caller can show its own error.
+  const fallbackToBusinessAddress = useCallback(
+    async (why) => {
+      try {
+        const { data } = await supabase.auth.getUser();
+        const userId = data?.user?.id;
+        if (!userId) return false;
+        const { data: client } = await supabase
+          .from('clients')
+          .select('address, address_lat, address_lng')
+          .eq('id', userId)
+          .single();
+        if (client?.address_lat == null || client?.address_lng == null) return false;
+        await applyPoint(client.address_lat, client.address_lng, client.address || null);
+        setNotice(`${why} Using your business address instead. You can also drop a pin on the map.`);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [applyPoint]
+  );
+
   const handleUseMyLocation = useCallback(async () => {
     setError(null);
+    setNotice(null);
     setLocating(true);
     try {
       // Requested once up front on Home (lib/permissions.js) — just check
       // the current status here, never re-prompt mid-flow.
       const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
-        setError('Location permission denied. You can still drop a pin manually on the map.');
+        if (!(await fallbackToBusinessAddress('Location permission denied.'))) {
+          setError('Location permission denied. You can still drop a pin manually on the map.');
+        }
         return;
       }
-      const position = await Location.getCurrentPositionAsync({});
+      let position;
+      try {
+        position = await Location.getCurrentPositionAsync({});
+      } catch {
+        if (!(await fallbackToBusinessAddress('Could not get your location.'))) {
+          setError('Could not get your location. Try dropping a pin manually.');
+        }
+        return;
+      }
       await applyPoint(position.coords.latitude, position.coords.longitude);
     } catch {
       setError('Could not get your location. Try dropping a pin manually.');
     } finally {
       setLocating(false);
     }
-  }, [applyPoint]);
+  }, [applyPoint, fallbackToBusinessAddress]);
 
   function handleMapPress(e) {
+    setNotice(null);
     const { latitude, longitude } = e.nativeEvent.coordinate;
     applyPoint(latitude, longitude);
   }
@@ -386,6 +393,7 @@ export default function PickupScreen() {
                 </View>
 
                 {error ? <Text style={styles.error}>{error}</Text> : null}
+                {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
                 {/* Node status / geofence badge */}
                 {checkingNode ? (
@@ -599,6 +607,7 @@ const styles = StyleSheet.create({
   addressLabel: { ...typography.micro, color: colors.muted, letterSpacing: 0.6 },
   addr: { color: colors.charcoal, fontSize: 14, fontWeight: '700', marginTop: 2 },
   error: { color: colors.orange, fontSize: 13 },
+  notice: { color: colors.muted, fontSize: 13 },
   statusBox: {
     flexDirection: 'row',
     alignItems: 'center',

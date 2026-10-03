@@ -2,6 +2,8 @@ import { router } from 'expo-router';
 import { supabase } from './supabaseClient';
 import { session } from './session';
 import { presenceStore } from './presenceStore';
+import { clearPresence } from './riderState';
+import { resetDiscipline } from './discipline';
 
 let ensurePromise = null;
 
@@ -74,7 +76,9 @@ export async function ensureRiderSession(forceRefresh = false) {
 export async function forceSignOut() {
   await supabase.auth.signOut().catch(() => {});
   await presenceStore.clear().catch(() => {});
+  clearPresence(); // stops the presence heartbeat
   await session.clear();
+  resetDiscipline();
 }
 
 /**

@@ -62,7 +62,10 @@ import { supabase } from '../lib/supabaseClient';
 import { ensureLocationPermission } from '../lib/permissions';
 import { InAppNavigationHUD } from '../components/InAppNavigationHUD';
 import { fetchNavRoute, getNavigationProgress, openExternalNavigation } from '../lib/navigation';
-import { playArrivalChime, resetArrivalState } from '../lib/arrivalChime';
+import { checkArrival, hasArrived, subscribeArrival } from '../lib/arrivalWatch';
+import { ArrivedButton } from '../components/ArrivedButton';
+import { getJobTarget, targetPoint } from '../lib/jobTarget';
+import { showBlockedIfDisciplined } from '../lib/disciplineNav';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import {
@@ -311,23 +314,32 @@ export default function ActiveJobScreen() {
     return FALLBACK_REGION;
   }, [riderLocation, pickup, dropoff]);
 
-  const routeTarget = useMemo(() => {
-    if (status === 'assigned') {
-      return pickup || dropoff;
-    }
-    return dropoff || pickup;
-  }, [status, dropoff, pickup]);
+  // Pickup pin while assigned, dropoff after — never the other end as a
+  // fallback (see lib/jobTarget.js). jobTarget.missing / .approximate drive
+  // the warning banner below.
+  const jobTarget = useMemo(() => getJobTarget(order, nodes), [order, nodes]);
+  const routeTargetLat = targetPoint(jobTarget)?.latitude;
+  const routeTargetLng = targetPoint(jobTarget)?.longitude;
+  const routeTarget = useMemo(
+    () => (routeTargetLat != null ? { latitude: routeTargetLat, longitude: routeTargetLng } : null),
+    [routeTargetLat, routeTargetLng]
+  );
 
   const routeTargetRef = useRef(routeTarget);
   routeTargetRef.current = routeTarget;
 
-  const statusRef = useRef(status);
-  statusRef.current = status;
 
-  // Reset arrival sound chime on delivery stage changes
+  // "You have arrived" follows the same accuracy-checked arrival state as
+  // the alarm (lib/arrivalWatch.js), not the raw 80m distance.
+  const [arrived, setArrived] = useState(false);
   useEffect(() => {
-    resetArrivalState();
-  }, [status]);
+    const orderId = order?.id;
+    const stage = jobTarget?.stage;
+    setArrived(Boolean(orderId && stage && hasArrived(orderId, stage)));
+    return subscribeArrival((t) => {
+      if (t.orderId === orderId && t.stage === stage) setArrived(t.arrived);
+    });
+  }, [order?.id, jobTarget?.stage]);
 
   // Track and broadcast location continuously to portal and customer
   useEffect(() => {
@@ -394,11 +406,8 @@ export default function ActiveJobScreen() {
                 }
               }
 
-              if (progress.isArrived && currentOrderId) {
-                const stageKey = `${currentOrderId}-${statusRef.current || 'destination'}`;
-                playArrivalChime(stageKey).catch(() => {});
-              }
             }
+            checkArrival(currentCoords).catch(() => {});
 
             // Smooth camera follow in navigation mode
             if (isCameraFollowingRef.current && mapRef.current) {
@@ -935,7 +944,9 @@ export default function ActiveJobScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      Alert.alert('Could not accept order', err?.message || 'Please try again.');
+      if (!showBlockedIfDisciplined(err)) {
+        Alert.alert('Could not accept order', err?.message || 'Please try again.');
+      }
     } finally {
       setAccepting(false);
     }
@@ -1206,7 +1217,7 @@ export default function ActiveJobScreen() {
           distanceToNextMeters={navProgress?.distanceToNextMeters}
           remainingDistanceKm={routeMeta.distanceKm}
           remainingDurationMins={routeMeta.durationMins}
-          isArrived={navProgress?.isArrived}
+          isArrived={arrived}
           routeLost={routeLost}
           destinationLabel={targetAddress || targetLabel}
           isCameraFollowing={isCameraFollowing}
@@ -1293,6 +1304,23 @@ export default function ActiveJobScreen() {
           <Ionicons name="chevron-forward" size={15} color="#B45309" />
         </Pressable>
       )}
+
+      {/* Pickup/dropoff point missing or only approximate */}
+      {jobTarget?.missing || jobTarget?.approximate ? (
+        <View
+          style={[
+            styles.locationWarningBanner,
+            { top: insets.top + spacing.sm + (locationPermissionGranted ? 52 : 104) },
+          ]}
+        >
+          <Ionicons name="warning" size={17} color="#B45309" />
+          <Text style={styles.locationWarningText} numberOfLines={3}>
+            {jobTarget.missing
+              ? `This order has no ${jobTarget.stage === 'pickup' ? 'pickup' : 'drop-off'} location. Call the ${jobTarget.stage === 'pickup' ? 'sender' : 'receiver'} for directions.`
+              : `Exact pickup pin missing — routing to ${jobTarget.nodeName || 'the pickup node'}. Call the sender for the exact spot.`}
+          </Text>
+        </View>
+      ) : null}
 
       {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
       <View style={styles.bottomCardContainer} pointerEvents="box-none">
@@ -1597,6 +1625,8 @@ export default function ActiveJobScreen() {
               </View>
             ) : (
               <View style={styles.assignedActionCol}>
+                {order?.id ? <ArrivedButton orderId={order.id} /> : null}
+
                 {/* First State of Item Photo Card (Pickup Stage) */}
                 <View style={styles.pickupPhotoCard}>
                   <View style={styles.pickupPhotoCardHeader}>
@@ -1735,6 +1765,9 @@ export default function ActiveJobScreen() {
                 <Text style={styles.cancelSub}>
                   Select a reason to release this job back to the node queue.
                 </Text>
+                <Text style={styles.declineFreeNote}>
+                  Declining an offer is free. It doesn't count against your record.
+                </Text>
               </View>
             </View>
 
@@ -1848,6 +1881,9 @@ export default function ActiveJobScreen() {
                 <Text style={styles.cancelTitle}>Cancel Delivery Order?</Text>
                 <Text style={styles.cancelSub}>
                   The order will be released back to the node queue for other riders.
+                </Text>
+                <Text style={styles.cancelRecordWarning}>
+                  Cancelling after accepting counts against your record. Continue?
                 </Text>
               </View>
             </View>
@@ -2597,6 +2633,8 @@ const styles = StyleSheet.create({
   },
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
+  declineFreeNote: { fontSize: 12, color: colors.green, fontWeight: '600', marginTop: 4 },
   cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
   groupContainer: { marginBottom: 12 },
   groupHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6, marginTop: 4 },

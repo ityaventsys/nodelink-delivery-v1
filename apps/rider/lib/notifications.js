@@ -7,6 +7,7 @@ import { Audio } from 'expo-av';
 import { supabase } from './supabaseClient';
 import { normalizeOrder } from './orders';
 import { registerDeviceToken } from './calls';
+import { refreshDiscipline } from './discipline';
 
 // 1. Configure default in-app notification handler (banner, sound, badge)
 Notifications.setNotificationHandler({
@@ -247,6 +248,17 @@ export async function ensureNotificationChannels() {
     });
 
     // 4. Messages Channel: MAX Importance
+    await Notifications.setNotificationChannelAsync('arrivals', {
+      name: 'NodeLink Arrival Alerts',
+      importance: Notifications.AndroidImportance.MAX,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      vibrationPattern: [0, 300, 150, 300, 150, 300],
+      lightColor: '#10B981',
+      sound: 'arrival_chime.wav',
+      enableLights: true,
+      enableVibrate: true,
+    });
+
     await Notifications.setNotificationChannelAsync('messages', {
       name: 'NodeLink Messages',
       importance: Notifications.AndroidImportance.MAX,
@@ -563,8 +575,12 @@ export async function dismissOngoingCallNotification() {
  * @param {(callId: string, orderId?: string) => void} [handlers.onCallAccept]
  * @param {(callId: string) => void} [handlers.onCallDecline]
  * @param {(orderId: string) => void} [handlers.onReceiverPhoneUpdated]
+ * @param {(sanctionId: string) => void} [handlers.onDisciplineTap]
  * @returns {() => void} cleanup function
  */
+const isDisciplinePush = (data) =>
+  typeof data?.type === 'string' && data.type.startsWith('discipline_');
+
 export function setupNotificationListeners({
   onOrderTap,
   onTicketTap,
@@ -572,6 +588,7 @@ export function setupNotificationListeners({
   onCallAccept,
   onCallDecline,
   onReceiverPhoneUpdated,
+  onDisciplineTap,
 } = {}) {
   // Ensure categories are registered
   setupNotificationCategories().catch(() => {});
@@ -581,6 +598,16 @@ export function setupNotificationListeners({
     const data = notification?.request?.content?.data;
     if (data?.type === 'incoming_call' || data?.type === 'ongoing_call') {
       // Audio is handled by WebRTC call sound manager
+      return;
+    }
+    if (data?.type === 'arrival') {
+      // arrivalWatch plays its own chime; not a new-order alert
+      return;
+    }
+    if (isDisciplinePush(data)) {
+      // Sanction issued / lifted / appeal decided (portal 0088): re-read the
+      // rider's state so Home updates. No order-alert sound.
+      refreshDiscipline({ force: true }).catch(() => {});
       return;
     }
     if (data?.type === 'chat_message' || data?.type === 'ticket_message') {
@@ -627,7 +654,13 @@ export function setupNotificationListeners({
       return;
     }
 
-    // 3. Order Chat navigation
+    // 3. Discipline notices open "My record"
+    if (isDisciplinePush(data)) {
+      if (onDisciplineTap) onDisciplineTap(data.sanction_id);
+      return;
+    }
+
+    // 4. Order Chat navigation
     if (data.screen === 'order-chat' || data.type === 'chat_message') {
       if (onChatTap && data.orderId) {
         onChatTap(data.orderId);
