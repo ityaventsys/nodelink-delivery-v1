@@ -15,6 +15,10 @@ const empty = {
   pickupLng: null,
   nodeId: null,
   nodeName: '',
+  // The node's own coordinates. Prices are measured node → drop-off (portal
+  // 0092), not from wherever the customer is standing (pickupLat/Lng).
+  nodeLat: null,
+  nodeLng: null,
   // Third-party pickup only (portal migration 0051 — search-by-state pickup,
   // not GPS) — who the rider should ask for at the node. Stay empty on the
   // normal self-pickup flow, so create_order's p_sender_name/p_sender_phone
@@ -58,6 +62,13 @@ const empty = {
   // routeOptions is quote_delivery_options() keyed by delivery_option:
   // { available, reason, required_vehicle_type, long_haul, route_mins, ... }.
   routeDurationSeconds: null,
+  // Same lookup's road distance and time in current traffic (portal 0092) —
+  // null when unknown; the server then prices on the straight line × 1.3.
+  routeDistanceMeters: null,
+  routeTrafficSeconds: null,
+  // quote_price_details() row behind an Instant quoteKobo (distance_basis,
+  // minimum_fare_applied, …) — null for the other delivery options.
+  quoteDetails: null,
   routeOptions: null,
 };
 

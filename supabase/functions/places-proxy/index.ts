@@ -228,6 +228,11 @@ Deno.serve(async (req) => {
     ) {
       return jsonResponse({ error: 'originLat, originLng, destLat, destLng are required numbers' }, 400);
     }
+    // Only price quotes ask for traffic (portal 0092 charges the time in
+    // current traffic). TRAFFIC_AWARE is the pricier Advanced SKU, so every
+    // other caller (Track's route line, rider directions) stays on the
+    // Essentials-tier TRAFFIC_UNAWARE default.
+    const withTraffic = payload.traffic === true;
 
     const googleRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
       method: 'POST',
@@ -239,17 +244,15 @@ Deno.serve(async (req) => {
         // SKU the way routes.legs.steps / routes.travelAdvisory would. Used by
         // track-order.js to draw the real road-following route on the map;
         // routeDuration.js just ignores it.
-        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+        'X-Goog-FieldMask':
+          'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline' +
+          (withTraffic ? ',routes.staticDuration' : ''),
       },
       body: JSON.stringify({
         origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
         destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
         travelMode: 'DRIVE',
-        // TRAFFIC_UNAWARE is the Essentials-tier default — deliberate, so
-        // this doesn't silently bump the project into the pricier Advanced
-        // SKU (TRAFFIC_AWARE/TRAFFIC_AWARE_OPTIMAL). Revisit if the portal
-        // wants live-traffic-adjusted durations badly enough to pay for it.
-        routingPreference: 'TRAFFIC_UNAWARE',
+        routingPreference: withTraffic ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE',
       }),
     });
 
@@ -262,14 +265,21 @@ Deno.serve(async (req) => {
     const data = await googleRes.json();
     const route = data.routes?.[0];
     // duration comes back as a string like "812s".
-    const durationSeconds = route?.duration ? parseInt(route.duration, 10) : null;
+    const routeSeconds = route?.duration ? parseInt(route.duration, 10) : null;
 
-    if (!route || durationSeconds == null || Number.isNaN(durationSeconds)) {
+    if (!route || routeSeconds == null || Number.isNaN(routeSeconds)) {
       return jsonResponse({ error: 'no route found' }, 502);
     }
 
+    // `durationSeconds` always means the drive time WITHOUT traffic — the
+    // route rules and Scheduled price are judged on it. With traffic asked
+    // for, `duration` is the in-traffic time and `staticDuration` the plain one.
+    const staticSeconds = route.staticDuration ? parseInt(route.staticDuration, 10) : null;
+    const hasStatic = withTraffic && staticSeconds != null && !Number.isNaN(staticSeconds);
+
     return jsonResponse({
-      durationSeconds,
+      durationSeconds: hasStatic ? staticSeconds : routeSeconds,
+      trafficDurationSeconds: hasStatic ? routeSeconds : null,
       distanceMeters: route.distanceMeters ?? null,
       encodedPolyline: route.polyline?.encodedPolyline ?? null,
     });

@@ -31,3 +31,65 @@ export async function routeDurationSecondsOrNull(originLat, originLng, destLat, 
 export function routeMinsFromSeconds(seconds) {
   return Number.isFinite(seconds) ? Math.ceil(seconds / 60) : null;
 }
+
+const wholeOrNull = (n) => (Number.isFinite(n) && n >= 0 ? Math.round(n) : null);
+
+/**
+ * One route lookup for an Instant quote (portal 0092): pickup NODE → drop-off,
+ * giving the three values quote_price() is charged on. Retried once; anything
+ * still missing comes back null — never 0 — so the server falls back to the
+ * straight line × 1.3 instead of charging nothing for it.
+ *
+ * `durationSeconds` is the drive time WITHOUT traffic (route rules and the
+ * Scheduled price are judged on it); `trafficSeconds` is the time in current
+ * traffic. Look this up once and reuse it on every screen: traffic moves
+ * minute to minute, and a second lookup would change the price.
+ *
+ * @returns {Promise<{ durationSeconds: number|null, distanceMeters: number|null, trafficSeconds: number|null }>}
+ */
+export async function lookupQuoteRoute(originLat, originLng, destLat, destLng) {
+  let res = await getRouteDuration(originLat, originLng, destLat, destLng, { traffic: true });
+  if (res.error || !Number.isFinite(res.durationSeconds)) {
+    res = await getRouteDuration(originLat, originLng, destLat, destLng, { traffic: true });
+  }
+  return {
+    durationSeconds: wholeOrNull(res.durationSeconds),
+    distanceMeters: wholeOrNull(res.distanceMeters),
+    trafficSeconds: wholeOrNull(res.trafficDurationSeconds),
+  };
+}
+
+/**
+ * quote_price()/quote_price_details() arguments for an Instant quote, built
+ * the same way on Dropoff and Confirm so both screens get the same price.
+ */
+export function instantQuoteArgs(draft, weightKg) {
+  return {
+    p_pickup_node_id: draft.nodeId,
+    p_dropoff_lat: draft.dropoffLat,
+    p_dropoff_lng: draft.dropoffLng,
+    p_package_weight_kg: weightKg,
+    // 0 = "no drive time": the server then estimates it (40 km/h over the
+    // straight line × 1.3, portal 0093). 0 rather than null, which raised
+    // before 0093.
+    p_duration_seconds: draft.routeDurationSeconds ?? 0,
+    p_dropoff_city: draft.dropoffCity || null,
+    p_length_cm: null,
+    p_width_cm: null,
+    p_height_cm: null,
+    p_vehicle_type: draft.vehicleType || 'BIKE',
+    p_distance_meters: draft.routeDistanceMeters ?? null,
+    p_traffic_duration_seconds: draft.routeTrafficSeconds ?? null,
+  };
+}
+
+/**
+ * True when an Instant price is an estimate, probably lower than a rider
+ * expects: the road route couldn't be measured (charged on the straight
+ * line), or the server had to estimate the drive time itself because it got
+ * none (portal 0093, `time_estimated`). Not when the minimum fare set the price.
+ */
+export function isEstimatedQuote(details) {
+  if (!details || details.minimum_fare_applied !== false) return false;
+  return details.distance_basis === 'straight_line' || details.time_estimated === true;
+}

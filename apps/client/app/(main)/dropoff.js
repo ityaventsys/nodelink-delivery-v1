@@ -12,7 +12,7 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
-import { routeDurationSecondsOrNull } from '../../lib/routeDuration';
+import { lookupQuoteRoute, instantQuoteArgs } from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
 import {
   DELIVERY_OPTIONS,
@@ -192,8 +192,11 @@ export default function DropoffScreen() {
       dropoffDetail: '',
       dropoffZone: null,
       quoteKobo: null,
+      quoteDetails: null,
       scheduledQuote: null,
       routeDurationSeconds: null,
+      routeDistanceMeters: null,
+      routeTrafficSeconds: null,
       routeOptions: null,
     });
   };
@@ -262,12 +265,20 @@ export default function DropoffScreen() {
     let cancelled = false;
     setCheckingRoute(true);
     (async () => {
-      const durationSeconds = await routeDurationSecondsOrNull(
-        draft.pickupLat,
-        draft.pickupLng,
+      // One lookup, node → drop-off (what the price is measured on, portal
+      // 0092), reused for the route rules, every quote and create_order.
+      const route = await lookupQuoteRoute(
+        draft.nodeLat ?? draft.pickupLat,
+        draft.nodeLng ?? draft.pickupLng,
         draft.dropoffLat,
         draft.dropoffLng
       );
+      const durationSeconds = route.durationSeconds;
+      const routePatch = {
+        routeDurationSeconds: durationSeconds,
+        routeDistanceMeters: route.distanceMeters,
+        routeTrafficSeconds: route.trafficSeconds,
+      };
       const { data, error } = await supabase.rpc('quote_delivery_options', {
         p_pickup_node_id: draft.nodeId,
         p_dropoff_lat: draft.dropoffLat,
@@ -280,12 +291,12 @@ export default function DropoffScreen() {
         // Not fatal: quotes and create_order still apply the same rules
         // server-side, so the customer sees the reason there instead.
         console.warn('[dropoff] quote_delivery_options failed:', error.message);
-        patch({ routeDurationSeconds: durationSeconds, routeOptions: null });
+        patch({ ...routePatch, routeOptions: null });
         return;
       }
       const byOption = {};
       for (const row of data ?? []) byOption[row.delivery_option] = row;
-      patch({ routeDurationSeconds: durationSeconds, routeOptions: byOption });
+      patch({ ...routePatch, routeOptions: byOption });
     })();
     return () => {
       cancelled = true;
@@ -346,7 +357,7 @@ export default function DropoffScreen() {
       checkingRoute ||
       (nodeSendRequired && !isNodeSend)
     ) {
-      patch({ quoteKobo: null, scheduledQuote: null });
+      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
       return;
     }
 
@@ -354,7 +365,7 @@ export default function DropoffScreen() {
     // long-distance pricing not set up) — show the server's own reason.
     if (routeRow && !routeRow.available) {
       setQuoteError(routeRow.reason || 'This delivery speed isn’t available for this trip. Choose another.');
-      patch({ quoteKobo: null, scheduledQuote: null });
+      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
       return;
     }
 
@@ -374,11 +385,11 @@ export default function DropoffScreen() {
 
         if (error) {
           setQuoteError(friendlyFlatRateQuoteError(error));
-          patch({ quoteKobo: null, scheduledQuote: null });
+          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
           return;
         }
         const quote = Array.isArray(data) ? data[0] : data;
-        patch({ quoteKobo: quote?.price_kobo ?? null, scheduledQuote: null });
+        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: null });
         return;
       }
 
@@ -399,36 +410,31 @@ export default function DropoffScreen() {
 
         if (error) {
           setQuoteError(friendlyScheduledQuoteError(error, draft.routeOptions?.SAME_DAY?.available ?? true));
-          patch({ quoteKobo: null, scheduledQuote: null });
+          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
           return;
         }
         const quote = Array.isArray(data) ? data[0] : data;
-        patch({ quoteKobo: quote?.price_kobo ?? null, scheduledQuote: quote ?? null });
+        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: quote ?? null });
         return;
       }
 
-      const { data, error } = await supabase.rpc('quote_price', {
-        p_pickup_node_id: draft.nodeId,
-        p_dropoff_lat: draft.dropoffLat,
-        p_dropoff_lng: draft.dropoffLng,
-        p_package_weight_kg: weightNum,
-        p_duration_seconds: durationSeconds,
-        p_dropoff_city: draft.dropoffCity || null,
-        p_length_cm: null,
-        p_width_cm: null,
-        p_height_cm: null,
-        p_vehicle_type: draft.vehicleType || 'BIKE',
-      });
+      // quote_price_details = quote_price plus how the price was measured
+      // (portal 0092) — Confirm tells the customer when it's an estimate.
+      const { data, error } = await supabase.rpc(
+        'quote_price_details',
+        instantQuoteArgs(draft, weightNum)
+      );
       setQuoting(false);
 
-      if (error) {
-        setQuoteError(friendlyQuoteError(error));
-        patch({ quoteKobo: null, scheduledQuote: null });
+      const details = Array.isArray(data) ? data[0] : data;
+      if (error || details?.price_kobo == null) {
+        setQuoteError(friendlyQuoteError(error ?? { message: '' }));
+        patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
         return;
       }
       // Long trips: vehicleType is NODESEND by now, and quote_price prices
       // that at the long-distance rate itself (portal 0084 §2).
-      patch({ quoteKobo: data, scheduledQuote: null });
+      patch({ quoteKobo: details.price_kobo, quoteDetails: details, scheduledQuote: null });
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, QUOTE_DEBOUNCE_MS);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -446,6 +452,8 @@ export default function DropoffScreen() {
     checkingRoute,
     draft.routeOptions,
     draft.routeDurationSeconds,
+    draft.routeDistanceMeters,
+    draft.routeTrafficSeconds,
   ]);
 
   function handleQueryChange(text) {

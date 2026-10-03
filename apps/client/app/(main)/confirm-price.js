@@ -6,7 +6,7 @@ import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
-import { estimateDurationSeconds, routeMinsFromSeconds } from '../../lib/routeDuration';
+import { instantQuoteArgs, isEstimatedQuote, routeMinsFromSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -107,23 +107,14 @@ export default function ConfirmPriceScreen() {
       const quote = Array.isArray(data) ? data[0] : data;
       freshPriceKobo = quote?.price_kobo;
     } else {
-      // Same drive time Dropoff checked the route with, so the quote and
-      // create_order's p_route_mins agree.
-      const durationSeconds =
-        draft.routeDurationSeconds ??
-        (await estimateDurationSeconds(draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng));
-      const { data, error: quoteError } = await supabase.rpc('quote_price', {
-        p_pickup_node_id: draft.nodeId,
-        p_dropoff_lat: draft.dropoffLat,
-        p_dropoff_lng: draft.dropoffLng,
-        p_package_weight_kg: weightKg,
-        p_duration_seconds: durationSeconds,
-        p_dropoff_city: draft.dropoffCity || null,
-        p_length_cm: null,
-        p_width_cm: null,
-        p_height_cm: null,
-        p_vehicle_type: vehicleType,
-      });
+      // Exactly the route values Dropoff quoted with (drive time, road
+      // distance, time in traffic — portal 0092), never a second lookup:
+      // traffic moves minute to minute and would change the price between
+      // the two screens. create_order's p_route_mins uses the same drive time.
+      const { data, error: quoteError } = await supabase.rpc(
+        'quote_price_details',
+        instantQuoteArgs(draft, weightKg)
+      );
 
       if (quoteError) {
         setCreating(false);
@@ -131,7 +122,8 @@ export default function ConfirmPriceScreen() {
         setManualQuoteBlocked(OVER_WEIGHT_ERROR_RE.test(quoteError.message ?? ''));
         return;
       }
-      freshPriceKobo = data;
+      const details = Array.isArray(data) ? data[0] : data;
+      freshPriceKobo = details?.price_kobo;
     }
 
     // The quote can move between Dropoff and here; re-check the extra against
@@ -329,6 +321,15 @@ export default function ConfirmPriceScreen() {
             <Text style={styles.priceBreakdown}>
               ({naira(draft.quoteKobo)} + {naira(extraKobo)} extra)
             </Text>
+          ) : null}
+          {draft.deliveryOption === 'INSTANT' && isEstimatedQuote(draft.quoteDetails) ? (
+            <View style={styles.estimateNote}>
+              <Ionicons name="information-circle-outline" size={16} color="#B45309" />
+              <Text style={styles.estimateNoteText}>
+                We couldn't measure the road route, so this price is an estimate. Adding an extra for
+                the rider makes it more likely your order is accepted quickly.
+              </Text>
+            </View>
           ) : null}
           
           {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
@@ -670,6 +671,19 @@ const styles = StyleSheet.create({
   },
   arrival: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
   priceBreakdown: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 2 },
+  estimateNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 10,
+  },
+  estimateNoteText: { flex: 1, color: '#92400E', fontSize: 12, fontWeight: '600', lineHeight: 17 },
   chipRow: { flexDirection: 'row', gap: 8 },
   chip: {
     flex: 1,
