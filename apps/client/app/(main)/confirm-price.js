@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -6,6 +6,7 @@ import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
+import { fetchCardFee, setPaymentMethod } from '../../lib/orderPayments';
 import { supabase } from '../../lib/supabaseClient';
 import { instantQuoteArgs, isEstimatedQuote, routeMinsFromSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
@@ -46,6 +47,29 @@ export default function ConfirmPriceScreen() {
   // 'auto' (today's behaviour) or 'manual' — customer picks from the riders
   // checked in at the pickup node after the order is created (portal 0082).
   const [matchingMode, setMatchingMode] = useState('auto');
+  // How the delivery is paid for (portal 0096): 'cash' — the receiver pays
+  // the rider on delivery; 'online' — the customer pays by card, which must
+  // happen before the rider can pick up. Chosen here so the customer can pay
+  // straight away instead of when the rider is already waiting.
+  const [paymentMethod, setPaymentMethodChoice] = useState('cash');
+  const [cardFeeKobo, setCardFeeKobo] = useState(null);
+  const payTotalKobo = draft.quoteKobo != null ? draft.quoteKobo + extraKobo : null;
+
+  useEffect(() => {
+    if (paymentMethod !== 'online' || !payTotalKobo) return;
+    let cancelled = false;
+    setCardFeeKobo(null);
+    // Debounced — the total moves as the customer types an extra.
+    const timer = setTimeout(() => {
+      fetchCardFee(payTotalKobo).then((fee) => {
+        if (!cancelled) setCardFeeKobo(fee);
+      });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [paymentMethod, payTotalKobo]);
 
   const isNodesend = draft.vehicleType === 'NODESEND';
   const extraCapKobo = maxExtraKobo(draft.quoteKobo);
@@ -204,6 +228,15 @@ export default function ConfirmPriceScreen() {
       return;
     }
 
+    // Orders are created as cash (portal 0077); card is a switch on the
+    // order. If it fails the order stays cash and the Track screen says so —
+    // the customer can switch there.
+    let payNow = false;
+    if (paymentMethod === 'online') {
+      const switched = await setPaymentMethod(order.id, 'online');
+      payNow = switched.ok;
+    }
+
     // A re-send of a returned order: point the new order at the old one.
     if (draft.reorderOfOrderId) {
       await linkReorder(order.id, draft.reorderOfOrderId);
@@ -225,7 +258,8 @@ export default function ConfirmPriceScreen() {
 
     router.replace({
       pathname: '/(main)/track-order',
-      params: { orderId: order.id },
+      // pay: open the card checkout as soon as the Track screen is up.
+      params: payNow ? { orderId: order.id, pay: '1' } : { orderId: order.id },
     });
     reset();
   }
@@ -439,6 +473,53 @@ export default function ConfirmPriceScreen() {
           })}
         </View>
 
+        {/* Payment — cash on delivery (default) or card, paid before pickup */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>PAYMENT</Text>
+          {[
+            {
+              key: 'cash',
+              icon: 'cash-outline',
+              title: 'Cash on delivery',
+              sub: 'The receiver pays the rider in cash when the package arrives.',
+            },
+            {
+              key: 'online',
+              icon: 'card-outline',
+              title: 'Pay by card now',
+              sub: 'You pay in the app after confirming. The rider can only pick up once it is paid.',
+            },
+          ].map((opt) => {
+            const active = paymentMethod === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                style={[styles.modeOption, active && styles.modeOptionActive]}
+                onPress={() => setPaymentMethodChoice(opt.key)}
+                disabled={creating}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+              >
+                <View style={[styles.radio, active && styles.radioOn]}>
+                  {active ? <View style={styles.radioDot} /> : null}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modeTitle}>{opt.title}</Text>
+                  <Text style={styles.modeSub}>{opt.sub}</Text>
+                </View>
+                <Ionicons name={opt.icon} size={18} color={active ? colors.green : colors.subtle} />
+              </Pressable>
+            );
+          })}
+          {paymentMethod === 'online' && payTotalKobo != null ? (
+            <Text style={styles.extraHelp}>
+              {cardFeeKobo != null
+                ? `Delivery ${naira(payTotalKobo)} + card charge ${naira(cardFeeKobo)} = ${naira(payTotalKobo + cardFeeKobo)}`
+                : `Delivery ${naira(payTotalKobo)} + card charge`}
+            </Text>
+          ) : null}
+        </View>
+
         {/* Policy Checkbox */}
         <Pressable
           style={[styles.agreeCard, policyChecked && styles.agreeCardActive]}
@@ -470,7 +551,7 @@ export default function ConfirmPriceScreen() {
         ) : null}
 
         <Button
-          label="Confirm and create order"
+          label={paymentMethod === 'online' ? 'Confirm and pay by card' : 'Confirm and create order'}
           variant="accent"
           disabled={!policyChecked || extraOverCap}
           loading={creating}

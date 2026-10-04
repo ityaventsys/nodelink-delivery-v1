@@ -10,6 +10,7 @@ import { OrderDraftProvider } from '../lib/orderDraft';
 import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
 import NetworkStatusBar from '../components/NetworkStatusBar';
+import PaystackCheckout from '../components/PaystackCheckout';
 import { startOrderWatcher } from '../lib/orderWatcher';
 import { startPendingOrderReminder } from '../lib/pendingOrders';
 
@@ -143,6 +144,8 @@ export default function RootLayout() {
               <NetworkStatusBar />
             </>
           )}
+          {/* Card checkout sheet — opened from anywhere via lib/orderPayments.js */}
+          <PaystackCheckout />
         </CallProvider>
       </ToastProvider>
     </OrderDraftProvider>

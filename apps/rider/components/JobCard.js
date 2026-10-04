@@ -199,7 +199,7 @@ export function JobCard({
         <View style={[styles.paymentBadge, styles.paymentOnline]}>
           <Ionicons name="card-outline" size={13} color="#0369A1" />
           <Text style={[styles.paymentText, { color: '#0369A1' }]}>
-            Prepaid Online • No cash collection
+            Card payment • No cash collection
           </Text>
         </View>
       )}

@@ -296,12 +296,16 @@ export default function ActiveJobScreen() {
       if (!isMounted || row?.status !== 'returned' || returningIdRef.current !== returnedId) return;
       returningIdRef.current = null;
       const cashTrip = row.return_settlement === 'cash_trip';
+      // 'prepaid' (portal 0096): already paid to NodeLink — nothing to collect.
+      const prepaid = row.return_settlement === 'prepaid';
       Alert.alert(
         'Return complete',
         cashTrip
           ? `The sender has the package back. Collect ${formatNaira(row.price_kobo)} in cash from the sender.`
+          : prepaid
+          ? 'The sender has the package back. The order was already paid, so collect nothing. NodeLink pays you your share.'
           : 'The node agent has the package. You can file a claim for payment from Trips.',
-        [{ text: 'OK', onPress: () => router.replace(cashTrip ? '/(main)' : { pathname: '/trips', params: { tab: 'declined' } }) }]
+        [{ text: 'OK', onPress: () => router.replace(cashTrip || prepaid ? '/(main)' : { pathname: '/trips', params: { tab: 'declined' } }) }]
       );
     });
     return () => {
@@ -643,6 +647,13 @@ export default function ActiveJobScreen() {
   // Cancelling after arriving at the pickup is a release with no strike;
   // before arriving it counts as one.
   const atPickup = isAssigned && (arrived || Boolean(order?.rider_arrived_at));
+  // A card trip the customer hasn't paid for yet — pickup is refused until
+  // they pay or switch to cash (portal 0096).
+  const cardUnpaid = isAssigned && order?.payment_method === 'online' && !order?.customer_paid_at;
+  // Already paid to NodeLink (card or POS): a return collects no cash.
+  const returnCashNote = order?.customer_paid_at
+    ? 'This order is already paid, so you collect nothing. NodeLink pays you your share.'
+    : `collect ${formatNaira(order?.price_kobo)} in cash from them.`;
 
   // Actions
   const handleMarkPickedUpAction = async () => {
@@ -1563,10 +1574,15 @@ export default function ActiveJobScreen() {
           {isCash ? (
             <CashBreakdown order={order} />
           ) : (
-            <View style={[styles.paymentBadge, styles.payOnlineBadge]}>
-              <Ionicons name="card-outline" size={13} color="#0369A1" />
-              <Text style={[styles.paymentText, { color: '#0369A1' }]}>
-                Prepaid Online • No cash collection
+            // Card trip (portal 0096): it must be paid before pickup.
+            <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
+              <Ionicons name="card-outline" size={13} color={cardUnpaid ? '#B45309' : '#0369A1'} />
+              <Text style={[styles.paymentText, { color: cardUnpaid ? '#B45309' : '#0369A1' }]}>
+                {order.customer_paid_at
+                  ? 'Card, paid • No cash collection'
+                  : cardUnpaid
+                  ? 'Card, not paid yet • Customer must pay before pickup'
+                  : 'Card • No cash collection'}
               </Text>
             </View>
           )}
@@ -1709,7 +1725,9 @@ export default function ActiveJobScreen() {
                   <Text style={styles.returnNoticeBody}>
                     {returnStatus === 'rejected'
                       ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
-                      : `Take the package back to the pickup address. When the sender confirms they have it, collect ${formatNaira(order.price_kobo)} in cash from them.`}
+                      : order.customer_paid_at
+                      ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
+                      : `Take the package back to the pickup address. When the sender confirms they have it, ${returnCashNote}`}
                   </Text>
                 </View>
 
@@ -2174,8 +2192,9 @@ export default function ActiveJobScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.cancelTitle}>Return to Sender?</Text>
                 <Text style={styles.cancelSub}>
-                  You take the package back to the pickup address. The sender is notified and pays you{' '}
-                  {formatNaira(order.price_kobo)} in cash when they receive it.
+                  {order.customer_paid_at
+                    ? 'You take the package back to the pickup address. The sender is notified. The order is already paid, so you collect nothing and NodeLink pays you your share.'
+                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(order.price_kobo)} in cash when they receive it.`}
                 </Text>
               </View>
             </View>
@@ -2894,6 +2913,7 @@ const styles = StyleSheet.create({
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
   cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
+  payUnpaidBadge: { backgroundColor: '#FFFBEB' },
   cancelNoStrikeNote: { fontSize: 12, color: '#047857', fontWeight: '700', marginTop: 4 },
   returnNotice: {
     backgroundColor: '#FFFBEB',

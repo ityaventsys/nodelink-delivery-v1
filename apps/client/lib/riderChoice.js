@@ -108,13 +108,14 @@ export async function setPriceBoost(orderId, extraKobo) {
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 
-/** Whether the extra can still be raised: cash always, online until it's paid. */
+/** Whether the extra can still be raised: cash always, card until it's paid
+ * (`customer_paid_at`, portal 0096 — `payment_status` is the rider's payout). */
 export function canRaiseExtra(order) {
   if (!order) return false;
   const boost = Number(order.price_boost_kobo) || 0;
   const cap = maxExtraKobo((Number(order.price_kobo) || 0) - boost);
   if (boost >= cap) return false;
-  return order.payment_method === 'cash' || order.payment_status === 'unpaid';
+  return order.payment_method === 'cash' || !order.customer_paid_at;
 }
 
 export function riderDisplayName(rider) {

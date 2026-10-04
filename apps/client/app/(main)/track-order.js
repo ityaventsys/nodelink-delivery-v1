@@ -37,6 +37,7 @@ import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
 import ReturnPanel from '../../components/ReturnPanel';
+import PaymentCard from '../../components/PaymentCard';
 import ReasonModal from '../../components/ReasonModal';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
 import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
@@ -125,7 +126,7 @@ const MILESTONE_META = {
 };
 
 export default function TrackOrderScreen() {
-  const { orderId: initialOrderId } = useLocalSearchParams();
+  const { orderId: initialOrderId, pay: payParam } = useLocalSearchParams();
   const router = useRouter();
   const { showToast } = useToast();
   const mapRef = useRef(null);
@@ -1159,6 +1160,17 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {/* Card or cash, the Pay button, and refund status (portal 0096) */}
+        {selected && !isReturning && status !== 'returned' ? (
+          <PaymentCard
+            order={selected}
+            autoPay={payParam === '1' && selected.id === initialOrderId}
+            onChanged={(changes) =>
+              setOrders((prev) => prev.map((o) => (o.id === selected.id ? { ...o, ...changes } : o)))
+            }
+          />
+        ) : null}
+
         {loadingOrders && orders.length === 0 ? (
           <View style={styles.skeletonContainer}>
             <View style={styles.skeletonBanner}>
@@ -1432,7 +1444,11 @@ export default function TrackOrderScreen() {
               <View style={styles.detailsRow}>
                 <Text style={styles.detailsLabel}>Payment</Text>
                 <Text style={styles.detailsValue}>
-                  {selected.payment_method === 'cash' ? 'Cash on delivery' : 'Paid online'}
+                  {selected.payment_method === 'cash'
+                    ? 'Cash on delivery'
+                    : selected.customer_paid_at
+                      ? 'Card, paid'
+                      : 'Card, not paid yet'}
                 </Text>
               </View>
 

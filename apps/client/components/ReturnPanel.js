@@ -12,6 +12,7 @@ import {
   rejectReturn,
   returnReasonText,
 } from '../lib/orderReturns';
+import { payByCard } from '../lib/orderPayments';
 
 // Everything the sender sees about a return (portal 0094 / 0095), shown on
 // the Track screen:
@@ -44,6 +45,8 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [paying, setPaying] = useState(false);
+  const [payNotice, setPayNotice] = useState(null);
 
   // The rider's reason / our rejection live in order_returns, the payment
   // claim in order_return_claims. Re-read whenever the return moves on.
@@ -74,6 +77,22 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   const reason = returnReasonText(ret);
   const price = naira(order.price_kobo);
   const wasRejected = returnStatus === 'rejected';
+  // Already paid to NodeLink (card in the app, or POS at the node): nothing
+  // is collected at the handover, the return closes as 'prepaid' (0096).
+  const alreadyPaid = !!order.customer_paid_at;
+
+  // Pay NodeLink for a won claim (Paystack, purpose 'return_claim').
+  async function handlePayClaim() {
+    setPaying(true);
+    setPayNotice(null);
+    const res = await payByCard({ purpose: 'return_claim', orderId });
+    setPaying(false);
+    if (res.outcome === 'paid') {
+      setClaim((c) => (c ? { ...c, paid_at: c.paid_at || new Date().toISOString() } : c));
+      return;
+    }
+    setPayNotice(res.message);
+  }
 
   async function handleAcknowledge() {
     setConfirmAck(false);
@@ -88,7 +107,7 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
     onChanged?.({
       status: 'returned',
       return_status: null,
-      return_settlement: wasRejected ? 'none' : 'cash_trip',
+      return_settlement: wasRejected ? 'none' : alreadyPaid ? 'prepaid' : 'cash_trip',
     });
   }
 
@@ -116,7 +135,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
         <Text style={styles.body}>
           {order.return_settlement === 'cash_trip'
             ? `You have the package back. The return trip was paid to the rider in cash (${price}).`
-            : order.return_settlement === 'none'
+            : order.return_settlement === 'prepaid'
+              ? 'You have the package back. The order was already paid, so nothing more was due.'
+              : order.return_settlement === 'none'
               ? 'The package was not accepted back and is held at the pickup point.'
               : 'This order was returned to the sender.'}
         </Text>
@@ -126,10 +147,12 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           <View style={styles.dueBox}>
             <Text style={styles.dueTitle}>Payment due to NodeLink: {naira(claim.amount_kobo)}</Text>
             <Text style={styles.dueBody}>
-              NodeLink reviewed this return and the delivery fee is owed. Our team will contact you to arrange
-              payment.
+              NodeLink reviewed this return and the delivery fee is owed. Pay by card here (a card charge is
+              added), or on the POS at the node.
             </Text>
             {claim.decision_note ? <Text style={styles.dueBody}>Note: {claim.decision_note}</Text> : null}
+            {payNotice ? <Text style={styles.error}>{payNotice}</Text> : null}
+            <Button label="Pay now" loading={paying} disabled={paying} onPress={handlePayClaim} style={styles.action} />
           </View>
         ) : null}
 
@@ -174,8 +197,16 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           </Text>
           {reason ? <Text style={styles.reason}>Rider's reason: {reason}</Text> : null}
           <View style={styles.cashBox}>
-            <Ionicons name="cash-outline" size={16} color={colors.charcoal} />
-            <Text style={styles.cashText}>You pay the rider {price} in cash when you receive it.</Text>
+            <Ionicons
+              name={alreadyPaid ? 'checkmark-circle-outline' : 'cash-outline'}
+              size={16}
+              color={colors.charcoal}
+            />
+            <Text style={styles.cashText}>
+              {alreadyPaid
+                ? 'Already paid. You pay the rider nothing when you receive it.'
+                : `You pay the rider ${price} in cash when you receive it.`}
+            </Text>
           </View>
         </>
       )}
@@ -208,7 +239,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
         message={
           wasRejected
             ? 'This closes the order as returned.'
-            : `This closes the order as returned. You pay the rider ${price} in cash.`
+            : alreadyPaid
+              ? 'This closes the order as returned. It is already paid, so you pay the rider nothing.'
+              : `This closes the order as returned. You pay the rider ${price} in cash.`
         }
         confirmLabel="I have received it"
         cancelLabel="Not yet"

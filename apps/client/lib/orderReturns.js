@@ -9,6 +9,8 @@ import { supabase } from './supabaseClient';
 // Once the sender (or staff for them) acknowledges it, the order closes as
 // `returned` and `orders.return_settlement` says how it was paid for:
 //   cash_trip — the sender paid the rider the order price in cash
+//   prepaid   — the order was already paid to NodeLink (card / POS, 0096);
+//               nothing was collected at the handover
 //   none      — a rejected return; no money moved (the rider may file a claim)
 
 export const RETURN_REASON_LABELS = {

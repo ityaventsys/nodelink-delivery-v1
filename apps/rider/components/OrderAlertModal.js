@@ -532,7 +532,7 @@ export function OrderAlertModal() {
             <View style={[styles.paymentMethodRow, styles.paymentMethodOnline]}>
               <Ionicons name="card-outline" size={14} color="#0369A1" />
               <Text style={[styles.paymentMethodText, { color: '#0369A1' }]}>
-                Prepaid Online • No Cash Collection
+                Card Payment • No Cash Collection
               </Text>
             </View>
           )}
