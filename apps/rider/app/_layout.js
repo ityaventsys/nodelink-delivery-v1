@@ -64,6 +64,10 @@ export default function RootLayout() {
       onDisciplineTap: () => {
         openDiscipline();
       },
+      onClosedOrderTap: (type) => {
+        if (type === 'order_cancelled') router.push('/(main)');
+        else router.push({ pathname: '/trips', params: { tab: 'declined' } });
+      },
       onOfferTap: () => {
         // Live offer → the popup is over whatever screen this is; lapsed
         // offer → it's listed on Jobs as a missed offer.

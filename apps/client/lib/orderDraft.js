@@ -70,6 +70,9 @@ const empty = {
   // minimum_fare_applied, …) — null for the other delivery options.
   quoteDetails: null,
   routeOptions: null,
+  // "Send again" on a returned order (portal 0094): the returned order's id.
+  // confirm-price.js links the new order to it after create_order().
+  reorderOfOrderId: null,
 };
 
 /** Address string sent to create_order() and shown to the customer: the

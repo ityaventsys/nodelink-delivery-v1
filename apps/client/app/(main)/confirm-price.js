@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
+import { linkReorder } from '../../lib/orderReturns';
 import { supabase } from '../../lib/supabaseClient';
 import { instantQuoteArgs, isEstimatedQuote, routeMinsFromSeconds } from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
@@ -201,6 +202,11 @@ export default function ConfirmPriceScreen() {
     if (!order?.id) {
       setError('Something went wrong creating the order. Try again.');
       return;
+    }
+
+    // A re-send of a returned order: point the new order at the old one.
+    if (draft.reorderOfOrderId) {
+      await linkReorder(order.id, draft.reorderOfOrderId);
     }
 
     // Manual orders wait for the customer's pick on the Track screen —

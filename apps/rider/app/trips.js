@@ -45,6 +45,11 @@ import {
   CUSTOMER_PICK_NO_PENALTY,
 } from '../lib/orders';
 import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
+import { ReturnClaimCard } from '../components/ReturnClaimCard';
+
+// Claims stay visible a while after the 48h filing window so the rider can
+// still read the decision.
+const isRecentReturn = (iso) => Date.now() - new Date(iso || 0).getTime() < 14 * 24 * 60 * 60 * 1000;
 
 const MAIN_TABS = [
   { key: 'completed', label: 'Completed' },
@@ -193,8 +198,15 @@ export default function TripsScreen() {
 
       setTrips(mergedCompleted);
 
+      // Returned orders (portal 0094): the package went back to the sender.
+      // Listed with the declined/cancelled jobs; a cash-settled return also
+      // shows under Completed through rider_earnings_history.
+      const sReturned = (serverHistory || [])
+        .filter((x) => x.outcome === 'returned')
+        .map((x) => ({ ...x, id: `returned_${x.order_id}`, type: 'returned', ref: x.reference, created_at: x.occurred_at }));
+
       // Merge local declined + server declined
-      const mergedDeclined = [...sDeclined];
+      const mergedDeclined = [...sReturned, ...sDeclined];
       declinedData.forEach((ld) => {
         if (!mergedDeclined.some((sd) => sd.order_id === ld.order_id)) {
           mergedDeclined.push(ld);
@@ -869,7 +881,7 @@ export default function TripsScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.declinedNoticeTitle}>Declined & Cancelled Orders</Text>
                 <Text style={styles.declinedNoticeBody}>
-                  Orders you declined or cancelled prior to starting trip. These carry ₦0.00 earning and do not affect your payout balance.
+                  Orders you declined or cancelled prior to starting trip. These carry ₦0.00 earning and do not affect your payout balance. Orders returned to the sender are listed here too.
                 </Text>
               </View>
             </View>
@@ -900,16 +912,18 @@ export default function TripsScreen() {
                       <View
                         style={[
                           styles.declinedTag,
-                          dt.type === 'cancelled' ? styles.tagCancelled : styles.tagDeclined,
+                          dt.type === 'cancelled' || dt.type === 'returned' ? styles.tagCancelled : styles.tagDeclined,
                         ]}
                       >
                         <Text
                           style={[
                             styles.declinedTagText,
-                            dt.type === 'cancelled' ? styles.tagTextCancelled : styles.tagTextDeclined,
+                            dt.type === 'cancelled' || dt.type === 'returned'
+                              ? styles.tagTextCancelled
+                              : styles.tagTextDeclined,
                           ]}
                         >
-                          {dt.type === 'cancelled' ? 'CANCELLED' : 'DECLINED'}
+                          {dt.type === 'returned' ? 'RETURNED' : dt.type === 'cancelled' ? 'CANCELLED' : 'DECLINED'}
                         </Text>
                       </View>
                     )}
@@ -919,9 +933,15 @@ export default function TripsScreen() {
                     <View style={styles.declinedRouteRow}>
                       <Ionicons name="business" size={13} color="#64748B" />
                       <Text style={styles.declinedAddressText} numberOfLines={1}>
-                        {dt.pickup_label || 'Service Node'}
+                        {dt.type === 'returned'
+                          ? `Returned from ${dt.dropoff_label || 'the drop-off'}`
+                          : dt.pickup_label || 'Service Node'}
                       </Text>
                     </View>
+                    {/* Claim for a return the sender rejected — recent returns only (48h window) */}
+                    {dt.type === 'returned' && isRecentReturn(dt.created_at) ? (
+                      <ReturnClaimCard orderId={dt.order_id} />
+                    ) : null}
                     {dt.reason ? (
                       <View style={styles.declinedReasonRow}>
                         <Text style={styles.declinedReasonLabel}>Reason:</Text>
@@ -931,7 +951,9 @@ export default function TripsScreen() {
                   </View>
 
                   <View style={styles.declinedFooter}>
-                    <Text style={styles.declinedNoPayout}>₦0.00 · No payout</Text>
+                    <Text style={styles.declinedNoPayout}>
+                      {dt.type === 'returned' ? 'Returned to sender' : '₦0.00 · No payout'}
+                    </Text>
                   </View>
                 </View>
               ))

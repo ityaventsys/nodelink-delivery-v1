@@ -48,6 +48,7 @@ import { ArrivedButton } from '../../components/ArrivedButton';
 import { DisciplineBlockCard, DisciplineBanner } from '../../components/DisciplineCard';
 import { useDiscipline, refreshDiscipline, isRiderBlockedError } from '../../lib/discipline';
 import { getJobTarget, targetPoint } from '../../lib/jobTarget';
+import { isReturning } from '../../lib/returns';
 import { checkArrival } from '../../lib/arrivalWatch';
 import { OtherJobMarkers } from '../../components/OtherJobMarkers';
 import { presenceStore } from '../../lib/presenceStore';
@@ -555,7 +556,9 @@ export default function Home() {
         : { label: 'Offline', variant: 'muted', pulse: false };
 
   const headerNode = isOnActiveJob
-    ? activeOrder.status === 'assigned'
+    ? isReturning(activeOrder)
+      ? 'Returning to Sender'
+      : activeOrder.status === 'assigned'
       ? 'Heading to Pickup'
       : activeOrder.status === 'picked_up'
       ? 'Package Picked Up'
@@ -919,7 +922,7 @@ export default function Home() {
     'Delivery Destination';
   const dropoffLabel = dropoffAddress;
   const targetAddress = isOnActiveJob
-    ? activeOrder.status === 'assigned'
+    ? activeOrder.status === 'assigned' || isReturning(activeOrder)
       ? pickupLabel
       : dropoffAddress
     : '';
@@ -1158,7 +1161,7 @@ export default function Home() {
           <View style={styles.routeInfoPill}>
             <Ionicons name="compass-outline" size={14} color="#0284C7" />
             <Text style={styles.routeInfoPillText}>
-              {activeOrder.status === 'assigned' ? 'Pickup in ' : 'Dropoff in '}
+              {isReturning(activeOrder) ? 'Sender in ' : activeOrder.status === 'assigned' ? 'Pickup in ' : 'Dropoff in '}
               {deliveryRoute.distanceKm} km
               {deliveryRoute.durationMins ? ` (${Math.round(deliveryRoute.durationMins)} mins)` : ''}
             </Text>
@@ -1247,7 +1250,9 @@ export default function Home() {
                 >
                   <View style={styles.pulseDotInner} />
                   <Text style={styles.jobStagePillText}>
-                    {activeOrder.status === 'in_transit'
+                    {isReturning(activeOrder)
+                      ? 'RETURNING'
+                      : activeOrder.status === 'in_transit'
                       ? 'IN TRANSIT'
                       : activeOrder.status === 'picked_up'
                       ? 'PICKED UP'
@@ -1258,7 +1263,7 @@ export default function Home() {
                   {state.activeJobs.length > 1
                     ? `Job ${state.activeJobs.findIndex((j) => j.id === activeOrder.id) + 1}/${state.activeJobs.length} · `
                     : ''}
-                  {activeOrder.status === 'assigned'
+                  {activeOrder.status === 'assigned' || isReturning(activeOrder)
                     ? `To: ${pickupNodeName}`
                     : `To: ${recipientName || dropoffAddress}`}
                 </Text>
@@ -1312,7 +1317,9 @@ export default function Home() {
                   >
                     <View style={styles.pulseDotInner} />
                     <Text style={styles.jobStagePillText}>
-                      {activeOrder.status === 'in_transit'
+                      {isReturning(activeOrder)
+                        ? 'RETURNING TO SENDER'
+                        : activeOrder.status === 'in_transit'
                         ? 'IN TRANSIT'
                         : activeOrder.status === 'picked_up'
                         ? 'PACKAGE PICKED UP'

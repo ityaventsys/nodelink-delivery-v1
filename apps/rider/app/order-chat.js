@@ -412,7 +412,7 @@ export default function OrderChatScreen() {
             .eq('id', orderId)
             .maybeSingle()
             .then(({ data: ord }) => {
-              if (isMounted && ord?.status && ['delivered', 'failed', 'cancelled'].includes(ord.status)) {
+              if (isMounted && ord?.status && ['delivered', 'failed', 'cancelled', 'returned'].includes(ord.status)) {
                 setIsClosed(true);
               }
             })

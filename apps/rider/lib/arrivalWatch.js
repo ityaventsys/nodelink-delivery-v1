@@ -114,10 +114,17 @@ function announce(target) {
     return;
   }
   const pickup = target.stage === 'pickup';
+  const returning = target.stage === 'return';
   Notifications.scheduleNotificationAsync({
     content: {
-      title: pickup ? "You've arrived at the pickup" : "You've arrived at the drop-off",
-      body: pickup
+      title: returning
+        ? "You've arrived with the return"
+        : pickup
+        ? "You've arrived at the pickup"
+        : "You've arrived at the drop-off",
+      body: returning
+        ? `Order ${target.ref}: hand the parcel back.`
+        : pickup
         ? `Order ${target.ref}: collect the parcel from the sender.`
         : `Order ${target.ref}: hand the parcel to the receiver.`,
       sound: Platform.OS === 'ios' ? 'arrival_chime.wav' : undefined,

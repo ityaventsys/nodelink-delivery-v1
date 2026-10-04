@@ -8,13 +8,14 @@ import { supabase } from '../../lib/supabaseClient';
 import { orderLabel, formatCreated } from '../../lib/orderFormatting';
 import { formatRbtDuration } from '../../lib/deliveryOptions';
 
-const HISTORY_STATUSES = ['delivered', 'cancelled', 'failed'];
+const HISTORY_STATUSES = ['delivered', 'cancelled', 'failed', 'returned'];
 const ORDER_COLUMNS = 'id, reference, status, dropoff_label, created_at, updated_at';
 
 const STATUS_VARIANT = {
   delivered: 'green',
   failed: 'orange',
   cancelled: 'orange',
+  returned: 'orange',
 };
 
 function durationBetween(startIso, endIso) {
@@ -73,7 +74,7 @@ export default function OrderHistoryScreen() {
           </View>
           <Text style={styles.emptyTitle}>No past orders</Text>
           <Text style={styles.emptyText}>
-            Completed, failed, and cancelled orders will show up here.
+            Completed, returned, failed, and cancelled orders will show up here.
           </Text>
         </View>
       ) : (

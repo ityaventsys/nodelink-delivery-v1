@@ -40,7 +40,8 @@ export const ORDER_COLUMNS =
   'modifiers_kobo, delivery_pin_generated_at, delivery_pin_verified_at, ' +
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
-  'vehicle_type, created_by_agent_id, sender_verification_id';
+  'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
+  'return_status, return_settlement';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -118,6 +119,8 @@ export function compactOrderForCache(norm) {
     delivery_option: norm.delivery_option,
     price_boost_kobo: norm.price_boost_kobo,
     matching_mode: norm.matching_mode,
+    return_status: norm.return_status,
+    rider_arrived_at: norm.rider_arrived_at,
   };
 }
 
@@ -341,7 +344,7 @@ export async function fetchAvailableOrders(nodeId) {
 
 /**
  * Fetches trip history with outcome states via RPC 'rider_order_history'.
- * Outcomes: 'completed' | 'declined' | 'ignored', plus 'declined_customer_pick'
+ * Outcomes: 'completed' | 'returned' | 'declined' | 'ignored', plus 'declined_customer_pick'
  * / 'ignored_customer_pick' — a customer's own pick the rider declined or let
  * expire (portal, 2026-09-26). Those carry no penalty.
  *
@@ -355,7 +358,7 @@ export async function fetchAvailableOrders(nodeId) {
  *   dropoff_zone: string|null,
  *   delivery_option: string,
  *   price_kobo: number,
- *   outcome: 'completed'|'declined'|'ignored'|'declined_customer_pick'|'ignored_customer_pick',
+ *   outcome: 'completed'|'returned'|'declined'|'ignored'|'declined_customer_pick'|'ignored_customer_pick',
  *   occurred_at: string
  * }>>}
  */
@@ -371,6 +374,8 @@ export async function fetchRiderOrderHistory({ from, to } = {}) {
       return data.map((row) => {
         const outcome = (row.outcome || 'completed').toLowerCase();
         const isCompleted = outcome === 'completed';
+        // 'returned' (portal 0094): the package went back to the sender.
+        const closedStatus = isCompleted ? 'delivered' : outcome === 'returned' ? 'returned' : 'cancelled';
         return {
           order_id: row.order_id,
           reference: row.reference || formatOrderRef(row.order_id),
@@ -379,8 +384,8 @@ export async function fetchRiderOrderHistory({ from, to } = {}) {
           delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
           price_kobo: Number(row.price_kobo) || 0,
           outcome,
-          order_status: isCompleted ? 'delivered' : 'cancelled',
-          status: isCompleted ? 'delivered' : 'cancelled',
+          order_status: closedStatus,
+          status: closedStatus,
           delivered_at: row.occurred_at || row.created_at || new Date().toISOString(),
           occurred_at: row.occurred_at || row.created_at || new Date().toISOString(),
         };
@@ -441,6 +446,35 @@ const ACTIVE_ORDERS_CACHE_KEY = 'nodelink_active_orders_cache_v1';
  * @returns {Promise<Array>} [] when the rider holds nothing (confirmed by the
  *   server). Falls back to a direct query, then a local cache, when offline.
  */
+// rider_available_orders returns a fixed column list that predates returns
+// (portal 0094), so the return state and pickup-arrival stamp are read from
+// `orders` and merged in. Best-effort: on failure the rows go through as-is.
+async function withReturnState(rows) {
+  const ids = (rows || []).map((o) => o.order_id || o.id).filter(Boolean);
+  if (ids.length === 0) return rows;
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('id, return_status, status_reason, rider_arrived_at')
+      .in('id', ids);
+    if (error || !Array.isArray(data)) return rows;
+    const byId = new Map(data.map((r) => [r.id, r]));
+    return rows.map((o) => {
+      const extra = byId.get(o.order_id || o.id);
+      return extra
+        ? {
+            ...o,
+            return_status: extra.return_status ?? null,
+            status_reason: extra.status_reason ?? o.status_reason ?? null,
+            rider_arrived_at: extra.rider_arrived_at ?? null,
+          }
+        : o;
+    });
+  } catch (_) {
+    return rows;
+  }
+}
+
 export async function fetchActiveOrdersForRider(riderId) {
   if (!riderId) return [];
 
@@ -466,8 +500,8 @@ export async function fetchActiveOrdersForRider(riderId) {
   try {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
-      const list = data
-        .filter((o) => o.assigned_rider_id === riderId && isActiveJobStatus(o))
+      const held = data.filter((o) => o.assigned_rider_id === riderId && isActiveJobStatus(o));
+      const list = (await withReturnState(held))
         .map(normalizeOrder)
         .filter(Boolean)
         .sort(byAccepted);
@@ -524,7 +558,7 @@ export async function fetchRiderJobsAndOffers(riderId) {
     if (error || !Array.isArray(data)) return null;
     const mine = data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean);
     return {
-      jobs: mine.filter(isActiveJobStatus),
+      jobs: await withReturnState(mine.filter(isActiveJobStatus)),
       offers: mine
         .filter((o) => o.status === 'assigned' && !o.accepted_by_rider_at)
         .sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0)),
@@ -612,7 +646,7 @@ export async function acceptOrder(orderId) {
 }
 
 /**
- * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id)'.
+ * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id, p_reason)'.
  * Records the rejection into order_rider_rejections, resets status to 'created',
  * clears assigned_rider_id, and triggers portal re-match without touching rider presence.
  *
@@ -628,11 +662,13 @@ export function isCustomerPickOutcome(outcome) {
 export async function rejectOrder(orderId, reason = 'Declined delivery offer') {
   if (!orderId) throw new Error('Order ID is required.');
 
-  // 1. Call portal RPC
+  // 1. Call portal RPC. The reason is optional for an offer (portal 0094).
   try {
-    await supabase.rpc('rider_reject_order', {
+    const { error } = await supabase.rpc('rider_reject_order', {
       p_order_id: orderId,
+      p_reason: reason || null,
     });
+    if (error) console.warn('[Orders] rejectOrder RPC:', error.message);
   } catch (err) {
     console.warn('[Orders] rejectOrder RPC fallback:', err?.message);
   }
@@ -697,8 +733,11 @@ export async function startTrip(orderId) {
 }
 
 /**
- * Cancels an already accepted order if the customer is unreachable, wasting time,
- * or the package cannot be delivered. Releases the order back to the node queue.
+ * Hands an accepted order back before pickup via 'rider_reject_order'
+ * (portal 0094). Only works while the order is still `assigned`:
+ *  - before the rider has arrived at the pickup it is recorded as a strike;
+ *  - after arriving it is a release with no strike, and the reason is required.
+ * Once picked up an order can't be cancelled, only returned (lib/returns.js).
  *
  * @param {string} orderId
  * @param {string} reason
@@ -707,31 +746,30 @@ export async function startTrip(orderId) {
 export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider') {
   if (!orderId) throw new Error('Order ID is required.');
 
-  const sess = await ensureRiderSession().catch(() => null);
-  const riderId = sess?.riderId;
+  await ensureRiderSession().catch(() => {});
 
-  // 1. Execute cancellation via backend server action (bypasses RLS, unassigns reliably)
-  await callOrderServerAction({
-    action: 'cancel_order',
-    order_id: orderId,
-    reason,
-    rider_id: riderId,
+  const { error } = await supabase.rpc('rider_reject_order', {
+    p_order_id: orderId,
+    p_reason: reason,
   });
+  if (error) {
+    if (error.hint === 'reason_required') {
+      throw new Error('Say why you are cancelling at the pickup.');
+    }
+    if (/not currently offered to you/i.test(error.message || '')) {
+      throw new Error('This order can no longer be cancelled. Once the package is picked up it can only be returned to the sender.');
+    }
+    throw new Error(error.message || 'Could not cancel order.');
+  }
 
-  // 2. Also release it through the RPC (direct table updates were dropped with
-  //    the old open policies — portal 0035 — and matched no rows).
-  try {
-    await supabase.rpc('rider_reject_order', { p_order_id: orderId });
-  } catch (_) {}
-
-  // 3. Record to local cancelled list for Trips history
+  // Record to local cancelled list for Trips history
   await recordDeclinedOrCancelledTrip({
     order_id: orderId,
     type: 'cancelled',
     reason,
   });
 
-  // 4. Immediately drop just this job from rider state (others in the batch stay)
+  // Immediately drop just this job from rider state (others in the batch stay)
   removeJob(orderId);
   try {
     const SecureStore = await import('expo-secure-store');

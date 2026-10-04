@@ -19,5 +19,5 @@ export const ORDER_COLUMNS =
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, price_boost_kobo, matching_mode, ' +
-  'rider_arrived_at';
+  'rider_arrived_at, return_status, return_settlement, reorder_of_order_id';
 
