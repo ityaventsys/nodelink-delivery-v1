@@ -238,7 +238,7 @@ Client assets (`apps/client/assets/`):
 |---|---|
 | `icon.png` | Store / launcher (1024², full-bleed — this is fine for the flat icon field, only the adaptive version needs padding) |
 | `adaptive-icon-padded.png` | Android adaptive foreground — `icon.png`'s artwork at ~65% of canvas, transparent margin. Wired up as of the icon/splash fix; `adaptive-icon.png` (the old edge-to-edge file) is superseded, still present but unused — don't point `app.json` back at it. |
-| `splash-logo.png` | Full "NodeLink" lockup with tagline — used by the **custom JS splash screen** (`apps/client/app/_layout.js`), NOT the native OS splash config. See "Splash screen" below for why those are two different things now. |
+| `splash-logo.png` | Stacked mark + "NODELINK" wordmark lockup (no tagline in the current logo) — used by the **custom JS splash screen** (`apps/client/app/_layout.js`), NOT the native OS splash config. See "Splash screen" below for why those are two different things now. |
 | `logo-mark.png` | Documented as "in-app circular lockup," but currently byte-identical to `icon.png` — i.e. not actually a distinct asset yet. Open question for the brand guideline owner: is `icon.png` itself the official "secondary circular icon for app/WhatsApp profile" the guideline describes, or does a genuinely separate circular badge file exist that hasn't made it into this repo? |
 | `brand.png` | Horizontal "NodeLink" wordmark (no tagline) |
 | `logo-horizontal.png` | Horizontal wordmark **with** tagline ("We connect, we deliver") — used as the header image on sign-up |
@@ -249,7 +249,7 @@ Client assets (`apps/client/assets/`):
 
 - `icon` → `./assets/icon.png`
 - `android.adaptiveIcon.foregroundImage` → `./assets/adaptive-icon-padded.png`
-- `android.adaptiveIcon.backgroundColor` → `#008751`
+- `android.adaptiveIcon.backgroundColor` → `#F5F5F5` (smoke white — the rider app uses `#000000`, which is how the two launcher icons are told apart)
 - Splash is configured via the `expo-splash-screen` plugin entry in `plugins`, not a top-level `splash` key — that legacy key stopped reliably working on Android as of SDK 52 (Android 12's own splash system takes over). Plugin config: `{ image: "./assets/adaptive-icon-padded.png", imageWidth: 200, backgroundColor: "#FFFFFF" }` — **icon only, no text.**
 
 ### Splash screen — why it's icon-only natively, and where the tagline actually lives

@@ -81,7 +81,7 @@
       [
         "expo-notifications",
         {
-          "icon": "./assets/riderappicon.png",
+          "icon": "./assets/notification-icon.png",
           "color": "#111827",
           "sounds": ["./assets/sounds/order_alert.wav", "./assets/sounds/arrival_chime.wav"]
         }
