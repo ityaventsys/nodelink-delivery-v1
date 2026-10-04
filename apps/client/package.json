@@ -10,6 +10,7 @@
           "react-native-incall-manager",
           "react-native-webrtc",
           "@nodelink/shared",
+          "@eabdullazyanov/react-native-sms-user-consent",
           "react-native-callkeep",
           "@notifee/react-native"
         ]
