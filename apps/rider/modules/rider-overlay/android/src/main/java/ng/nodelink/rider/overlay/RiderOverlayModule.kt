@@ -45,6 +45,12 @@ class RiderOverlayModule : Module() {
       OverlayBubble.hide()
     }
 
+    // Swiped away from recents ("Close all"): the location service keeps the
+    // process alive, so the bubble would otherwise outlive the closed app.
+    OnActivityDestroys {
+      OverlayBubble.hide()
+    }
+
     OnDestroy {
       OverlayBubble.hide()
     }
