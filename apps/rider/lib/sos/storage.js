@@ -1,4 +1,4 @@
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 // SOS state must survive an app kill, so it lives in the app's document
 // directory (not memory). The location task can also run headless with no UI

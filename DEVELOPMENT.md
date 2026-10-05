@@ -132,13 +132,13 @@ Rebuild the native binary only when you change native deps, permissions, icons, 
 
 ## Pinned versions (do not drift)
 
-Expo SDK **53** expects:
+Expo SDK **54** expects (Android target API 36, which Play requires since 31 August 2026):
 
 | Package | Version |
 |---|---|
-| `expo` | `~53.0.x` |
-| `react` | `19.0.0` |
-| `react-native` | **`0.79.6`** |
+| `expo` | `~54.0.x` |
+| `react` | `19.1.0` |
+| `react-native` | **`0.81.5`** |
 
 Both apps **and** the workspace root must resolve the same `react-native`.
 
@@ -150,15 +150,29 @@ cd apps/client && npx expo-doctor
 npx expo install --fix
 ```
 
-`@react-native/virtualized-lists` and `@react-native/js-polyfills` must be **0.79.6**, never 0.84.x.
+`@react-native/virtualized-lists` and `@react-native/js-polyfills` must be **0.81.5**, never a newer minor.
 
 If Metro cannot see those packages, install them at the **repo root**:
 
 ```bash
-npm install react@19.0.0 react-native@0.79.6 \
-  @react-native/js-polyfills@0.79.6 \
-  @react-native/virtualized-lists@0.79.6
+npm install react@19.1.0 react-native@0.81.5 \
+  @react-native/js-polyfills@0.81.5 \
+  @react-native/virtualized-lists@0.81.5
 ```
+
+Things that are pinned on purpose and that `expo install --fix` must not change:
+
+- **`react-native-reanimated` stays on 3.x** (rider). Reanimated 4 needs the New
+  Architecture and both apps run with `newArchEnabled: false`. It is listed in
+  `expo.install.exclude` in `apps/rider/package.json`.
+- **`expo-asset` and `react-dom` are overridden at the root** (`overrides` in
+  the root `package.json`). Their peers are declared as `*`, so npm otherwise
+  hoists the newest major, which does not match SDK 54.
+- **`babel-preset-expo` is a devDependency of each app.** npm does not hoist it
+  out of `expo/node_modules` in this workspace, and Babel then cannot find it.
+- **`expo-file-system` is imported from `expo-file-system/legacy`** (rider). The
+  default export in SDK 54 is the new File/Directory API; the old functions
+  throw at runtime.
 
 ---
 

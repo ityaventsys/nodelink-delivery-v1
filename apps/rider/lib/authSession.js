@@ -4,9 +4,20 @@ import { unregisterDeviceToken } from './deviceToken';
 import { session } from './session';
 import { presenceStore } from './presenceStore';
 import { clearPresence } from './riderState';
-import { resetDiscipline } from './discipline';
 
 let ensurePromise = null;
+
+const signOutListeners = new Set();
+
+/**
+ * Registers a callback run at the end of forceSignOut(), so modules holding
+ * per-rider state can clear it without authSession importing them (which
+ * would be a require cycle, since they import ensureRiderSession from here).
+ */
+export function onSignOut(fn) {
+  signOutListeners.add(fn);
+  return () => signOutListeners.delete(fn);
+}
 
 /**
  * Ensures the rider's Supabase client has an active, valid Auth session
@@ -80,7 +91,11 @@ export async function forceSignOut() {
   await presenceStore.clear().catch(() => {});
   clearPresence(); // stops the presence heartbeat
   await session.clear();
-  resetDiscipline();
+  signOutListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {}
+  });
 }
 
 /**
