@@ -41,6 +41,12 @@ import {
   enableOverlay,
   disableOverlay,
 } from '../../lib/overlayBubble';
+import { openLegalPage } from '../../lib/legal';
+import {
+  fetchAccountDeletionStatus,
+  requestAccountDeletion,
+  cancelAccountDeletion,
+} from '../../lib/accountDeletion';
 
 function SettingsRow({ icon, iconColor, label, subtitle, value, onPress, isLast = false }) {
   const handlePress = () => {
@@ -203,6 +209,81 @@ function openBatterySettings() {
         },
       },
     ]
+  );
+}
+
+function formatRequestDate(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** Account → Request account deletion. An admin approves it on the portal. */
+function AccountDeletionRow() {
+  const [request, setRequest] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAccountDeletionStatus()
+      .then((row) => {
+        if (!cancelled) setRequest(row);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const run = async (action) => {
+    try {
+      setRequest(await action());
+    } catch (err) {
+      Alert.alert('Something went wrong', err?.message || 'Please try again.');
+    }
+  };
+
+  const pending = request?.status === 'requested';
+  const requestedOn = formatRequestDate(request?.requested_at);
+
+  let subtitle = 'Ask NodeLink to close your account and remove your data';
+  if (pending) {
+    subtitle = requestedOn ? `Requested on ${requestedOn}. Tap to withdraw.` : 'Requested. Tap to withdraw.';
+  } else if (request?.status === 'declined') {
+    subtitle = request.decision_note ? `Declined: ${request.decision_note}` : 'Your last request was declined';
+  }
+
+  const handlePress = () => {
+    if (pending) {
+      Alert.alert(
+        'Deletion requested',
+        'NodeLink is reviewing your request. You can keep using the app until it is approved.',
+        [
+          { text: 'Keep request', style: 'cancel' },
+          { text: 'Withdraw request', onPress: () => run(cancelAccountDeletion) },
+        ]
+      );
+      return;
+    }
+    Alert.alert(
+      'Request account deletion?',
+      'NodeLink will review your request. It cannot be approved while you have a job in progress, unpaid commission or a remittance under review.\n\nOnce approved, your account is closed and you are signed out.',
+      [
+        { text: 'What is deleted?', onPress: () => openLegalPage('deleteAccount') },
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Request deletion', style: 'destructive', onPress: () => run(() => requestAccountDeletion()) },
+      ]
+    );
+  };
+
+  return (
+    <SettingsRow
+      icon="trash-outline"
+      iconColor="#DC2626"
+      label="Request account deletion"
+      subtitle={subtitle}
+      onPress={handlePress}
+      isLast
+    />
   );
 }
 
@@ -560,6 +641,24 @@ export default function AccountScreen() {
             }}
             isLast
           />
+        </View>
+
+        {/* Section: Legal & account */}
+        <Text style={styles.sectionHeader}>LEGAL & ACCOUNT</Text>
+        <View style={styles.cardGroup}>
+          <SettingsRow
+            icon="lock-closed-outline"
+            iconColor="#64748B"
+            label="Privacy Policy"
+            onPress={() => openLegalPage('privacy')}
+          />
+          <SettingsRow
+            icon="reader-outline"
+            iconColor="#64748B"
+            label="Terms of Service"
+            onPress={() => openLegalPage('terms')}
+          />
+          <AccountDeletionRow />
         </View>
 
         {/* Section: About & Device */}

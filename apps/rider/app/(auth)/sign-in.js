@@ -21,7 +21,7 @@ import { session } from '../../lib/session';
 import { supabase } from '../../lib/supabaseClient';
 import { registerForPushNotificationsAsync } from '../../lib/notifications';
 import { RIDER_POLICY_VERSION } from '../../constants/policy';
-import { hasAcceptedCurrentPolicy } from '../../lib/policyAcceptance';
+import { hasAcceptedCurrentPolicy, restorePolicyAcceptance } from '../../lib/policyAcceptance';
 import { openRiderApplication } from '../../lib/riderApplication';
 
 // `rider-auth` now rate-limits `login` itself (portal migration 0079, per
@@ -171,10 +171,13 @@ export default function SignIn() {
 
       // Policy acceptance is kept per rider outside the session blob (see
       // lib/policyAcceptance.js), so signing back in on an unchanged policy
-      // version doesn't re-prompt.
-      const acceptedPolicyVersion = (await hasAcceptedCurrentPolicy(resolvedRiderId))
-        ? RIDER_POLICY_VERSION
-        : null;
+      // version doesn't re-prompt. A device with no record (new phone,
+      // reinstall) asks the portal before showing the policy again.
+      const acceptedPolicyVersion =
+        (await hasAcceptedCurrentPolicy(resolvedRiderId)) ||
+        (authSession && (await restorePolicyAcceptance(resolvedRiderId)))
+          ? RIDER_POLICY_VERSION
+          : null;
 
       await session.set({
         accountId: riderInfo.account_id || resolvedRiderId,

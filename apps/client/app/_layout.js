@@ -11,6 +11,7 @@ import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
 import NetworkStatusBar from '../components/NetworkStatusBar';
 import PaystackCheckout from '../components/PaystackCheckout';
+import UpdateRequiredGate from '../components/UpdateRequiredGate';
 import { startOrderWatcher } from '../lib/orderWatcher';
 import { startPendingOrderReminder } from '../lib/pendingOrders';
 
@@ -146,6 +147,7 @@ export default function RootLayout() {
           )}
           {/* Card checkout sheet — opened from anywhere via lib/orderPayments.js */}
           <PaystackCheckout />
+          <UpdateRequiredGate />
         </CallProvider>
       </ToastProvider>
     </OrderDraftProvider>

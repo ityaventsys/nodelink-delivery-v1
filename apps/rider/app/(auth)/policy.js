@@ -15,7 +15,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../../lib/theme';
 import { Button } from '../../components/Button';
 import { session } from '../../lib/session';
-import { recordPolicyAcceptance } from '../../lib/policyAcceptance';
+import { recordPolicyAcceptance, syncPolicyAcceptance } from '../../lib/policyAcceptance';
 import {
   POLICY_SECTIONS,
   SHORT_CHECKBOX_DECLARATION,
@@ -62,6 +62,7 @@ export default function RiderPolicyScreen() {
       });
 
       await recordPolicyAcceptance(sess?.riderId, nowIso);
+      syncPolicyAcceptance(sess?.riderId);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 

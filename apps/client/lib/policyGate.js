@@ -85,6 +85,19 @@ export async function acceptPolicy() {
 }
 
 /**
+ * Drops the device's record of acceptance. Used when the account is deleted:
+ * the same phone number can register again and that new account has to be
+ * shown the policy.
+ */
+export async function forgetPolicyAcceptance() {
+  try {
+    await SecureStore.deleteItemAsync(STORE_KEY);
+  } catch {
+    // best-effort
+  }
+}
+
+/**
  * Where an authenticated user should land next — the policy screen if
  * they haven't accepted POLICY_VERSION yet, else Home. Shared by
  * app/index.js (app reopen with an existing session) and

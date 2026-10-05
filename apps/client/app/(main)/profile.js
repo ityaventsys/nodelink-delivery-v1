@@ -17,6 +17,9 @@ import { colors, radius, elevation } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
 import { unregisterPushToken } from '../../lib/push';
 import { useToast } from '../../lib/toast';
+import { openLegalPage } from '../../lib/legal';
+import { APP_VERSION } from '../../lib/appVersion';
+import { deleteAccount } from '../../lib/accountDeletion';
 
 const DEFAULT_RATING = 5.0;
 
@@ -56,6 +59,7 @@ export default function ProfileScreen() {
   const [rating, setRating] = useState(DEFAULT_RATING);
   const [ordersCount, setOrdersCount] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -158,6 +162,31 @@ export default function ProfileScreen() {
         },
       },
     ]);
+  }
+
+  function handleDeleteAccountPress() {
+    Alert.alert(
+      'Delete account?',
+      'Your profile and saved address are removed. Records of past orders are kept for as long as the law requires.\n\nThis cannot be undone.',
+      [
+        { text: 'What is deleted?', onPress: () => openLegalPage('deleteAccount') },
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete account',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingAccount(true);
+            const result = await deleteAccount();
+            setDeletingAccount(false);
+            if (result.ok) {
+              router.replace('/(auth)/sign-up');
+              return;
+            }
+            Alert.alert(result.refused ? 'Account not deleted yet' : 'Something went wrong', result.message);
+          },
+        },
+      ]
+    );
   }
 
   const initials = fullName
@@ -357,7 +386,32 @@ export default function ProfileScreen() {
             icon="information-circle-outline"
             iconColor="#64748B"
             label="App Version"
-            value="v1.0.0"
+            value={`v${APP_VERSION || '1.0.0'}`}
+            isLast
+          />
+        </View>
+
+        {/* Section: Legal & account */}
+        <Text style={styles.sectionHeader}>LEGAL & ACCOUNT</Text>
+        <View style={styles.cardGroup}>
+          <SettingsRow
+            icon="lock-closed-outline"
+            iconColor="#64748B"
+            label="Privacy Policy"
+            onPress={() => openLegalPage('privacy')}
+          />
+          <SettingsRow
+            icon="reader-outline"
+            iconColor="#64748B"
+            label="Terms of Service"
+            onPress={() => openLegalPage('terms')}
+          />
+          <SettingsRow
+            icon="trash-outline"
+            iconColor="#EF4444"
+            label="Delete account"
+            subtitle={deletingAccount ? 'Deleting…' : 'Permanently remove your account and data'}
+            onPress={deletingAccount ? undefined : handleDeleteAccountPress}
             isLast
           />
         </View>

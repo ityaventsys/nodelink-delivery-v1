@@ -10,6 +10,7 @@ import { IncomingCallModal } from '../components/IncomingCallModal';
 import { ActiveCallModal } from '../components/ActiveCallModal';
 import { NetworkOfflineModal } from '../components/NetworkOfflineModal';
 import { SosOverlay } from '../components/SosOverlay';
+import { UpdateRequiredGate } from '../components/UpdateRequiredGate';
 import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
 import {
@@ -138,6 +139,7 @@ export default function RootLayout() {
       <ActiveCallModal />
       <NetworkOfflineModal />
       <SosOverlay />
+      <UpdateRequiredGate />
     </GestureHandlerRootView>
   );
 }

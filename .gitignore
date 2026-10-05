@@ -26,5 +26,6 @@ supabase/.temp/
 
 # local native projects from expo run
 apps/*/android/
+apps/*/modules/*/android/build/
 apps/*/ios/
 supabase/.temp/

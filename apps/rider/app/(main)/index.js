@@ -86,6 +86,9 @@ import { onNetworkRestored } from '../../lib/network';
 import { ensureLocationPermission, openAppSettings } from '../../lib/permissions';
 
 const DEFAULT_REGION = { latitude: 9.082, longitude: 8.6753, latitudeDelta: 8, longitudeDelta: 8 };
+// The app-review demo node's geofence covers the whole globe (portal 0100);
+// a circle that size doesn't render. Drawing only — check-in uses radius_m.
+const MAX_DRAWN_RADIUS_M = 50000;
 const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 
 const DARK_MAP_STYLE = [
@@ -1098,7 +1101,7 @@ export default function Home() {
                   />
                   <Circle
                     center={{ latitude: node.lat, longitude: node.lng }}
-                    radius={node.radius_m}
+                    radius={Math.min(node.radius_m, MAX_DRAWN_RADIUS_M)}
                     fillColor={
                       isCheckedIn
                         ? 'rgba(16, 185, 129, 0.22)'
