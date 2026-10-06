@@ -36,14 +36,21 @@ export function CallProvider({ children }) {
   useEffect(() => {
     let channel = null;
     let cancelled = false;
+    // The initial getSession() and onAuthStateChange's INITIAL_SESSION both call
+    // subscribe() at startup. supabase.channel() hands back the existing channel
+    // for a topic, so the slower call would add a listener to one that is already
+    // subscribed, which throws. Only the latest call may go on to subscribe.
+    let latestAttempt = 0;
 
     async function subscribe(userId) {
+      const attempt = ++latestAttempt;
       if (!userId) return;
       const {
         data: { session },
       } = await supabase.auth.getSession();
+      if (cancelled || attempt !== latestAttempt) return;
       if (session?.access_token) supabase.realtime.setAuth(session.access_token);
-      if (cancelled) return;
+      teardown();
 
       channel = supabase
         .channel(`incoming-calls:${userId}`)
