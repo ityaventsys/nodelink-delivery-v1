@@ -980,7 +980,10 @@ export default function TrackOrderScreen() {
         style={[
           styles.sheetContainer,
           sheetMinimized ? styles.sheetContainerMin : { height: sheetHeightAnim },
-          { paddingBottom: Math.max(insets.bottom, 12) },
+          // The floating pill lifts clear of the system nav bar; the full sheet pads for it.
+          sheetMinimized
+            ? { bottom: insets.bottom + 12 }
+            : { paddingBottom: Math.max(insets.bottom, 12) },
         ]}
       >
       {sheetMinimized ? (

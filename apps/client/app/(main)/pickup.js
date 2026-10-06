@@ -298,7 +298,10 @@ export default function PickupScreen() {
         ) : null}
       </MapView>
       <View
-        style={[styles.sheet, sheetMinimized && styles.sheetMin]}
+        // Keyed so the pill and the full sheet are separate native views: restyling one
+        // view between the two shapes left the restored sheet clipped to a blank panel.
+        key={sheetMinimized ? 'pill' : 'sheet'}
+        style={[styles.sheet, sheetMinimized && styles.sheetMin, sheetMinimized && { bottom: insets.bottom + 12 }]}
         onLayout={(e) => setSheetHeight(Math.round(e.nativeEvent.layout.height))}
       >
         {sheetMinimized ? (
@@ -370,7 +373,9 @@ export default function PickupScreen() {
                     ) : (
                       <>
                         <Ionicons name="navigate" size={15} color={colors.blue} />
-                        <Text style={styles.pillBtnText}>Use my location</Text>
+                        <Text style={styles.pillBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                          Use my location
+                        </Text>
                       </>
                     )}
                   </Pressable>
@@ -380,7 +385,9 @@ export default function PickupScreen() {
                     onPress={() => router.push('/(main)/send-elsewhere')}
                   >
                     <Ionicons name="swap-horizontal" size={15} color={colors.charcoal} />
-                    <Text style={styles.pillBtnSecondaryText}>Send from elsewhere</Text>
+                    <Text style={styles.pillBtnSecondaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                      Send from elsewhere
+                    </Text>
                   </Pressable>
                 </View>
 
@@ -564,10 +571,13 @@ const styles = StyleSheet.create({
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    flexGrow: 1,
+    flexShrink: 1,
     gap: 6,
     backgroundColor: '#EFF6FF',
     borderRadius: radius.full,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 9,
     borderWidth: 1,
     borderColor: '#BFDBFE',
@@ -575,10 +585,13 @@ const styles = StyleSheet.create({
   pillBtnSecondary: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    flexGrow: 1,
+    flexShrink: 1,
     gap: 6,
     backgroundColor: '#F8FAFC',
     borderRadius: radius.full,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 9,
     borderWidth: 1,
     borderColor: colors.border,
@@ -587,8 +600,8 @@ const styles = StyleSheet.create({
     opacity: 0.8,
     transform: [{ scale: 0.98 }],
   },
-  pillBtnText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
-  pillBtnSecondaryText: { color: colors.charcoal, fontSize: 13, fontWeight: '600' },
+  pillBtnText: { color: colors.blue, fontSize: 13, fontWeight: '700', flexShrink: 1 },
+  pillBtnSecondaryText: { color: colors.charcoal, fontSize: 13, fontWeight: '600', flexShrink: 1 },
   addressCard: {
     flexDirection: 'row',
     alignItems: 'center',
