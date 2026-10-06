@@ -12,7 +12,7 @@ import {
   Modal,
   ScrollView,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
@@ -29,7 +29,7 @@ import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { PickupPhotoModal } from '../../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../../lib/pickupPhoto';
-import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import {
@@ -142,6 +142,8 @@ const CANCEL_REASONS = [
 ];
 
 export default function Home() {
+  const tabBarClearance = useTabBarClearance();
+  const insets = useSafeAreaInsets();
   const [state, setState] = useState(getState());
   const [riderSession, setRiderSession] = useState(null);
   const [nodes, setNodes] = useState([]);
@@ -947,8 +949,8 @@ export default function Home() {
           top: 80,
           right: 16,
           bottom: isOnActiveJob
-            ? 160 + TAB_BAR_CLEARANCE
-            : 230 + TAB_BAR_CLEARANCE,
+            ? 160 + tabBarClearance
+            : 230 + tabBarClearance,
           left: 16,
         }}
         showsUserLocation={false}
@@ -1224,7 +1226,7 @@ export default function Home() {
       {/* ================================================================ */}
       {/* SLEEK BOTTOM CARD (ABOVE TAB BAR)                               */}
       {/* ================================================================ */}
-      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+      <View style={[styles.bottomCardContainer, { bottom: tabBarClearance + 10 }]} pointerEvents="box-none">
         {isOnActiveJob ? (
           isJobCardMinimized ? (
             /* ------------------------------------------------------------ */
@@ -1599,7 +1601,7 @@ export default function Home() {
         onRequestClose={() => setCancelModalVisible(false)}
       >
         <Pressable style={styles.modalOverlay} onPress={() => setCancelModalVisible(false)}>
-          <Pressable style={styles.cancelSheet} onPress={(e) => e.stopPropagation()}>
+          <Pressable style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]} onPress={(e) => e.stopPropagation()}>
             <View style={styles.cancelHeader}>
               <View style={styles.cancelIconWrap}>
                 <Ionicons name="warning" size={20} color="#EF4444" />
@@ -1839,7 +1841,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    bottom: TAB_BAR_CLEARANCE + 10,
     zIndex: 35,
     alignItems: 'center',
   },

@@ -12,7 +12,7 @@ import {
   Platform,
   Alert,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -146,6 +146,7 @@ function SanctionRow({ sanction, expanded, onToggle, onAppeal }) {
 }
 
 export default function DisciplineScreen() {
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams();
   const { data, loaded } = useDiscipline();
   const [refreshing, setRefreshing] = useState(false);
@@ -274,7 +275,7 @@ export default function DisciplineScreen() {
           style={styles.modalOverlay}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={styles.sheet}>
+          <View style={[styles.sheet, { paddingBottom: 32 + insets.bottom }]}>
             <Text style={styles.sheetTitle}>Appeal</Text>
             <Text style={styles.sheetSub}>
               {appealTarget?.offence_title || 'Sanction'} · {stepText(appealTarget?.step)}

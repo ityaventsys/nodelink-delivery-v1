@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../lib/theme';
 import { formatManeuverDistance, getManeuverIcon } from '../lib/navigation';
+
+const INSTRUCTION_LINES = 2;
 
 export function InAppNavigationHUD({
   activeStep,
@@ -18,10 +20,19 @@ export function InAppNavigationHUD({
   onOpenExternalMaps,
   onBack,
   topInset = 48,
+  onLayout,
 }) {
+  // The instruction is clamped to keep the banner compact; "View more" opens the rest.
+  const [expanded, setExpanded] = useState(false);
+  const [isClamped, setIsClamped] = useState(false);
+  const instruction = activeStep?.instruction;
+  useEffect(() => {
+    setExpanded(false);
+  }, [instruction]);
+
   if (isArrived) {
     return (
-      <View style={[styles.arrivedBanner, { top: topInset }]} pointerEvents="box-none">
+      <View style={[styles.arrivedBanner, { top: topInset }]} pointerEvents="box-none" onLayout={onLayout}>
         <View style={styles.arrivedCard}>
           {onBack && (
             <Pressable
@@ -29,8 +40,9 @@ export function InAppNavigationHUD({
               style={({ pressed }) => [styles.hudBackBtn, pressed && styles.btnPressed]}
               accessibilityLabel="Go back"
               accessibilityRole="button"
+              hitSlop={8}
             >
-              <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+              <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
             </Pressable>
           )}
           <View style={styles.arrivedIconCircle}>
@@ -55,7 +67,7 @@ export function InAppNavigationHUD({
   return (
     <>
       {/* Top Turn-by-Turn Instruction Banner */}
-      <View style={[styles.topBannerContainer, { top: topInset }]} pointerEvents="box-none">
+      <View style={[styles.topBannerContainer, { top: topInset }]} pointerEvents="box-none" onLayout={onLayout}>
         <View style={styles.maneuverCard}>
           {onBack && (
             <Pressable
@@ -63,8 +75,9 @@ export function InAppNavigationHUD({
               style={({ pressed }) => [styles.hudBackBtn, pressed && styles.btnPressed]}
               accessibilityLabel="Go back"
               accessibilityRole="button"
+              hitSlop={8}
             >
-              <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+              <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
             </Pressable>
           )}
 
@@ -76,9 +89,31 @@ export function InAppNavigationHUD({
           {/* Turn Info */}
           <View style={styles.maneuverTextCol}>
             <Text style={styles.distanceText}>{formattedDistance}</Text>
-            <Text style={styles.instructionText} numberOfLines={2}>
-              {activeStep.instruction}
+            <Text style={styles.instructionText} numberOfLines={expanded ? undefined : INSTRUCTION_LINES}>
+              {instruction}
             </Text>
+            {/* Unclamped copy, never shown: it only counts the lines the full text needs. */}
+            <Text
+              style={[styles.instructionText, styles.instructionMeasure]}
+              onTextLayout={(e) => setIsClamped(e.nativeEvent.lines.length > INSTRUCTION_LINES)}
+              accessible={false}
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+            >
+              {instruction}
+            </Text>
+            {isClamped && (
+              <Pressable
+                onPress={() => setExpanded((v) => !v)}
+                style={({ pressed }) => [styles.viewMoreBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel={expanded ? 'Show less of the direction' : 'Show the full direction'}
+                hitSlop={8}
+              >
+                <Text style={styles.viewMoreText}>{expanded ? 'View less' : 'View more'}</Text>
+                <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={13} color="#6EE7B7" />
+              </Pressable>
+            )}
           </View>
         </View>
 
@@ -188,6 +223,24 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     lineHeight: 18,
     marginTop: 1,
+  },
+  instructionMeasure: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    opacity: 0,
+  },
+  viewMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 3,
+    marginTop: 4,
+  },
+  viewMoreText: {
+    color: '#6EE7B7',
+    fontSize: 12,
+    fontWeight: '700',
   },
   subRow: {
     flexDirection: 'row',
@@ -306,8 +359,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   hudBackBtn: {
-    padding: 6,
-    marginRight: 6,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    marginRight: 10,
     marginLeft: -4,
   },
   btnPressed: {

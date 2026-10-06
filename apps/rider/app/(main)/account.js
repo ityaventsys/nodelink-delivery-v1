@@ -14,7 +14,7 @@ import {
   Platform,
 } from 'react-native';
 import Constants from 'expo-constants';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
@@ -23,7 +23,7 @@ import { Button } from '../../components/Button';
 import { Avatar } from '../../components/Avatar';
 import { StatusPill } from '../../components/StatusPill';
 import { AccountSkeleton } from '../../components/Skeleton';
-import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { getState, subscribe, checkOut as clearLocalCheckOut, setActiveOrder } from '../../lib/riderState';
 import { session } from '../../lib/session';
 import { presenceStore } from '../../lib/presenceStore';
@@ -321,6 +321,8 @@ const SAFETY_RULES = [
 ];
 
 export default function AccountScreen() {
+  const tabBarClearance = useTabBarClearance();
+  const insets = useSafeAreaInsets();
   const [sessionData, setSessionData] = useState(null);
   const [state, setState] = useState(getState());
   const [signOutLoading, setSignOutLoading] = useState(false);
@@ -476,7 +478,7 @@ export default function AccountScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: tabBarClearance + spacing.xl }]}
         showsVerticalScrollIndicator={false}
       >
         {/* Top Header */}
@@ -698,7 +700,7 @@ export default function AccountScreen() {
         onRequestClose={() => setSafetyModalVisible(false)}
       >
         <View style={styles.safetyModalOverlay}>
-          <View style={styles.safetyModalSheet}>
+          <View style={[styles.safetyModalSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.safetyModalHeader}>
               <View style={styles.safetyModalIconWrap}>
                 <Ionicons name="shield-checkmark" size={24} color="#10B981" />
@@ -749,7 +751,7 @@ export default function AccountScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F8FAFC' },
   container: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.xl },
+  content: { padding: spacing.lg },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

@@ -20,7 +20,7 @@ import { Card } from '../../components/Card';
 import { EmptyState } from '../../components/EmptyState';
 import { JobsSearching } from '../../components/JobsSearching';
 import { JobCardSkeleton } from '../../components/Skeleton';
-import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { useTabBarClearance } from '../../components/FloatingTabBar';
 import {
   getState,
   subscribe,
@@ -41,6 +41,7 @@ import { onNetworkRestored } from '../../lib/network';
 import { showBlockedIfDisciplined } from '../../lib/disciplineNav';
 
 export default function JobsScreen() {
+  const tabBarClearance = useTabBarClearance();
   const [state, setState] = useState(getState());
   const [riderSession, setRiderSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -188,7 +189,7 @@ export default function JobsScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: tabBarClearance + spacing.lg }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.green} />
@@ -335,7 +336,7 @@ export default function JobsScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   container: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.lg },
+  content: { padding: spacing.lg },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -127,6 +127,8 @@ const REROUTE_COOLDOWN_MAX_MS = 180000;
 // - and a hard cap per leg; after it the HUD points the rider at Google Maps
 //   instead. The counter resets once the last fetch is this old.
 const MAX_REROUTES_PER_LEG = 4;
+// Height of the back button / route metric row shown when the navigation HUD is off.
+const TOP_CONTROLS_HEIGHT = 42;
 const REROUTE_RESET_AFTER_MS = 10 * 60 * 1000;
 // How long to wait for the first GPS fix before routing from the pickup instead.
 const NO_FIX_ROUTE_FALLBACK_MS = 10000;
@@ -189,6 +191,7 @@ export default function ActiveJobScreen() {
   const rerouteRef = useRef(null);
   const isCameraFollowingRef = useRef(true);
   const insets = useSafeAreaInsets();
+  const [hudHeight, setHudHeight] = useState(0);
 
   const [nodes, setNodes] = useState([]);
 
@@ -1381,6 +1384,7 @@ export default function ActiveJobScreen() {
             }
           }}
           topInset={insets.top + spacing.sm}
+          onLayout={(e) => setHudHeight(e.nativeEvent.layout.height)}
         />
       ) : (
         /* Standard Top Floating Controls when navigation HUD is minimized */
@@ -1458,7 +1462,21 @@ export default function ActiveJobScreen() {
       ) : null}
 
       {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
-      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+      {/* The container spans from under the top HUD/controls to the bottom inset, so a
+          tall card shrinks and scrolls its details instead of sliding under the HUD. */}
+      <View
+        style={[
+          styles.bottomCardContainer,
+          {
+            top:
+              insets.top +
+              spacing.sm * 2 +
+              (navigating && (navProgress || navSteps.length > 0) && hudHeight ? hudHeight : TOP_CONTROLS_HEIGHT),
+            bottom: insets.bottom + spacing.lg,
+          },
+        ]}
+        pointerEvents="box-none"
+      >
         {isJobCardMinimized ? (
           /* ------------------------------------------------------------ */
           /* MINIMIZED ACTIVE ORDER PILL (FULL SCREEN MAP)                */
@@ -1567,6 +1585,11 @@ export default function ActiveJobScreen() {
             </View>
           </View>
 
+          <ScrollView
+            style={styles.cardDetailsScroll}
+            showsVerticalScrollIndicator={false}
+            nestedScrollEnabled
+          >
           {/* 3-Stage Milestone Stepper */}
           <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
 
@@ -1706,6 +1729,7 @@ export default function ActiveJobScreen() {
               </Pressable>
             </View>
           </View>
+          </ScrollView>
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
           <View style={styles.actionArea}>
@@ -1944,7 +1968,7 @@ export default function ActiveJobScreen() {
         onRequestClose={() => setDeclineModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEE2E2' }]}>
                 <Ionicons name="close-circle" size={22} color="#EF4444" />
@@ -2061,7 +2085,7 @@ export default function ActiveJobScreen() {
         onRequestClose={() => setCancelModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={styles.cancelIconWrap}>
                 <Ionicons name="alert-circle" size={22} color="#EF4444" />
@@ -2184,7 +2208,7 @@ export default function ActiveJobScreen() {
         onRequestClose={() => setReturnModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
                 <Ionicons name="return-up-back" size={22} color="#D97706" />
@@ -2269,7 +2293,7 @@ export default function ActiveJobScreen() {
         onRequestClose={() => setReceiverIssueModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
                 <Ionicons name="warning" size={22} color="#D97706" />
@@ -2469,10 +2493,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: spacing.md,
     right: spacing.md,
-    bottom: spacing.lg,
     zIndex: 25,
+    justifyContent: 'flex-end',
   },
+  cardDetailsScroll: { flexGrow: 0, flexShrink: 1 },
   activeDeliveryCard: {
+    flexShrink: 1,
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
     padding: spacing.md,

@@ -9,6 +9,7 @@ import {
   Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { colors, spacing, radius, typography } from '../lib/theme';
@@ -35,6 +36,7 @@ export function DeliveryOtpModal({
   order,
   onDeliveryVerified,
 }) {
+  const insets = useSafeAreaInsets();
   const [code, setCode] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
@@ -230,7 +232,7 @@ export function DeliveryOtpModal({
       onRequestClose={onClose}
     >
       <View style={styles.overlay}>
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: 36 + insets.bottom }]}>
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.iconWrap}>

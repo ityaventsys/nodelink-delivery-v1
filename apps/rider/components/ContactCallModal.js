@@ -10,6 +10,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing } from '../lib/theme';
 import { activeCallManager } from '../lib/activeCallManager';
@@ -32,6 +33,7 @@ export function ContactCallModal({
   onInAppCall,
   onCellularCall,
 }) {
+  const insets = useSafeAreaInsets();
   const isMultiContactMode = Boolean(recipientPhone || senderPhone || recipientName || senderName);
 
   const effectiveRecipientName = recipientName || 'Recipient';
@@ -86,7 +88,7 @@ export function ContactCallModal({
       onRequestClose={onClose}
     >
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+        <Pressable style={[styles.sheet, { paddingBottom: 32 + insets.bottom }]} onPress={(e) => e.stopPropagation()}>
           {/* Top Grabber */}
           <View style={styles.handle} />
 

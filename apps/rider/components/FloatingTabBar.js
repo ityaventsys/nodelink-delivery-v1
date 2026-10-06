@@ -17,7 +17,7 @@ const TABS = [
  */
 export function FloatingTabBar({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
-  const bottom = Math.max(insets.bottom, 8);
+  const bottom = Math.max(insets.bottom, MIN_BOTTOM_INSET);
 
   return (
     <View pointerEvents="box-none" style={[styles.host, { paddingBottom: bottom }]}>
@@ -89,6 +89,17 @@ export function FloatingTabBar({ state, descriptors, navigation }) {
 
 /** Space reserved so scroll content clears the compact floating bar */
 export const TAB_BAR_CLEARANCE = 78;
+
+const MIN_BOTTOM_INSET = 8;
+
+/**
+ * TAB_BAR_CLEARANCE plus whatever the system navigation bar adds. The bar lifts
+ * itself by the bottom inset, so anything pinned above it has to lift too.
+ */
+export function useTabBarClearance() {
+  const insets = useSafeAreaInsets();
+  return TAB_BAR_CLEARANCE + Math.max(insets.bottom, MIN_BOTTOM_INSET) - MIN_BOTTOM_INSET;
+}
 
 const styles = StyleSheet.create({
   host: {
