@@ -89,7 +89,6 @@ const DEFAULT_REGION = { latitude: 9.082, longitude: 8.6753, latitudeDelta: 8, l
 // The app-review demo node's geofence covers the whole globe (portal 0100);
 // a circle that size doesn't render. Drawing only — check-in uses radius_m.
 const MAX_DRAWN_RADIUS_M = 50000;
-const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 
 const DARK_MAP_STYLE = [
   { elementType: 'geometry', stylers: [{ color: '#242f3e' }] },
@@ -443,7 +442,7 @@ export default function Home() {
     const origin = { latitude: location.latitude, longitude: location.longitude };
     const dest = { latitude: activeDeliveryTarget.latitude, longitude: activeDeliveryTarget.longitude };
 
-    getDirectionsRoute(origin, dest, GOOGLE_MAPS_API_KEY)
+    getDirectionsRoute(origin, dest)
       .then((res) => {
         if (!mounted) return;
         if (Array.isArray(res)) {
@@ -487,7 +486,7 @@ export default function Home() {
     const origin = { latitude: location.latitude, longitude: location.longitude };
     const dest = { latitude: nearest.node.lat, longitude: nearest.node.lng };
 
-    getDirectionsRoute(origin, dest, GOOGLE_MAPS_API_KEY)
+    getDirectionsRoute(origin, dest)
       .then((res) => {
         if (!mounted) return;
         if (Array.isArray(res)) {

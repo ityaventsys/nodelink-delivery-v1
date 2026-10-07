@@ -44,11 +44,6 @@
       "blockedPermissions": [
         "android.permission.READ_CALL_LOG"
       ],
-      "config": {
-        "googleMaps": {
-          "apiKey": "AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw"
-        }
-      },
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",
         "backgroundColor": "#F5F5F5"

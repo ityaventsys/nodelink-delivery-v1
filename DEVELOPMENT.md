@@ -309,7 +309,7 @@ State for the send flow is `apps/client/lib/orderDraft.js` (in-memory only).
 
 ### Maps (`apps/client/app/(main)/pickup.js`)
 
-Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo-location` is pinned in `apps/client/package.json`, and a real Maps SDK for Android key is set in `apps/client/app.json` → `android.config.googleMaps.apiKey` (restricted to this app's package name + SHA-1 fingerprint in Google Cloud Console — add the EAS build's fingerprint too if you switch off local `expo run:android` builds).
+Real `react-native-maps` + `expo-location`, confirmed rendering on-device. `expo-location` is pinned in `apps/client/package.json`, and a real Maps SDK for Android key is supplied through `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` (`.env` locally, the EAS environment for cloud builds), which `apps/client/app.config.js` writes into `android.config.googleMaps.apiKey` — it is not committed (restricted to this app's package name + SHA-1 fingerprint in Google Cloud Console — add the EAS build's fingerprint too if you switch off local `expo run:android` builds).
 
 ### Business address + customer rating (`clients.address`/`address_lat`/`address_lng`/`rating`)
 

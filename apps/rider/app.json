@@ -27,11 +27,6 @@
       "package": "ng.nodelink.rider",
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "resize",
-      "config": {
-        "googleMaps": {
-          "apiKey": "AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw"
-        }
-      },
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",
         "backgroundColor": "#000000"
