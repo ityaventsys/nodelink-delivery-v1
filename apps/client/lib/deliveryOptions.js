@@ -36,7 +36,7 @@ export const DELIVERY_OPTIONS = [
   {
     value: 'SCHEDULED',
     label: 'Scheduled',
-    hint: 'Promised arrival in 3–6 hours',
+    hint: 'Promised arrival in 2–6 hours',
     detail: 'Up to 25kg',
     enabled: true,
   },

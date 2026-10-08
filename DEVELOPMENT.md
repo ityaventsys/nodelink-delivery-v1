@@ -614,7 +614,7 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   `p_delivery_option` on `create_order()` still defaults it to `'INSTANT'`
   server-side, so that path sends nothing new. **Every row states two
   facts explicitly, by product decision (2026-09-13)**: `hint` (a ballpark
-  timing promise — Scheduled "3–6 hours", Same-day "3–9 hours", Standard
+  timing promise — Scheduled "2–6 hours", Same-day "3–9 hours", Standard
   "1–2 days"; Instant has none, it's ASAP) and `detail` (the weight/vehicle
   constraint — "Up to 25kg" for the three automated options, "Any weight —
   needs a larger vehicle" for Standard). The hour/day ranges are

@@ -145,8 +145,9 @@ What happens for these two accounts, with **no app change**:
 - Deleting the demo customer's account works like any other. Signing in
   again with the same number gives a demo account again.
 
-The node sits in central Abuja and prices are worked out from there, so the
-reviewer should pick a **drop-off in Abuja**. A drop-off abroad would be
+The node sits in Lagos (moved from Abuja on the portal, 2026-10-08) and
+prices are worked out from there, so the reviewer should pick a
+**drop-off in Lagos**. A drop-off abroad would be
 priced, or refused, as a very long trip. Please run the client flow once
 with the phone's location mocked outside Nigeria before submitting; we
 tested the server side only.
@@ -156,14 +157,29 @@ rider and checked in. There is no robot rider.
 
 Suggested text for the Play Console "App access" form:
 
-> Client app: sign in with phone +234 800 000 0002 and the code 505050. No SMS
-> is needed. This is a demo account: orders are not real and payment is cash
-> only. On the Pickup screen tap the map to drop a pin (any point works for
-> this account) and choose a drop-off address in Abuja, Nigeria.
+> Client app. Sign in: enter phone 0800 000 0002, tap Send Verification Code,
+> enter the code 505050 (no SMS is sent) and tap Verify & Continue. The first
+> time, scroll to the end of the policy and tap I Agree & Continue.
+> Place an order: on the home screen tap Send a package and choose Bike. On
+> the Pickup screen tap the map to drop a pin (any point works for this
+> account), tap Confirm pickup and choose Instant. On the Dropoff screen
+> search for an address in Lagos, Nigeria, fill in the package details and a
+> receiver phone (any Nigerian number, no SMS is sent), then tap See price and
+> confirm. On Review & Confirm choose Cash on delivery and tap Confirm and
+> create order. The Track screen then follows the order. This is a demo
+> account: orders are not real and payment is cash only.
 >
-> Rider app: sign in with phone 0800 000 0001 and PIN [PIN]. Tap Check in
-> (works from any location for this account). A demo job is offered within a
-> minute. To complete the delivery, enter the code 246810.
+> Rider app. Sign in: tap Sign in as Rider, enter phone 0800 000 0001 and
+> Passcode PIN [PIN], then tap Sign in. The first time, scroll to the end of
+> the policy and agree. Allow location and camera access.
+> Deliver an order: on the Home tab tap Check in to receive orders (works from
+> any location for this account). A New Delivery Offer appears within a
+> minute; tap Accept Delivery. Tap Snap photo of sealed parcel and take any
+> photo, tap Confirm Pickup, then Start Trip, then Verify Delivery Code and
+> enter 246810.
+
+(Step wording rewritten by mobile on 2026-10-08 from the screens and button
+labels in the apps. The rider PIN still stays out of this file.)
 
 ## 5. Production backend
 
