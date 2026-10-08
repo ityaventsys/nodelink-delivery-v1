@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -41,6 +41,7 @@ const POLICY_CHECKBOX_TEXT =
   'fee, whichever is higher, and that delivery may require a receiver OTP.';
 
 export default function ConfirmPriceScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const { draft, patch, reset } = useOrderDraft();
   const [creating, setCreating] = useState(false);
@@ -307,9 +308,9 @@ export default function ConfirmPriceScreen() {
   }
 
   return (
-    <KeyboardAvoider style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: 'Review & Confirm' }} />
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Route Card */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>DELIVERY ROUTE</Text>

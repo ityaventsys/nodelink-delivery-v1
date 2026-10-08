@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -17,6 +17,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { sendOtp } from '../../lib/otpAuth';
 
 export default function SignUpScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const [phone, setPhone] = useState('');
   const [sending, setSending] = useState(false);
@@ -39,8 +40,9 @@ export default function SignUpScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <KeyboardAvoider style={styles.flex}>
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView
+          ref={scrollRef}
           style={styles.flex}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"

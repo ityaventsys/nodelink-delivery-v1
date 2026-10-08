@@ -115,6 +115,7 @@ function friendlyFlatRateQuoteError(error) {
 }
 
 export default function DropoffScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const { showToast } = useToast();
   const { draft, patch } = useOrderDraft();
@@ -556,9 +557,9 @@ export default function DropoffScreen() {
   const capNaira = liabilityCapNaira(draft.quoteKobo != null ? draft.quoteKobo / 100 : null);
 
   return (
-    <KeyboardAvoider style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: 'Dropoff' }} />
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.optionHeader}>
           <View style={styles.optionHeaderLeft}>
             <View style={styles.optionBadge}>

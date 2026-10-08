@@ -67,6 +67,7 @@ const COPY = {
 };
 
 export default function SendElsewhereScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
   const copy = COPY[draft.orderMode] || COPY.send;
@@ -144,9 +145,9 @@ export default function SendElsewhereScreen() {
     looksLikePhoneNumber(draft.senderPhone);
 
   return (
-    <KeyboardAvoider style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: copy.title }} />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Text style={styles.title}>{copy.title}</Text>
           <Text style={styles.hint}>{copy.hint}</Text>
