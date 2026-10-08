@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -20,6 +20,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 export default function ForgotPin() {
   const [phone, setPhone] = useState('');
+  const scrollRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -77,8 +78,9 @@ export default function ForgotPin() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoider style={styles.flex}>
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}

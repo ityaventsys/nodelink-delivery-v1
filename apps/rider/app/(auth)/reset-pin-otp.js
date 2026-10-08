@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -24,6 +24,7 @@ const RESEND_SECONDS = 30;
 export default function ResetPinOtp() {
   const { accountId, phone } = useLocalSearchParams();
   const [code, setCode] = useState('');
+  const scrollRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_SECONDS);
@@ -145,8 +146,9 @@ export default function ResetPinOtp() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoider style={styles.flex}>
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}

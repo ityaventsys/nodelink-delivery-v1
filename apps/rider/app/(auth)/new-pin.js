@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -20,6 +20,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 export default function NewPin() {
   const { accountId, phone } = useLocalSearchParams();
   const [pin, setPin] = useState('');
+  const scrollRef = useRef(null);
   const [confirmPin, setConfirmPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -90,8 +91,9 @@ export default function NewPin() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoider style={styles.flex}>
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
