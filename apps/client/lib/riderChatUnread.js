@@ -58,8 +58,12 @@ export function useRiderChatUnread(orderId, onIncoming) {
       refresh();
 
       const filter = `thread_id=eq.${thread.id}`;
+      // Unique per subscription: supabase.channel() returns the existing
+      // channel for a repeated topic, and removeChannel() on the previous one
+      // may not have finished when this effect re-runs. Adding listeners to
+      // that already-subscribed channel throws.
       channel = supabase
-        .channel(`chat-unread:${thread.id}`)
+        .channel(`chat-unread:${thread.id}:${Date.now()}`)
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'chat_messages', filter },
