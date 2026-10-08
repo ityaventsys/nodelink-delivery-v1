@@ -67,8 +67,11 @@ import { checkArrival, hasArrived, subscribeArrival } from '../lib/arrivalWatch'
 import { ArrivedButton } from '../components/ArrivedButton';
 import { getJobTarget, targetPoint } from '../lib/jobTarget';
 import { showBlockedIfDisciplined } from '../lib/disciplineNav';
+import { RETURN_REASONS, isReturning, initiateReturn, withdrawReturn, fetchReturnOutcome } from '../lib/returns';
+import { ReturnClaimCard } from '../components/ReturnClaimCard';
 
 import { fetchActiveNodes } from '../lib/nodes';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -125,6 +128,8 @@ const REROUTE_COOLDOWN_MAX_MS = 180000;
 // - and a hard cap per leg; after it the HUD points the rider at Google Maps
 //   instead. The counter resets once the last fetch is this old.
 const MAX_REROUTES_PER_LEG = 4;
+// Height of the back button / route metric row shown when the navigation HUD is off.
+const TOP_CONTROLS_HEIGHT = 42;
 const REROUTE_RESET_AFTER_MS = 10 * 60 * 1000;
 // How long to wait for the first GPS fix before routing from the pickup instead.
 const NO_FIX_ROUTE_FALLBACK_MS = 10000;
@@ -166,6 +171,10 @@ export default function ActiveJobScreen() {
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
+  const [returnModalVisible, setReturnModalVisible] = useState(false);
+  const [selectedReturnReason, setSelectedReturnReason] = useState(RETURN_REASONS[0].code);
+  const [returnNote, setReturnNote] = useState('');
+  const [returnBusy, setReturnBusy] = useState(false);
   const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
   const [activeOrderTicket, setActiveOrderTicket] = useState(null);
   const [vehicleType, setVehicleType] = useState('motorcycle');
@@ -183,6 +192,7 @@ export default function ActiveJobScreen() {
   const rerouteRef = useRef(null);
   const isCameraFollowingRef = useRef(true);
   const insets = useSafeAreaInsets();
+  const [hudHeight, setHudHeight] = useState(0);
 
   const [nodes, setNodes] = useState([]);
 
@@ -268,6 +278,44 @@ export default function ActiveJobScreen() {
   }, [localOrder, params?.orderId]);
 
   useEffect(() => subscribe(setState), []);
+
+  // A return ends when the sender (or staff) acknowledges it: the order
+  // becomes `returned` and drops out of the held jobs. Tell the rider how it
+  // closed, then leave the screen.
+  const returningIdRef = useRef(null);
+  useEffect(() => {
+    const current = localOrder || state.activeOrder;
+    if (current?.id && isReturning(current)) {
+      returningIdRef.current = current.id;
+    } else if (current?.id && current.id === returningIdRef.current) {
+      returningIdRef.current = null; // withdrawn
+    }
+  }, [localOrder, state.activeOrder]);
+
+  useEffect(() => {
+    const returnedId = returningIdRef.current;
+    if (!returnedId || state.activeJobs.some((j) => j.id === returnedId)) return;
+    let isMounted = true;
+    fetchReturnOutcome(returnedId).then((row) => {
+      if (!isMounted || row?.status !== 'returned' || returningIdRef.current !== returnedId) return;
+      returningIdRef.current = null;
+      const cashTrip = row.return_settlement === 'cash_trip';
+      // 'prepaid' (portal 0096): already paid to NodeLink — nothing to collect.
+      const prepaid = row.return_settlement === 'prepaid';
+      Alert.alert(
+        'Return complete',
+        cashTrip
+          ? `The sender has the package back. Collect ${formatNaira(row.price_kobo)} in cash from the sender.`
+          : prepaid
+          ? 'The sender has the package back. The order was already paid, so collect nothing. NodeLink pays you your share.'
+          : 'The node agent has the package. You can file a claim for payment from Trips.',
+        [{ text: 'OK', onPress: () => router.replace(cashTrip || prepaid ? '/(main)' : { pathname: '/trips', params: { tab: 'declined' } }) }]
+      );
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [state.activeJobs]);
 
   // Opened for a specific job (e.g. from the Jobs list while holding several):
   // make it the selected one so this screen, chat and calls all target it.
@@ -596,6 +644,20 @@ export default function ActiveJobScreen() {
 
   const isAssigned = status === 'assigned';
   const isPickupStage = isAssigned;
+  // A return keeps the order `in_transit`; `return_status` says which way
+  // the package is going (portal 0094).
+  const returnStatus = order?.return_status || null;
+  const returning = isReturning(order);
+  // Cancelling after arriving at the pickup is a release with no strike;
+  // before arriving it counts as one.
+  const atPickup = isAssigned && (arrived || Boolean(order?.rider_arrived_at));
+  // A card trip the customer hasn't paid for yet — pickup is refused until
+  // they pay or switch to cash (portal 0096).
+  const cardUnpaid = isAssigned && order?.payment_method === 'online' && !order?.customer_paid_at;
+  // Already paid to NodeLink (card or POS): a return collects no cash.
+  const returnCashNote = order?.customer_paid_at
+    ? 'This order is already paid, so you collect nothing. NodeLink pays you your share.'
+    : `collect ${formatNaira(order?.price_kobo)} in cash from them.`;
 
   // Actions
   const handleMarkPickedUpAction = async () => {
@@ -825,6 +887,71 @@ export default function ActiveJobScreen() {
     }
   };
 
+  const handleConfirmReturn = async () => {
+    if (returnBusy || !order?.id) return;
+    if (selectedReturnReason === 'other' && !returnNote.trim()) {
+      Alert.alert('Reason needed', 'Explain why the order is being returned.');
+      return;
+    }
+    setReturnBusy(true);
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      const row = await initiateReturn(order.id, {
+        reasonCode: selectedReturnReason,
+        note: returnNote,
+        coords: riderLocation,
+      });
+      const nextOrder = {
+        ...order,
+        status: row?.status || 'in_transit',
+        return_status: row?.return_status || 'in_progress',
+        status_reason: row?.status_reason ?? order.status_reason,
+      };
+      setLocalOrder(nextOrder);
+      setActiveOrder(nextOrder);
+      setReturnModalVisible(false);
+      setReturnNote('');
+      setNavigating(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert(
+        'Return started',
+        'Take the package back to the sender. The sender and NodeLink support have been notified.'
+      );
+    } catch (err) {
+      Alert.alert('Could not start the return', err?.message || 'Please try again.');
+    } finally {
+      setReturnBusy(false);
+    }
+  };
+
+  const handleWithdrawReturn = () => {
+    if (returnBusy || !order?.id) return;
+    Alert.alert(
+      'Resume delivery?',
+      'Only do this if the receiver is now available. The order goes back to a normal delivery, completed with the delivery code.',
+      [
+        { text: 'Keep returning', style: 'cancel' },
+        {
+          text: 'Resume delivery',
+          onPress: async () => {
+            setReturnBusy(true);
+            try {
+              const row = await withdrawReturn(order.id);
+              const nextOrder = { ...order, status: row?.status || 'in_transit', return_status: null };
+              setLocalOrder(nextOrder);
+              setActiveOrder(nextOrder);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            } catch (err) {
+              Alert.alert('Could not resume the delivery', err?.message || 'Please try again.');
+            } finally {
+              setReturnBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleConfirmCancelOrder = async () => {
     if (rejecting || !order?.id) return;
     setRejecting(true);
@@ -887,7 +1014,12 @@ export default function ActiveJobScreen() {
           'You have declined this parcel under NodeLink Safety Policy. An incident report has been filed with dispatch and the order has been cancelled.'
         );
       } else {
-        Alert.alert('Order Cancelled', 'The delivery order has been released back to the node queue.');
+        Alert.alert(
+          atPickup ? 'Job Released' : 'Order Cancelled',
+          atPickup
+            ? 'The job has been released with your reason. It does not count as a strike.'
+            : 'The delivery order has been released back to the node queue.'
+        );
       }
       router.replace('/(main)');
     } catch (err) {
@@ -1115,8 +1247,18 @@ export default function ActiveJobScreen() {
   }
 
   // Active Target for unified card display
-  const targetLabel = isAssigned ? 'PICKUP FROM SENDER' : 'DELIVERY DESTINATION';
-  const targetAddress = isAssigned ? pickupAddress : dropoffAddress;
+  const targetLabel = returning
+    ? returnStatus === 'rejected'
+      ? 'HAND TO NODE AGENT'
+      : 'RETURN TO SENDER'
+    : isAssigned
+    ? 'PICKUP FROM SENDER'
+    : 'DELIVERY DESTINATION';
+  const targetAddress = returning
+    ? (returnStatus === 'rejected' && (jobTarget?.nodeName || order?.pickup_node_name)) || pickupAddress
+    : isAssigned
+    ? pickupAddress
+    : dropoffAddress;
 
   return (
     <View style={styles.container}>
@@ -1243,6 +1385,7 @@ export default function ActiveJobScreen() {
             }
           }}
           topInset={insets.top + spacing.sm}
+          onLayout={(e) => setHudHeight(e.nativeEvent.layout.height)}
         />
       ) : (
         /* Standard Top Floating Controls when navigation HUD is minimized */
@@ -1313,14 +1456,28 @@ export default function ActiveJobScreen() {
           <Ionicons name="warning" size={17} color="#B45309" />
           <Text style={styles.locationWarningText} numberOfLines={3}>
             {jobTarget.missing
-              ? `This order has no ${jobTarget.stage === 'pickup' ? 'pickup' : 'drop-off'} location. Call the ${jobTarget.stage === 'pickup' ? 'sender' : 'receiver'} for directions.`
+              ? `This order has no ${jobTarget.stage === 'dropoff' ? 'drop-off' : 'pickup'} location. Call the ${jobTarget.stage === 'dropoff' ? 'receiver' : 'sender'} for directions.`
               : `Exact pickup pin missing — routing to ${jobTarget.nodeName || 'the pickup node'}. Call the sender for the exact spot.`}
           </Text>
         </View>
       ) : null}
 
       {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
-      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+      {/* The container spans from under the top HUD/controls to the bottom inset, so a
+          tall card shrinks and scrolls its details instead of sliding under the HUD. */}
+      <KeyboardAvoider
+        style={[
+          styles.bottomCardContainer,
+          {
+            top:
+              insets.top +
+              spacing.sm * 2 +
+              (navigating && (navProgress || navSteps.length > 0) && hudHeight ? hudHeight : TOP_CONTROLS_HEIGHT),
+            bottom: insets.bottom + spacing.lg,
+          },
+        ]}
+        pointerEvents="box-none"
+      >
         {isJobCardMinimized ? (
           /* ------------------------------------------------------------ */
           /* MINIMIZED ACTIVE ORDER PILL (FULL SCREEN MAP)                */
@@ -1429,6 +1586,11 @@ export default function ActiveJobScreen() {
             </View>
           </View>
 
+          <ScrollView
+            style={styles.cardDetailsScroll}
+            showsVerticalScrollIndicator={false}
+            nestedScrollEnabled
+          >
           {/* 3-Stage Milestone Stepper */}
           <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
 
@@ -1436,10 +1598,15 @@ export default function ActiveJobScreen() {
           {isCash ? (
             <CashBreakdown order={order} />
           ) : (
-            <View style={[styles.paymentBadge, styles.payOnlineBadge]}>
-              <Ionicons name="card-outline" size={13} color="#0369A1" />
-              <Text style={[styles.paymentText, { color: '#0369A1' }]}>
-                Prepaid Online • No cash collection
+            // Card trip (portal 0096): it must be paid before pickup.
+            <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
+              <Ionicons name="card-outline" size={13} color={cardUnpaid ? '#B45309' : '#0369A1'} />
+              <Text style={[styles.paymentText, { color: cardUnpaid ? '#B45309' : '#0369A1' }]}>
+                {order.customer_paid_at
+                  ? 'Card, paid • No cash collection'
+                  : cardUnpaid
+                  ? 'Card, not paid yet • Customer must pay before pickup'
+                  : 'Card • No cash collection'}
               </Text>
             </View>
           )}
@@ -1563,10 +1730,50 @@ export default function ActiveJobScreen() {
               </Pressable>
             </View>
           </View>
+          </ScrollView>
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
           <View style={styles.actionArea}>
-            {status === 'in_transit' ? (
+            {returning ? (
+              <View style={styles.assignedActionCol}>
+                <View style={[styles.returnNotice, returnStatus === 'rejected' && styles.returnNoticeRejected]}>
+                  <View style={styles.returnNoticeHeader}>
+                    <Ionicons
+                      name={returnStatus === 'rejected' ? 'alert-circle' : 'return-up-back'}
+                      size={16}
+                      color={returnStatus === 'rejected' ? '#DC2626' : '#B45309'}
+                    />
+                    <Text style={styles.returnNoticeTitle}>
+                      {returnStatus === 'rejected' ? 'Sender did not accept the package' : 'Returning to sender'}
+                    </Text>
+                  </View>
+                  <Text style={styles.returnNoticeBody}>
+                    {returnStatus === 'rejected'
+                      ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
+                      : order.customer_paid_at
+                      ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
+                      : `Take the package back to the pickup address. When the sender confirms they have it, ${returnCashNote}`}
+                  </Text>
+                </View>
+
+                {returnStatus === 'rejected' ? (
+                  <ReturnClaimCard orderId={order.id} />
+                ) : (
+                  <Pressable
+                    onPress={handleWithdrawReturn}
+                    disabled={returnBusy}
+                    style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Receiver is now available, resume delivery"
+                  >
+                    <Ionicons name="arrow-undo-outline" size={14} color="#0284C7" />
+                    <Text style={[styles.issueLinkText, { color: '#0284C7' }]}>
+                      {returnBusy ? 'Resuming…' : 'Receiver turned up? Resume delivery'}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            ) : status === 'in_transit' ? (
               <View style={styles.assignedActionCol}>
                 <Button
                   onPress={() => setDeliveryOtpModalVisible(true)}
@@ -1591,6 +1798,17 @@ export default function ActiveJobScreen() {
                   <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
                   <Text style={styles.issueLinkText}>Can't meet receiver? Report issue</Text>
                 </Pressable>
+
+                <Pressable
+                  onPress={() => setReturnModalVisible(true)}
+                  disabled={updatingStatus || returnBusy}
+                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Return package to sender"
+                >
+                  <Ionicons name="return-up-back" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Return to sender</Text>
+                </Pressable>
               </View>
             ) : status === 'picked_up' ? (
               <View style={styles.assignedActionCol}>
@@ -1607,15 +1825,16 @@ export default function ActiveJobScreen() {
                   Start Trip
                 </Button>
 
+                {/* Once picked up an order can't be cancelled, only returned (portal 0094) */}
                 <Pressable
-                  onPress={() => setCancelModalVisible(true)}
-                  disabled={updatingStatus || rejecting}
+                  onPress={() => setReturnModalVisible(true)}
+                  disabled={updatingStatus || returnBusy}
                   style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
                   accessibilityRole="button"
-                  accessibilityLabel="Cancel order"
+                  accessibilityLabel="Return package to sender"
                 >
-                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Cancel Order</Text>
+                  <Ionicons name="return-up-back" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Return to sender</Text>
                 </Pressable>
               </View>
             ) : (
@@ -1726,7 +1945,7 @@ export default function ActiveJobScreen() {
           </Pressable>
         </View>
         )}
-      </View>
+      </KeyboardAvoider>
 
       {/* Uniform Contact Call Modal */}
       <ContactCallModal
@@ -1749,8 +1968,8 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setDeclineModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+        <KeyboardAvoider style={styles.modalOverlay}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEE2E2' }]}>
                 <Ionicons name="close-circle" size={22} color="#EF4444" />
@@ -1856,7 +2075,7 @@ export default function ActiveJobScreen() {
               </Button>
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Confirmation Modal 2: Cancel Accepted Order with Reason Picker */}
@@ -1866,20 +2085,26 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setCancelModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+        <KeyboardAvoider style={styles.modalOverlay}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={styles.cancelIconWrap}>
                 <Ionicons name="alert-circle" size={22} color="#EF4444" />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.cancelTitle}>Cancel Delivery Order?</Text>
+                <Text style={styles.cancelTitle}>{atPickup ? 'Release This Job?' : 'Cancel Delivery Order?'}</Text>
                 <Text style={styles.cancelSub}>
                   The order will be released back to the node queue for other riders.
                 </Text>
-                <Text style={styles.cancelRecordWarning}>
-                  Cancelling after accepting counts against your record. Continue?
-                </Text>
+                {atPickup ? (
+                  <Text style={styles.cancelNoStrikeNote}>
+                    You are at the pickup, so this does not count as a strike. A reason is required.
+                  </Text>
+                ) : (
+                  <Text style={styles.cancelRecordWarning}>
+                    Cancelling now counts as a strike. If there is a problem at the pickup, go there first.
+                  </Text>
+                )}
               </View>
             </View>
 
@@ -1969,11 +2194,96 @@ export default function ActiveJobScreen() {
                 size="md"
                 style={{ flex: 1 }}
               >
-                Confirm Cancel
+                {atPickup ? 'Release Job' : 'Confirm Cancel'}
               </Button>
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
+      </Modal>
+
+      {/* Return to sender: reason picker (portal 0094) */}
+      <Modal
+        visible={returnModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setReturnModalVisible(false)}
+      >
+        <KeyboardAvoider style={styles.modalOverlay}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
+            <View style={styles.cancelHeader}>
+              <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
+                <Ionicons name="return-up-back" size={22} color="#D97706" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelTitle}>Return to Sender?</Text>
+                <Text style={styles.cancelSub}>
+                  {order.customer_paid_at
+                    ? 'You take the package back to the pickup address. The sender is notified. The order is already paid, so you collect nothing and NodeLink pays you your share.'
+                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(order.price_kobo)} in cash when they receive it.`}
+                </Text>
+              </View>
+            </View>
+
+            <Text style={styles.cancelReasonHeader}>WHY IS THE ORDER BEING RETURNED? (REQUIRED):</Text>
+            {RETURN_REASONS.map((reason) => {
+              const isSelected = selectedReturnReason === reason.code;
+              return (
+                <Pressable
+                  key={reason.code}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setSelectedReturnReason(reason.code);
+                  }}
+                  style={[styles.reasonItem, isSelected && styles.reasonItemSelected]}
+                >
+                  <View style={[styles.reasonRadio, isSelected && styles.reasonRadioSelected]}>
+                    {isSelected ? <View style={styles.reasonRadioDot} /> : null}
+                  </View>
+                  <Text style={[styles.reasonText, isSelected && styles.reasonTextSelected]}>{reason.label}</Text>
+                </Pressable>
+              );
+            })}
+
+            <View style={styles.cancelNoteWrap}>
+              <View style={styles.cancelNoteHeaderRow}>
+                <Text style={styles.cancelNoteLabel}>
+                  {selectedReturnReason === 'other' ? 'DETAILS (REQUIRED):' : 'ADDITIONAL NOTE (OPTIONAL):'}
+                </Text>
+              </View>
+              <TextInput
+                value={returnNote}
+                onChangeText={setReturnNote}
+                placeholder="e.g. No such house number on this street"
+                placeholderTextColor="#94A3B8"
+                style={styles.cancelNoteInput}
+                multiline
+                maxLength={300}
+              />
+            </View>
+
+            <View style={styles.cancelActions}>
+              <Button
+                onPress={() => setReturnModalVisible(false)}
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+                disabled={returnBusy}
+              >
+                Keep Delivering
+              </Button>
+              <Button
+                onPress={handleConfirmReturn}
+                loading={returnBusy}
+                disabled={returnBusy}
+                variant="danger"
+                size="md"
+                style={{ flex: 1 }}
+              >
+                Start Return
+              </Button>
+            </View>
+          </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Confirmation Modal 3: Receiver Unreachable / No Show Support Ticket */}
@@ -1983,8 +2293,8 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setReceiverIssueModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.cancelSheet}>
+        <KeyboardAvoider style={styles.modalOverlay}>
+          <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
                 <Ionicons name="warning" size={22} color="#D97706" />
@@ -2060,7 +2370,7 @@ export default function ActiveJobScreen() {
               )}
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Delivery Verification OTP Modal */}
@@ -2184,10 +2494,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: spacing.md,
     right: spacing.md,
-    bottom: spacing.lg,
     zIndex: 25,
+    justifyContent: 'flex-end',
   },
+  cardDetailsScroll: { flexGrow: 0, flexShrink: 1 },
   activeDeliveryCard: {
+    flexShrink: 1,
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
     padding: spacing.md,
@@ -2628,6 +2940,19 @@ const styles = StyleSheet.create({
   cancelTitle: { fontSize: 17, fontWeight: '800', color: colors.charcoal },
   cancelSub: { fontSize: 12, color: colors.muted, marginTop: 1 },
   cancelRecordWarning: { fontSize: 12, color: '#EF4444', fontWeight: '700', marginTop: 4 },
+  payUnpaidBadge: { backgroundColor: '#FFFBEB' },
+  cancelNoStrikeNote: { fontSize: 12, color: '#047857', fontWeight: '700', marginTop: 4 },
+  returnNotice: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+  },
+  returnNoticeRejected: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+  returnNoticeHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  returnNoticeTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  returnNoticeBody: { fontSize: 12, color: '#475569', lineHeight: 17, marginTop: 4 },
   declineFreeNote: { fontSize: 12, color: colors.green, fontWeight: '600', marginTop: 4 },
   cancelReasonHeader: { fontSize: 10, fontWeight: '800', color: colors.muted, letterSpacing: 0.4, marginBottom: 8 },
   groupContainer: { marginBottom: 12 },

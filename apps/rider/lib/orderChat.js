@@ -1,7 +1,7 @@
 import { supabase } from './supabaseClient';
 import { session } from './session';
 import { ensureRiderSession } from './authSession';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 /**
  * Gets or creates the 1:1 chat thread for an order between customer and rider.

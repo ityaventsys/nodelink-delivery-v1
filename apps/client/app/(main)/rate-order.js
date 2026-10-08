@@ -6,12 +6,11 @@ import {
   StyleSheet,
   ScrollView,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { colors, radius } from '../../lib/theme';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import RatingStars from '../../components/RatingStars';
 import { useToast } from '../../lib/toast';
 import {
@@ -144,15 +143,12 @@ export default function RateOrderScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.wrap}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: 'Rate your rider' }} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {body}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

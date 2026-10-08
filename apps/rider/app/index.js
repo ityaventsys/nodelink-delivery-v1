@@ -14,7 +14,7 @@ import { colors, spacing, typography, motion } from '../lib/theme';
 import { session } from '../lib/session';
 import { ensureRiderSession } from '../lib/authSession';
 import { RIDER_POLICY_VERSION } from '../constants/policy';
-import { hasAcceptedCurrentPolicy } from '../lib/policyAcceptance';
+import { hasAcceptedCurrentPolicy, syncPolicyAcceptance } from '../lib/policyAcceptance';
 import { BrandText } from '../components/BrandText';
 import { DotLoader } from '../components/DotLoader';
 
@@ -45,6 +45,8 @@ export default function Splash() {
           sess.acceptedPolicyVersion === RIDER_POLICY_VERSION ||
           (await hasAcceptedCurrentPolicy(sess.riderId));
         if (accepted) {
+          // Riders who agreed before the portal could store it (0101).
+          syncPolicyAcceptance(sess.riderId);
           router.replace('/(main)');
         } else {
           router.replace('/(auth)/policy');

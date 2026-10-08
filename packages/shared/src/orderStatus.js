@@ -11,7 +11,11 @@ export const ORDER_STATUSES = [
 // track-order.js will need to check for these separately and show a
 // distinct treatment, not render them as an extra stepper step, once it's
 // reconnected to real order data.
-export const TERMINAL_ORDER_STATUSES = ['cancelled', 'failed'];
+//
+// `returned` (portal 0094): the package went back to the sender. A return in
+// progress is NOT a status — the order stays `in_transit` and
+// `orders.return_status` ('in_progress' | 'rejected') tracks it.
+export const TERMINAL_ORDER_STATUSES = ['cancelled', 'failed', 'returned'];
 
 export const ORDER_STATUS_LABELS = {
   created: 'Created',
@@ -21,6 +25,7 @@ export const ORDER_STATUS_LABELS = {
   delivered: 'Delivered',
   cancelled: 'Cancelled',
   failed: 'Failed',
+  returned: 'Returned',
 };
 
 export function isValidOrderStatus(status) {

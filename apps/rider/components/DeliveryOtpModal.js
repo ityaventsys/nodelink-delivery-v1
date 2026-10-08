@@ -9,6 +9,7 @@ import {
   Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { colors, spacing, radius, typography } from '../lib/theme';
@@ -18,6 +19,7 @@ import { supabase } from '../lib/supabaseClient';
 import { ensureRiderSession, forceSignOut } from '../lib/authSession';
 import { setActiveOrder } from '../lib/riderState';
 import { CashBreakdown } from './CashBreakdown';
+import KeyboardAvoider from './KeyboardAvoider';
 
 const RESEND_COOLDOWN_SEC = 60;
 
@@ -35,6 +37,7 @@ export function DeliveryOtpModal({
   order,
   onDeliveryVerified,
 }) {
+  const insets = useSafeAreaInsets();
   const [code, setCode] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
@@ -229,8 +232,8 @@ export function DeliveryOtpModal({
       animationType="slide"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
-        <View style={styles.sheet}>
+      <KeyboardAvoider style={styles.overlay}>
+        <View style={[styles.sheet, { paddingBottom: 36 + insets.bottom }]}>
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.iconWrap}>
@@ -325,7 +328,7 @@ export function DeliveryOtpModal({
             </View>
           </View>
         </View>
-      </View>
+      </KeyboardAvoider>
     </Modal>
   );
 }

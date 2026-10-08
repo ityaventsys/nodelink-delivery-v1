@@ -4,8 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Image,
   Pressable,
 } from 'react-native';
@@ -19,6 +17,7 @@ import { PinField } from '../../components/Field';
 import { PasteCodeButton } from '../../components/PasteCodeButton';
 import { useSmsOtp } from '../../lib/otpInput';
 import { supabase } from '../../lib/supabaseClient';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 const RESEND_SECONDS = 30;
 
@@ -146,10 +145,7 @@ export default function ResetPinOtp() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
@@ -236,7 +232,7 @@ export default function ResetPinOtp() {
             </View>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }

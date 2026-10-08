@@ -22,3 +22,4 @@ export {
   initialCallState,
   callReducer,
 } from './calls';
+export { compareVersions, isVersionBelow } from './appVersion';

@@ -12,7 +12,7 @@ import {
   Modal,
   ScrollView,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
@@ -29,7 +29,7 @@ import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { PickupPhotoModal } from '../../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../../lib/pickupPhoto';
-import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import {
@@ -48,6 +48,7 @@ import { ArrivedButton } from '../../components/ArrivedButton';
 import { DisciplineBlockCard, DisciplineBanner } from '../../components/DisciplineCard';
 import { useDiscipline, refreshDiscipline, isRiderBlockedError } from '../../lib/discipline';
 import { getJobTarget, targetPoint } from '../../lib/jobTarget';
+import { isReturning } from '../../lib/returns';
 import { checkArrival } from '../../lib/arrivalWatch';
 import { OtherJobMarkers } from '../../components/OtherJobMarkers';
 import { presenceStore } from '../../lib/presenceStore';
@@ -85,7 +86,9 @@ import { onNetworkRestored } from '../../lib/network';
 import { ensureLocationPermission, openAppSettings } from '../../lib/permissions';
 
 const DEFAULT_REGION = { latitude: 9.082, longitude: 8.6753, latitudeDelta: 8, longitudeDelta: 8 };
-const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
+// The app-review demo node's geofence covers the whole globe (portal 0100);
+// a circle that size doesn't render. Drawing only — check-in uses radius_m.
+const MAX_DRAWN_RADIUS_M = 50000;
 
 const DARK_MAP_STYLE = [
   { elementType: 'geometry', stylers: [{ color: '#242f3e' }] },
@@ -138,6 +141,8 @@ const CANCEL_REASONS = [
 ];
 
 export default function Home() {
+  const tabBarClearance = useTabBarClearance();
+  const insets = useSafeAreaInsets();
   const [state, setState] = useState(getState());
   const [riderSession, setRiderSession] = useState(null);
   const [nodes, setNodes] = useState([]);
@@ -437,7 +442,7 @@ export default function Home() {
     const origin = { latitude: location.latitude, longitude: location.longitude };
     const dest = { latitude: activeDeliveryTarget.latitude, longitude: activeDeliveryTarget.longitude };
 
-    getDirectionsRoute(origin, dest, GOOGLE_MAPS_API_KEY)
+    getDirectionsRoute(origin, dest)
       .then((res) => {
         if (!mounted) return;
         if (Array.isArray(res)) {
@@ -481,7 +486,7 @@ export default function Home() {
     const origin = { latitude: location.latitude, longitude: location.longitude };
     const dest = { latitude: nearest.node.lat, longitude: nearest.node.lng };
 
-    getDirectionsRoute(origin, dest, GOOGLE_MAPS_API_KEY)
+    getDirectionsRoute(origin, dest)
       .then((res) => {
         if (!mounted) return;
         if (Array.isArray(res)) {
@@ -555,7 +560,9 @@ export default function Home() {
         : { label: 'Offline', variant: 'muted', pulse: false };
 
   const headerNode = isOnActiveJob
-    ? activeOrder.status === 'assigned'
+    ? isReturning(activeOrder)
+      ? 'Returning to Sender'
+      : activeOrder.status === 'assigned'
       ? 'Heading to Pickup'
       : activeOrder.status === 'picked_up'
       ? 'Package Picked Up'
@@ -919,7 +926,7 @@ export default function Home() {
     'Delivery Destination';
   const dropoffLabel = dropoffAddress;
   const targetAddress = isOnActiveJob
-    ? activeOrder.status === 'assigned'
+    ? activeOrder.status === 'assigned' || isReturning(activeOrder)
       ? pickupLabel
       : dropoffAddress
     : '';
@@ -941,8 +948,8 @@ export default function Home() {
           top: 80,
           right: 16,
           bottom: isOnActiveJob
-            ? 160 + TAB_BAR_CLEARANCE
-            : 230 + TAB_BAR_CLEARANCE,
+            ? 160 + tabBarClearance
+            : 230 + tabBarClearance,
           left: 16,
         }}
         showsUserLocation={false}
@@ -1095,7 +1102,7 @@ export default function Home() {
                   />
                   <Circle
                     center={{ latitude: node.lat, longitude: node.lng }}
-                    radius={node.radius_m}
+                    radius={Math.min(node.radius_m, MAX_DRAWN_RADIUS_M)}
                     fillColor={
                       isCheckedIn
                         ? 'rgba(16, 185, 129, 0.22)'
@@ -1158,7 +1165,7 @@ export default function Home() {
           <View style={styles.routeInfoPill}>
             <Ionicons name="compass-outline" size={14} color="#0284C7" />
             <Text style={styles.routeInfoPillText}>
-              {activeOrder.status === 'assigned' ? 'Pickup in ' : 'Dropoff in '}
+              {isReturning(activeOrder) ? 'Sender in ' : activeOrder.status === 'assigned' ? 'Pickup in ' : 'Dropoff in '}
               {deliveryRoute.distanceKm} km
               {deliveryRoute.durationMins ? ` (${Math.round(deliveryRoute.durationMins)} mins)` : ''}
             </Text>
@@ -1218,7 +1225,7 @@ export default function Home() {
       {/* ================================================================ */}
       {/* SLEEK BOTTOM CARD (ABOVE TAB BAR)                               */}
       {/* ================================================================ */}
-      <View style={styles.bottomCardContainer} pointerEvents="box-none">
+      <View style={[styles.bottomCardContainer, { bottom: tabBarClearance + 10 }]} pointerEvents="box-none">
         {isOnActiveJob ? (
           isJobCardMinimized ? (
             /* ------------------------------------------------------------ */
@@ -1247,7 +1254,9 @@ export default function Home() {
                 >
                   <View style={styles.pulseDotInner} />
                   <Text style={styles.jobStagePillText}>
-                    {activeOrder.status === 'in_transit'
+                    {isReturning(activeOrder)
+                      ? 'RETURNING'
+                      : activeOrder.status === 'in_transit'
                       ? 'IN TRANSIT'
                       : activeOrder.status === 'picked_up'
                       ? 'PICKED UP'
@@ -1258,7 +1267,7 @@ export default function Home() {
                   {state.activeJobs.length > 1
                     ? `Job ${state.activeJobs.findIndex((j) => j.id === activeOrder.id) + 1}/${state.activeJobs.length} · `
                     : ''}
-                  {activeOrder.status === 'assigned'
+                  {activeOrder.status === 'assigned' || isReturning(activeOrder)
                     ? `To: ${pickupNodeName}`
                     : `To: ${recipientName || dropoffAddress}`}
                 </Text>
@@ -1312,7 +1321,9 @@ export default function Home() {
                   >
                     <View style={styles.pulseDotInner} />
                     <Text style={styles.jobStagePillText}>
-                      {activeOrder.status === 'in_transit'
+                      {isReturning(activeOrder)
+                        ? 'RETURNING TO SENDER'
+                        : activeOrder.status === 'in_transit'
                         ? 'IN TRANSIT'
                         : activeOrder.status === 'picked_up'
                         ? 'PACKAGE PICKED UP'
@@ -1589,7 +1600,7 @@ export default function Home() {
         onRequestClose={() => setCancelModalVisible(false)}
       >
         <Pressable style={styles.modalOverlay} onPress={() => setCancelModalVisible(false)}>
-          <Pressable style={styles.cancelSheet} onPress={(e) => e.stopPropagation()}>
+          <Pressable style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]} onPress={(e) => e.stopPropagation()}>
             <View style={styles.cancelHeader}>
               <View style={styles.cancelIconWrap}>
                 <Ionicons name="warning" size={20} color="#EF4444" />
@@ -1829,7 +1840,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    bottom: TAB_BAR_CLEARANCE + 10,
     zIndex: 35,
     alignItems: 'center',
   },

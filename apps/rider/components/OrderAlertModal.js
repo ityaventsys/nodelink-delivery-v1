@@ -14,7 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo, formatNaira, getOrderMoney } from '../lib/payments';
+import { formatKobo, formatNaira, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
 import {
   formatOrderRef,
@@ -528,11 +528,18 @@ export function OrderAlertModal() {
           {/* Payment: COD shows the full amount to collect and how it splits */}
           {isCash ? (
             <CashBreakdown order={assignedOrder} style={{ marginBottom: spacing.xs }} />
-          ) : (
+          ) : isPaymentKnown(assignedOrder) ? (
             <View style={[styles.paymentMethodRow, styles.paymentMethodOnline]}>
               <Ionicons name="card-outline" size={14} color="#0369A1" />
               <Text style={[styles.paymentMethodText, { color: '#0369A1' }]}>
-                Prepaid Online • No Cash Collection
+                Card Payment • No Cash Collection
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.paymentMethodRow, styles.paymentMethodUnknown]}>
+              <Ionicons name="help-circle-outline" size={14} color="#475569" />
+              <Text style={[styles.paymentMethodText, { color: '#475569' }]}>
+                Cash or card: shown on the job once accepted
               </Text>
             </View>
           )}
@@ -550,11 +557,18 @@ export function OrderAlertModal() {
                   <Text style={styles.ratingBadgeText}>{customerRating}</Text>
                 </View>
               </View>
-              <Text style={styles.customerName}>
-                {assignedOrder.customer_name || assignedOrder.sender_name || 'Service Node Merchant'}
+              <Text style={styles.customerName} numberOfLines={1}>
+                {assignedOrder.sender_display_name ||
+                  assignedOrder.sender_display_phone ||
+                  'Sender details not provided'}
               </Text>
-              <Text style={styles.customerNote} numberOfLines={1}>
-                📍 {assignedOrder.customer_address || assignedOrder.pickup_instructions || 'Inside Service Node • Locate stall/shop'}
+              {assignedOrder.sender_display_name && assignedOrder.sender_display_phone ? (
+                <Text style={styles.customerNote} numberOfLines={1}>
+                  📞 {assignedOrder.sender_display_phone}
+                </Text>
+              ) : null}
+              <Text style={styles.customerNote} numberOfLines={2}>
+                📍 {assignedOrder.pickup_label || assignedOrder.customer_address || 'Inside the service node'}
               </Text>
             </View>
           </View>
@@ -820,6 +834,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0F9FF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
+  },
+  paymentMethodUnknown: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   paymentMethodText: {
     fontSize: 11.5,

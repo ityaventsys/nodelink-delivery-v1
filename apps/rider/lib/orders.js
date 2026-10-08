@@ -40,7 +40,8 @@ export const ORDER_COLUMNS =
   'modifiers_kobo, delivery_pin_generated_at, delivery_pin_verified_at, ' +
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
-  'vehicle_type, created_by_agent_id, sender_verification_id';
+  'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
+  'return_status, return_settlement, customer_paid_at';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -118,6 +119,10 @@ export function compactOrderForCache(norm) {
     delivery_option: norm.delivery_option,
     price_boost_kobo: norm.price_boost_kobo,
     matching_mode: norm.matching_mode,
+    return_status: norm.return_status,
+    rider_arrived_at: norm.rider_arrived_at,
+    payment_method: norm.payment_method,
+    customer_paid_at: norm.customer_paid_at,
   };
 }
 
@@ -216,6 +221,23 @@ export function normalizeOrder(row) {
   const paymentMethod =
     row.payment_method ||
     (row.payment_mode === 'cash' || row.payment_mode === 'pod' ? 'cash' : 'online');
+  // rider_available_orders() doesn't return payment_method, so the 'online'
+  // above can be a guess. Screens must not tell a rider "no cash collection"
+  // on a guess — see isPaymentKnown() in lib/payments.js.
+  const paymentKnown = row.payment_known ?? Boolean(row.payment_method || row.payment_mode);
+
+  // Who the rider meets at pickup: the named pickup contact when the customer
+  // gave one (send-from-elsewhere), otherwise the customer. Null when the
+  // server sent neither, unlike customer_name/sender_name which carry a
+  // placeholder. A row that has been through here before keeps what it had,
+  // since its sender_name is by then the placeholder.
+  const alreadyNormalized = row.sender_display_name !== undefined;
+  const senderDisplayName = alreadyNormalized
+    ? row.sender_display_name
+    : row.sender_name || row.customer_name || row.customer?.full_name || row.customer?.name || null;
+  const senderDisplayPhone = alreadyNormalized
+    ? row.sender_display_phone
+    : row.sender_phone || row.customer_phone || row.customer?.phone || null;
 
   const customerAddress =
     row.customer_address ||
@@ -268,7 +290,10 @@ export function normalizeOrder(row) {
     customer_address_lng: Number(row.customer_address_lng || row.address_lng || row.pickup_lng) || null,
     customer_rating: customerRating,
     payment_method: paymentMethod,
+    payment_known: paymentKnown,
     payment_mode: paymentMethod === 'cash' ? 'cod' : 'prepay', // compatibility mapping
+    sender_display_name: senderDisplayName,
+    sender_display_phone: senderDisplayPhone,
     pickup_instructions: pickupInstructions,
     pickup_node_id: row.pickup_node_id,
     pickup_node_name: pickupNodeName,
@@ -341,7 +366,7 @@ export async function fetchAvailableOrders(nodeId) {
 
 /**
  * Fetches trip history with outcome states via RPC 'rider_order_history'.
- * Outcomes: 'completed' | 'declined' | 'ignored', plus 'declined_customer_pick'
+ * Outcomes: 'completed' | 'returned' | 'declined' | 'ignored', plus 'declined_customer_pick'
  * / 'ignored_customer_pick' — a customer's own pick the rider declined or let
  * expire (portal, 2026-09-26). Those carry no penalty.
  *
@@ -355,7 +380,7 @@ export async function fetchAvailableOrders(nodeId) {
  *   dropoff_zone: string|null,
  *   delivery_option: string,
  *   price_kobo: number,
- *   outcome: 'completed'|'declined'|'ignored'|'declined_customer_pick'|'ignored_customer_pick',
+ *   outcome: 'completed'|'returned'|'declined'|'ignored'|'declined_customer_pick'|'ignored_customer_pick',
  *   occurred_at: string
  * }>>}
  */
@@ -371,6 +396,8 @@ export async function fetchRiderOrderHistory({ from, to } = {}) {
       return data.map((row) => {
         const outcome = (row.outcome || 'completed').toLowerCase();
         const isCompleted = outcome === 'completed';
+        // 'returned' (portal 0094): the package went back to the sender.
+        const closedStatus = isCompleted ? 'delivered' : outcome === 'returned' ? 'returned' : 'cancelled';
         return {
           order_id: row.order_id,
           reference: row.reference || formatOrderRef(row.order_id),
@@ -379,8 +406,8 @@ export async function fetchRiderOrderHistory({ from, to } = {}) {
           delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
           price_kobo: Number(row.price_kobo) || 0,
           outcome,
-          order_status: isCompleted ? 'delivered' : 'cancelled',
-          status: isCompleted ? 'delivered' : 'cancelled',
+          order_status: closedStatus,
+          status: closedStatus,
           delivered_at: row.occurred_at || row.created_at || new Date().toISOString(),
           occurred_at: row.occurred_at || row.created_at || new Date().toISOString(),
         };
@@ -441,6 +468,43 @@ const ACTIVE_ORDERS_CACHE_KEY = 'nodelink_active_orders_cache_v1';
  * @returns {Promise<Array>} [] when the rider holds nothing (confirmed by the
  *   server). Falls back to a direct query, then a local cache, when offline.
  */
+// rider_available_orders returns a fixed column list that predates returns
+// (portal 0094) and card payments (0096), so the return state, pickup-arrival
+// stamp and whether the customer has paid are read from `orders` and merged
+// in. Best-effort: on failure the rows go through as-is.
+async function withReturnState(rows) {
+  const ids = (rows || []).map((o) => o.order_id || o.id).filter(Boolean);
+  if (ids.length === 0) return rows;
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at')
+      .in('id', ids);
+    if (error || !Array.isArray(data)) return rows;
+    const byId = new Map(data.map((r) => [r.id, r]));
+    return rows.map((o) => {
+      const extra = byId.get(o.order_id || o.id);
+      return extra
+        ? {
+            ...o,
+            return_status: extra.return_status ?? null,
+            status_reason: extra.status_reason ?? o.status_reason ?? null,
+            rider_arrived_at: extra.rider_arrived_at ?? null,
+            payment_method: extra.payment_method ?? o.payment_method,
+            payment_known: extra.payment_method ? true : o.payment_known,
+            // Normalised rows carry payment_mode too; keep it in step.
+            ...(extra.payment_method && o.payment_mode
+              ? { payment_mode: extra.payment_method === 'cash' ? 'cod' : 'prepay' }
+              : null),
+            customer_paid_at: extra.customer_paid_at ?? null,
+          }
+        : o;
+    });
+  } catch (_) {
+    return rows;
+  }
+}
+
 export async function fetchActiveOrdersForRider(riderId) {
   if (!riderId) return [];
 
@@ -466,8 +530,8 @@ export async function fetchActiveOrdersForRider(riderId) {
   try {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (!error && Array.isArray(data)) {
-      const list = data
-        .filter((o) => o.assigned_rider_id === riderId && isActiveJobStatus(o))
+      const held = data.filter((o) => o.assigned_rider_id === riderId && isActiveJobStatus(o));
+      const list = (await withReturnState(held))
         .map(normalizeOrder)
         .filter(Boolean)
         .sort(byAccepted);
@@ -522,7 +586,11 @@ export async function fetchRiderJobsAndOffers(riderId) {
   try {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (error || !Array.isArray(data)) return null;
-    const mine = data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean);
+    // Offers are enriched too: the offer alert shows whether the job is cash,
+    // and the RPC alone can't say.
+    const mine = await withReturnState(
+      data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean)
+    );
     return {
       jobs: mine.filter(isActiveJobStatus),
       offers: mine
@@ -557,6 +625,11 @@ export function toAcceptError(error) {
     err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
     err.code = 'RIDER_BLOCKED';
     err.hint = error.hint;
+  } else if (error?.hint === 'night_closed') {
+    // Closed hours (portal 0106): not a decline, the job can be accepted
+    // again when NodeLink reopens. The server's message gives the times.
+    err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
+    err.code = 'NIGHT_CLOSED';
   } else if (raw.includes('maximum number of jobs in progress')) {
     err = new Error('You already have the maximum of 3 jobs. Finish one before accepting another.');
     err.code = 'BATCH_FULL';
@@ -575,7 +648,8 @@ export function toAcceptError(error) {
     err = new Error('The customer is choosing their own rider for this order.');
     err.code = 'CUSTOMER_CHOOSING';
   } else {
-    err = new Error(raw);
+    // Any other refusal is written for the rider; drop the function-name prefix.
+    err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
   }
   return err;
 }
@@ -612,7 +686,7 @@ export async function acceptOrder(orderId) {
 }
 
 /**
- * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id)'.
+ * Rejects an assigned order via portal RPC 'rider_reject_order(p_order_id, p_reason)'.
  * Records the rejection into order_rider_rejections, resets status to 'created',
  * clears assigned_rider_id, and triggers portal re-match without touching rider presence.
  *
@@ -628,11 +702,13 @@ export function isCustomerPickOutcome(outcome) {
 export async function rejectOrder(orderId, reason = 'Declined delivery offer') {
   if (!orderId) throw new Error('Order ID is required.');
 
-  // 1. Call portal RPC
+  // 1. Call portal RPC. The reason is optional for an offer (portal 0094).
   try {
-    await supabase.rpc('rider_reject_order', {
+    const { error } = await supabase.rpc('rider_reject_order', {
       p_order_id: orderId,
+      p_reason: reason || null,
     });
+    if (error) console.warn('[Orders] rejectOrder RPC:', error.message);
   } catch (err) {
     console.warn('[Orders] rejectOrder RPC fallback:', err?.message);
   }
@@ -697,8 +773,11 @@ export async function startTrip(orderId) {
 }
 
 /**
- * Cancels an already accepted order if the customer is unreachable, wasting time,
- * or the package cannot be delivered. Releases the order back to the node queue.
+ * Hands an accepted order back before pickup via 'rider_reject_order'
+ * (portal 0094). Only works while the order is still `assigned`:
+ *  - before the rider has arrived at the pickup it is recorded as a strike;
+ *  - after arriving it is a release with no strike, and the reason is required.
+ * Once picked up an order can't be cancelled, only returned (lib/returns.js).
  *
  * @param {string} orderId
  * @param {string} reason
@@ -707,31 +786,30 @@ export async function startTrip(orderId) {
 export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider') {
   if (!orderId) throw new Error('Order ID is required.');
 
-  const sess = await ensureRiderSession().catch(() => null);
-  const riderId = sess?.riderId;
+  await ensureRiderSession().catch(() => {});
 
-  // 1. Execute cancellation via backend server action (bypasses RLS, unassigns reliably)
-  await callOrderServerAction({
-    action: 'cancel_order',
-    order_id: orderId,
-    reason,
-    rider_id: riderId,
+  const { error } = await supabase.rpc('rider_reject_order', {
+    p_order_id: orderId,
+    p_reason: reason,
   });
+  if (error) {
+    if (error.hint === 'reason_required') {
+      throw new Error('Say why you are cancelling at the pickup.');
+    }
+    if (/not currently offered to you/i.test(error.message || '')) {
+      throw new Error('This order can no longer be cancelled. Once the package is picked up it can only be returned to the sender.');
+    }
+    throw new Error(error.message || 'Could not cancel order.');
+  }
 
-  // 2. Also release it through the RPC (direct table updates were dropped with
-  //    the old open policies — portal 0035 — and matched no rows).
-  try {
-    await supabase.rpc('rider_reject_order', { p_order_id: orderId });
-  } catch (_) {}
-
-  // 3. Record to local cancelled list for Trips history
+  // Record to local cancelled list for Trips history
   await recordDeclinedOrCancelledTrip({
     order_id: orderId,
     type: 'cancelled',
     reason,
   });
 
-  // 4. Immediately drop just this job from rider state (others in the batch stay)
+  // Immediately drop just this job from rider state (others in the batch stay)
   removeJob(orderId);
   try {
     const SecureStore = await import('expo-secure-store');
@@ -767,6 +845,10 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
   });
 
   if (error) {
+    // A card trip must be paid before pickup (portal 0096).
+    if (error.hint === 'payment_required') {
+      throw new Error("The customer hasn't paid yet. Ask them to pay in the app or switch to cash.");
+    }
     console.error('[Orders] rider_mark_picked_up RPC error:', error);
     throw new Error(error.message || 'Could not mark order as picked up.');
   }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, Modal } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import LogoMark from '../../components/LogoMark';
@@ -13,6 +13,7 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import PendingOrderCard from '../../components/PendingOrderCard';
 
 export default function HomeScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { patch } = useOrderDraft();
   const [fleetModalVisible, setFleetModalVisible] = useState(false);
@@ -162,7 +163,7 @@ export default function HomeScreen() {
           onPress={() => setFleetModalVisible(false)}
         >
           <Pressable
-            style={styles.modalSheet}
+            style={[styles.modalSheet, { paddingBottom: 36 + insets.bottom }]}
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.modalDragHandle} />

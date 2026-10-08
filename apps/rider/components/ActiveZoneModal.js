@@ -9,8 +9,6 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -31,6 +29,7 @@ import {
   reverseGeocodeZone,
 } from '../lib/placesProxy';
 import { requestForegroundLocation } from '../lib/location';
+import KeyboardAvoider from './KeyboardAvoider';
 
 export function ActiveZoneModal({ visible, onClose }) {
   const [currentZone, setCurrentZone] = useState(null);
@@ -227,10 +226,7 @@ export function ActiveZoneModal({ visible, onClose }) {
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
+      <KeyboardAvoider style={styles.overlay}>
         <Pressable style={styles.backdrop} onPress={onClose} />
         <View style={styles.sheet}>
           {/* Header */}
@@ -455,7 +451,7 @@ export function ActiveZoneModal({ visible, onClose }) {
             </>
           )}
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Modal>
   );
 }

@@ -2,7 +2,7 @@
   "expo": {
     "name": "NodeLink Rider",
     "slug": "nodelink-rider",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-rider",
@@ -27,14 +27,9 @@
       "package": "ng.nodelink.rider",
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "resize",
-      "config": {
-        "googleMaps": {
-          "apiKey": "AIzaSyDWx3XwrvEF6dGIOhW8ksTrWwxKlm46EIw"
-        }
-      },
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#172033"
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
@@ -81,7 +76,7 @@
       [
         "expo-notifications",
         {
-          "icon": "./assets/riderappicon.png",
+          "icon": "./assets/notification-icon.png",
           "color": "#111827",
           "sounds": ["./assets/sounds/order_alert.wav", "./assets/sounds/arrival_chime.wav"]
         }

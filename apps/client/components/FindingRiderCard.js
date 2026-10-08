@@ -9,6 +9,7 @@ import {
   setPriceBoost,
   switchToManualMatching,
 } from '../lib/riderChoice';
+import { useOpeningHours, formatOpeningTime } from '../lib/openingHours';
 
 const naira = (kobo) => '₦' + Math.round((Number(kobo) || 0) / 100).toLocaleString('en-NG');
 
@@ -33,6 +34,9 @@ function attemptLabel(lastAttemptAt, now) {
  * Two ways to speed things up (portal 0091), both until a rider accepts:
  * raise the extra for the rider, or switch to choosing a rider yourself.
  * `onOrderPatch(row)` hands the server's updated order back to the screen.
+ *
+ * In the closed hours (portal 0106/0107) nobody can accept the order, so the
+ * card says when it will be offered again instead of looking busy.
  */
 export default function FindingRiderCard({
   order,
@@ -53,6 +57,10 @@ export default function FindingRiderCard({
   const capKobo = maxExtraKobo(quoteKobo);
   const isCash = order?.payment_method === 'cash';
   const showExtra = canRaiseExtra(order);
+  // Standard is never closed.
+  const hours = useOpeningHours(order?.delivery_option !== 'STANDARD');
+  const closed = hours?.closedNow === true;
+  const reopensAt = formatOpeningTime(hours?.reopensAt);
 
   async function raiseExtra(nextKobo) {
     setBusy('extra');
@@ -141,19 +149,30 @@ export default function FindingRiderCard({
           />
         ))}
         <View style={styles.core}>
-          <Ionicons name="bicycle" size={22} color="#FFFFFF" />
+          <Ionicons name={closed ? 'moon' : 'bicycle'} size={22} color="#FFFFFF" />
         </View>
       </View>
 
       <Text style={styles.title}>
-        {riderLapsed ? 'Finding you another rider' : 'Finding you a rider'}
+        {closed
+          ? 'We’re closed for the night'
+          : riderLapsed
+            ? 'Finding you another rider'
+            : 'Finding you a rider'}
       </Text>
       <Text style={styles.body}>
-        {riderLapsed
+        {closed
+          ? `No rider accepted your order before we closed. ${
+              reopensAt
+                ? `It will be offered to riders again at ${reopensAt}.`
+                : 'It will be offered to riders again when we reopen.'
+            } You can cancel it before then if you no longer need it.`
+          : riderLapsed
           ? "The rider we offered your order to didn't take it. We're offering it to the next available rider — you don't need to do anything."
           : "We're offering your order to riders at the pickup point. You'll be notified as soon as one accepts."}
       </Text>
 
+      {closed ? null : (
       <View style={styles.statusRow}>
         {searching ? (
           <ActivityIndicator size="small" color={colors.green} />
@@ -164,8 +183,9 @@ export default function FindingRiderCard({
           {searching ? 'Searching…' : attemptLabel(lastAttemptAt, now)}
         </Text>
       </View>
+      )}
 
-      {onRetry ? (
+      {onRetry && !closed ? (
         <Pressable
           style={({ pressed }) => [styles.retryBtn, pressed && styles.retryBtnPressed]}
           onPress={onRetry}
@@ -178,7 +198,7 @@ export default function FindingRiderCard({
         </Pressable>
       ) : null}
 
-      {order && onOrderPatch ? (
+      {order && onOrderPatch && !closed ? (
         <View style={styles.options}>
           <Text style={styles.optionsTitle}>Want it picked up sooner?</Text>
 

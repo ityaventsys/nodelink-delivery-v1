@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo, getOrderMoney } from '../lib/payments';
+import { formatKobo, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
 import { formatOrderRef } from '../lib/orders';
 
@@ -30,6 +30,7 @@ export function JobCard({
   showClaim = true,
   onOpen,
   claiming = false,
+  closedUntil = null,
 }) {
   const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   if (!order) return null;
@@ -195,11 +196,18 @@ export function JobCard({
       {/* Payment: COD shows the full amount to collect and how it splits */}
       {isCash ? (
         <CashBreakdown order={order} />
-      ) : (
+      ) : isPaymentKnown(order) ? (
         <View style={[styles.paymentBadge, styles.paymentOnline]}>
           <Ionicons name="card-outline" size={13} color="#0369A1" />
           <Text style={[styles.paymentText, { color: '#0369A1' }]}>
-            Prepaid Online • No cash collection
+            Card payment • No cash collection
+          </Text>
+        </View>
+      ) : (
+        <View style={[styles.paymentBadge, styles.paymentUnknown]}>
+          <Ionicons name="help-circle-outline" size={13} color="#475569" />
+          <Text style={[styles.paymentText, { color: '#475569' }]}>
+            Cash or card: shown on the job once accepted
           </Text>
         </View>
       )}
@@ -318,6 +326,13 @@ export function JobCard({
       </View>
 
       {/* Action CTA */}
+      {/* A courtesy mark only: the button stays live and the server decides. */}
+      {showClaim && onClaim && closedUntil ? (
+        <View style={styles.closedNotice}>
+          <Ionicons name="moon-outline" size={15} color="#475569" />
+          <Text style={styles.closedNoticeText}>{closedUntil}</Text>
+        </View>
+      ) : null}
       {showClaim && onClaim ? (
         <Button
           onPress={handleClaimPress}
@@ -458,6 +473,17 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   missedBadgeText: { color: '#B91C1C', fontSize: 10, fontWeight: '800' },
+  closedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 10,
+  },
+  closedNoticeText: { color: '#475569', fontSize: 12, fontWeight: '700', flex: 1 },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -509,6 +535,9 @@ const styles = StyleSheet.create({
   },
   paymentOnline: {
     backgroundColor: '#F0F9FF',
+  },
+  paymentUnknown: {
+    backgroundColor: '#F8FAFC',
   },
   paymentText: {
     fontSize: 11,

@@ -8,11 +8,9 @@ import {
   Pressable,
   Modal,
   TextInput,
-  KeyboardAvoidingView,
-  Platform,
   Alert,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -20,6 +18,7 @@ import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { DisciplineBlockCard, appealStatusText } from '../components/DisciplineCard';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 import {
   useDiscipline,
   refreshDiscipline,
@@ -146,6 +145,7 @@ function SanctionRow({ sanction, expanded, onToggle, onAppeal }) {
 }
 
 export default function DisciplineScreen() {
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams();
   const { data, loaded } = useDiscipline();
   const [refreshing, setRefreshing] = useState(false);
@@ -270,11 +270,8 @@ export default function DisciplineScreen() {
         animationType="slide"
         onRequestClose={() => !submitting && setAppealTarget(null)}
       >
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.sheet}>
+        <KeyboardAvoider style={styles.modalOverlay}>
+          <View style={[styles.sheet, { paddingBottom: 32 + insets.bottom }]}>
             <Text style={styles.sheetTitle}>Appeal</Text>
             <Text style={styles.sheetSub}>
               {appealTarget?.offence_title || 'Sanction'} · {stepText(appealTarget?.step)}
@@ -322,7 +319,7 @@ export default function DisciplineScreen() {
               </Button>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardAvoider>
       </Modal>
     </SafeAreaView>
   );

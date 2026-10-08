@@ -1,5 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from './supabaseClient';
 import { createSupportTicket } from './tickets';
 import { session } from './session';
@@ -62,6 +62,16 @@ export function isCashOrder(order) {
     order?.payment_mode === 'cod' ||
     order?.payment_mode === 'pod'
   );
+}
+
+/**
+ * False only when the payment method shown on an order is a default rather
+ * than something the server said (lib/orders.js normalizeOrder). Orders from
+ * other sources (trip history, the offline cache) don't carry the flag and
+ * count as known.
+ */
+export function isPaymentKnown(order) {
+  return order?.payment_known !== false;
 }
 
 /**

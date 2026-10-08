@@ -37,10 +37,9 @@ async function fetchOsrmRoute(origin, destination) {
  * Fetches driving route coordinates between origin and destination
  * @param {{ latitude: number, longitude: number }} origin
  * @param {{ latitude: number, longitude: number }} destination
- * @param {string} [apiKey]
  * @returns {Promise<{ coordinates: Array<{ latitude: number, longitude: number }>, distanceKm: string|null, durationMins: number|null }>}
  */
-export async function getDirectionsRoute(origin, destination, apiKey) {
+export async function getDirectionsRoute(origin, destination) {
   if (!origin || !destination) {
     return { coordinates: [], distanceKm: null, durationMins: null };
   }

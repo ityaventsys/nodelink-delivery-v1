@@ -20,7 +20,7 @@ import { Card } from '../../components/Card';
 import { EmptyState } from '../../components/EmptyState';
 import { JobsSearching } from '../../components/JobsSearching';
 import { JobCardSkeleton } from '../../components/Skeleton';
-import { TAB_BAR_CLEARANCE } from '../../components/FloatingTabBar';
+import { useTabBarClearance } from '../../components/FloatingTabBar';
 import {
   getState,
   subscribe,
@@ -39,8 +39,10 @@ import { session } from '../../lib/session';
 import { getRiderDebtStatus } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
 import { showBlockedIfDisciplined } from '../../lib/disciplineNav';
+import { useOpeningHours, formatOpeningTime } from '../../lib/openingHours';
 
 export default function JobsScreen() {
+  const tabBarClearance = useTabBarClearance();
   const [state, setState] = useState(getState());
   const [riderSession, setRiderSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -53,6 +55,17 @@ export default function JobsScreen() {
 
   const [activeZone, setActiveZoneState] = useState(null);
   const [zoneModalVisible, setZoneModalVisible] = useState(false);
+
+  // Closed hours (portal 0106/0107): jobs left over at closing stay listed but
+  // can't be accepted until the server reopens. Standard is never closed.
+  const hours = useOpeningHours();
+  const reopensAt = formatOpeningTime(hours?.reopensAt);
+  const closedLabel =
+    hours?.closedNow === true
+      ? reopensAt
+        ? `Closed for the night. You can accept this job from ${reopensAt}.`
+        : 'Closed for the night. You can accept this job when NodeLink reopens.'
+      : null;
 
   const currentNode = state.currentNode;
   const activeOrder = state.activeOrder;
@@ -188,7 +201,7 @@ export default function JobsScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: tabBarClearance + spacing.lg }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.green} />
@@ -321,6 +334,7 @@ export default function JobsScreen() {
                 order={order}
                 onClaim={handleClaim}
                 claiming={claimingId === order.id}
+                closedUntil={order.delivery_option === 'STANDARD' ? null : closedLabel}
                 showClaim
               />
             ))}
@@ -335,7 +349,7 @@ export default function JobsScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   container: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: TAB_BAR_CLEARANCE + spacing.lg },
+  content: { padding: spacing.lg },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

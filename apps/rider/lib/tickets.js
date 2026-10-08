@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { ensureRiderSession } from './authSession';
 
 export const TICKET_CATEGORIES = [

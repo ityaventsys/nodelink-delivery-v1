@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabaseClient';
 import { session } from './session';
-import { ensureRiderSession } from './authSession';
+import { ensureRiderSession, onSignOut } from './authSession';
 
 // Rider discipline (portal migration 0088 — spec in the portal repo,
 // supabase/docs/2026-10-03_rider_discipline_spec_for_mobile.md).
@@ -228,6 +228,8 @@ export function resetDiscipline() {
   loadedRiderId = null;
   setState({ data: null, clockOffsetMs: 0, loaded: false });
 }
+
+onSignOut(resetDiscipline);
 
 export function dismissWarning(sanctionId) {
   if (!sanctionId) return;

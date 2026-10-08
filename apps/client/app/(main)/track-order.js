@@ -19,7 +19,8 @@ import { colors, radius, elevation, typography } from '../../lib/theme';
 import { supabase } from '../../lib/supabaseClient';
 import { ORDER_COLUMNS } from '../../lib/orderColumns';
 import { getRoutePolyline } from '../../lib/placesProxy';
-import { cancelOrder, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
+import { cancelOrder, cancelNeedsReason, CANCELLABLE_ORDER_STATUSES } from '../../lib/orderCancel';
+import { useOrderDraft } from '../../lib/orderDraft';
 import { getRiderLocation, RIDER_LOCATION_POLL_MS } from '../../lib/riderLocation';
 import { updateReceiverPhone } from '../../lib/orderReceiverPhone';
 import { getOrderTrackingLink } from '../../lib/orderTracking';
@@ -35,6 +36,9 @@ import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
+import ReturnPanel from '../../components/ReturnPanel';
+import PaymentCard from '../../components/PaymentCard';
+import ReasonModal from '../../components/ReasonModal';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
 import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
 import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
@@ -122,7 +126,7 @@ const MILESTONE_META = {
 };
 
 export default function TrackOrderScreen() {
-  const { orderId: initialOrderId } = useLocalSearchParams();
+  const { orderId: initialOrderId, pay: payParam } = useLocalSearchParams();
   const router = useRouter();
   const { showToast } = useToast();
   const mapRef = useRef(null);
@@ -555,16 +559,16 @@ export default function TrackOrderScreen() {
   }, [selected?.id, selected?.status]);
 
   // Dynamic real-time remaining distance and minutes to arrive
+  // (During a return — portal 0094 — the rider is heading back to the pickup
+  // point, so that is what the distance is measured to.)
+  const isReturning = !!selected?.return_status;
+  const riderTargetLat = isReturning ? selected?.pickup_lat : selected?.dropoff_lat;
+  const riderTargetLng = isReturning ? selected?.pickup_lng : selected?.dropoff_lng;
   const remainingDropoffKm = useMemo(() => {
-    if (!riderLocation?.lat || !selected?.dropoff_lat) return null;
-    const d = getHaversineDistanceKm(
-      riderLocation.lat,
-      riderLocation.lng,
-      selected.dropoff_lat,
-      selected.dropoff_lng
-    );
+    if (!riderLocation?.lat || riderTargetLat == null) return null;
+    const d = getHaversineDistanceKm(riderLocation.lat, riderLocation.lng, riderTargetLat, riderTargetLng);
     return d != null ? Number((d * 1.25).toFixed(1)) : null;
-  }, [riderLocation?.lat, riderLocation?.lng, selected?.dropoff_lat, selected?.dropoff_lng]);
+  }, [riderLocation?.lat, riderLocation?.lng, riderTargetLat, riderTargetLng]);
 
   const liveMinutesLeft = useMemo(() => {
     if (remainingDropoffKm == null) return null;
@@ -584,6 +588,8 @@ export default function TrackOrderScreen() {
 
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
+  // A return keeps the order `in_transit`, so the pill says what is really happening.
+  const statusLabel = isReturning ? 'Being returned' : ORDER_STATUS_LABELS[status] || status;
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
 
   // Tracking link stays offered from creation until 7 days after the order
@@ -727,40 +733,50 @@ export default function TrackOrderScreen() {
     };
   }, [photoPath]);
 
-  // Customer self-cancel (portal migration 0050, customer_cancel_order) —
-  // only offered while the order is `created`/`assigned`, i.e. before the
-  // rider has physically picked up. The RPC enforces this server-side too;
+  // Customer self-cancel (customer_cancel_order, rules from portal 0094) —
+  // offered until the rider starts the trip. Once a rider has accepted, or
+  // has picked up, a reason is required; from `in_transit` on the order can
+  // only be delivered or returned. The RPC enforces all of this server-side;
   // hiding the button once it can't succeed just avoids a pointless error.
+  const [cancelTarget, setCancelTarget] = useState(null); // the order being cancelled
   const [cancellingId, setCancellingId] = useState(null);
   const [cancelError, setCancelError] = useState(null);
 
-  function confirmCancelOrder(orderId) {
-    Alert.alert(
-      'Cancel this order?',
-      "Your rider will be unassigned and this can't be undone.",
-      [
-        { text: 'Keep order', style: 'cancel' },
-        {
-          text: 'Cancel order',
-          style: 'destructive',
-          onPress: async () => {
-            setCancellingId(orderId);
-            setCancelError(null);
-            const { ok, error } = await cancelOrder(orderId);
-            setCancellingId(null);
-            if (!ok) {
-              setCancelError(error);
-              return;
-            }
-            setOrders((prev) =>
-              prev.map((o) =>
-                o.id === orderId ? { ...o, status: 'cancelled', assigned_rider_id: null } : o
-              )
-            );
-          },
-        },
-      ]
-    );
+  async function submitCancelOrder(reason) {
+    const orderId = cancelTarget?.id;
+    if (!orderId) return;
+    setCancellingId(orderId);
+    setCancelError(null);
+    const { ok, error } = await cancelOrder(orderId, reason);
+    setCancellingId(null);
+    if (!ok) {
+      setCancelError(error);
+      return;
+    }
+    setCancelTarget(null);
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' } : o)));
+  }
+
+  // "Send again" on a returned order: the normal create-order flow, pre-filled
+  // from the old order so the customer can fix the address or receiver phone.
+  // confirm-price.js links the new order to this one (customer_link_reorder).
+  const { reset: resetDraft, patch: patchDraft } = useOrderDraft();
+  function sendAgain(order) {
+    resetDraft();
+    patchDraft({
+      orderMode: 'send',
+      vehicleType: order.vehicle_type || 'BIKE',
+      dropoffAddress: order.dropoff_label || '',
+      dropoffLat: order.dropoff_lat ?? null,
+      dropoffLng: order.dropoff_lng ?? null,
+      dropoffZone: order.dropoff_zone || null,
+      receiverPhone: order.receiver_phone || '',
+      packageType: order.package_type || '',
+      packageWeightKg: order.package_weight_kg != null ? String(order.package_weight_kg) : '',
+      packageDescription: order.package_description || '',
+      reorderOfOrderId: order.id,
+    });
+    router.push('/(main)/pickup');
   }
 
   // Receiver phone — editable any time before the order finishes (portal
@@ -964,7 +980,10 @@ export default function TrackOrderScreen() {
         style={[
           styles.sheetContainer,
           sheetMinimized ? styles.sheetContainerMin : { height: sheetHeightAnim },
-          { paddingBottom: Math.max(insets.bottom, 12) },
+          // The floating pill lifts clear of the system nav bar; the full sheet pads for it.
+          sheetMinimized
+            ? { bottom: insets.bottom + 12 }
+            : { paddingBottom: Math.max(insets.bottom, 12) },
         ]}
       >
       {sheetMinimized ? (
@@ -982,7 +1001,7 @@ export default function TrackOrderScreen() {
             <View style={styles.minimizedTopRow}>
               {selected ? (
                 <StatusPill
-                  label={ORDER_STATUS_LABELS[status] || status}
+                  label={statusLabel}
                   variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
                   pulse={!isTerminal && status !== 'delivered'}
                   size="sm"
@@ -992,7 +1011,7 @@ export default function TrackOrderScreen() {
             <Text style={styles.minimizedTitle} numberOfLines={1}>
               {selected
                 ? status === 'in_transit' && liveMinutesLeft
-                  ? `Arriving in ~${liveMinutesLeft} mins${etaHedge}`
+                  ? `${isReturning ? 'Returning' : 'Arriving'} in ~${liveMinutesLeft} mins${etaHedge}`
                   : orderLabel(selected)
                 : loadingOrders
                   ? 'Loading orders…'
@@ -1049,7 +1068,7 @@ export default function TrackOrderScreen() {
               </Text>
               {selected ? (
                 <StatusPill
-                  label={ORDER_STATUS_LABELS[status] || status}
+                  label={statusLabel}
                   variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
                   pulse={!isTerminal && status !== 'delivered'}
                   size="sm"
@@ -1103,6 +1122,16 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
+        {selected ? (
+          <ReturnPanel
+            order={selected}
+            onChanged={(changes) =>
+              setOrders((prev) => prev.map((o) => (o.id === selected.id ? { ...o, ...changes } : o)))
+            }
+            onSendAgain={sendAgain}
+          />
+        ) : null}
+
         {riderAtPickup ? (
           <View style={styles.arrivedBanner}>
             <View style={styles.arrivedIconWrap}>
@@ -1118,7 +1147,7 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
-        {selected?.payment_method === 'cash' && !isTerminal ? (
+        {selected?.payment_method === 'cash' && !isTerminal && !isReturning ? (
           <View style={styles.codBanner}>
             <View style={styles.codIconWrap}>
               <Ionicons name="cash-outline" size={18} color="#B45309" />
@@ -1132,6 +1161,17 @@ export default function TrackOrderScreen() {
               </Text>
             </View>
           </View>
+        ) : null}
+
+        {/* Card or cash, the Pay button, and refund status (portal 0096) */}
+        {selected && !isReturning && status !== 'returned' ? (
+          <PaymentCard
+            order={selected}
+            autoPay={payParam === '1' && selected.id === initialOrderId}
+            onChanged={(changes) =>
+              setOrders((prev) => prev.map((o) => (o.id === selected.id ? { ...o, ...changes } : o)))
+            }
+          />
         ) : null}
 
         {loadingOrders && orders.length === 0 ? (
@@ -1236,7 +1276,8 @@ export default function TrackOrderScreen() {
               <View style={styles.liveEtaBanner}>
                 <View style={styles.liveEtaDot} />
                 <Text style={styles.liveEtaText}>
-                  Courier is en route • {liveMinutesLeft ? `~${liveMinutesLeft} mins away${etaHedge}` : ''}
+                  {isReturning ? 'Courier is bringing your package back' : 'Courier is en route'} •{' '}
+                  {liveMinutesLeft ? `~${liveMinutesLeft} mins away${etaHedge}` : ''}
                   {remainingDropoffKm ? ` (${remainingDropoffKm} km)` : ''}
                   {batchNote ? `\n${batchNote}` : ''}
                 </Text>
@@ -1274,12 +1315,15 @@ export default function TrackOrderScreen() {
           </View>
         ) : null}
 
-        {/* Customer self-cancel — before pickup only */}
+        {/* Customer self-cancel — until the rider starts the trip */}
         {selected && CANCELLABLE_ORDER_STATUSES.includes(selected.status) ? (
           <View style={{ marginBottom: 14 }}>
             <Pressable
               style={styles.cancelBtn}
-              onPress={() => confirmCancelOrder(selected.id)}
+              onPress={() => {
+                setCancelError(null);
+                setCancelTarget(selected);
+              }}
               disabled={cancellingId === selected.id}
             >
               {cancellingId === selected.id ? (
@@ -1288,7 +1332,25 @@ export default function TrackOrderScreen() {
                 <Text style={styles.cancelBtnText}>Cancel order</Text>
               )}
             </Pressable>
-            {cancelError ? <Text style={styles.pinTextError}>{cancelError}</Text> : null}
+            <ReasonModal
+              visible={cancelTarget?.id === selected.id}
+              title="Cancel this order?"
+              message={
+                cancelNeedsReason(selected)
+                  ? selected.status === 'picked_up'
+                    ? "Your rider already has the package. Tell us why you are cancelling. This can't be undone."
+                    : "A rider has accepted this order. Tell us why you are cancelling. This can't be undone."
+                  : "This can't be undone."
+              }
+              placeholder="e.g. I no longer need to send it"
+              required={cancelNeedsReason(selected)}
+              confirmLabel="Cancel order"
+              cancelLabel="Keep order"
+              loading={cancellingId === selected.id}
+              error={cancelError}
+              onConfirm={submitCancelOrder}
+              onCancel={() => setCancelTarget(null)}
+            />
           </View>
         ) : null}
 
@@ -1305,7 +1367,7 @@ export default function TrackOrderScreen() {
               <Ionicons name="receipt-outline" size={16} color={colors.muted} />
               <Text style={styles.detailsHeaderTitle}>ORDER DETAILS</Text>
               <StatusPill
-                label={ORDER_STATUS_LABELS[status] || status}
+                label={statusLabel}
                 variant={status === 'delivered' ? 'green' : isTerminal ? 'orange' : 'green'}
                 pulse={!isTerminal && status !== 'delivered'}
                 size="sm"
@@ -1385,7 +1447,11 @@ export default function TrackOrderScreen() {
               <View style={styles.detailsRow}>
                 <Text style={styles.detailsLabel}>Payment</Text>
                 <Text style={styles.detailsValue}>
-                  {selected.payment_method === 'cash' ? 'Cash on delivery' : 'Paid online'}
+                  {selected.payment_method === 'cash'
+                    ? 'Cash on delivery'
+                    : selected.customer_paid_at
+                      ? 'Card, paid'
+                      : 'Card, not paid yet'}
                 </Text>
               </View>
 
@@ -1530,13 +1596,16 @@ export default function TrackOrderScreen() {
           <View style={styles.terminalCard}>
             <Ionicons name="information-circle" size={24} color={colors.orange} />
             <Text style={styles.terminalText}>{ORDER_STATUS_LABELS[status]}</Text>
+            {selected.status_reason ? (
+              <Text style={styles.terminalReason}>{selected.status_reason}</Text>
+            ) : null}
           </View>
         ) : selected ? (
           <View style={styles.timelineCard}>
             <View style={styles.timelineHeader}>
               <Text style={styles.timelineTitle}>TRIP PROGRESS</Text>
               <StatusPill
-                label={ORDER_STATUS_LABELS[status] || status}
+                label={statusLabel}
                 variant={status === 'delivered' ? 'green' : 'orange'}
                 pulse={status !== 'delivered'}
                 size="sm"
@@ -2401,6 +2470,7 @@ const styles = StyleSheet.create({
     ...elevation.sm,
   },
   terminalText: { color: colors.orange, fontSize: 16, fontWeight: '700' },
+  terminalReason: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   timelineCard: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,

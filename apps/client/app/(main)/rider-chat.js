@@ -33,7 +33,8 @@ export default function RiderChatScreen() {
   const isDeliveryDone =
     currentStatus === 'delivered' ||
     currentStatus === 'cancelled' ||
-    currentStatus === 'failed';
+    currentStatus === 'failed' ||
+    currentStatus === 'returned';
   const isClosed =
     closedParam === '1' ||
     closedParam === 'true' ||

@@ -1,4 +1,5 @@
 import { View, Text, Pressable, Modal, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, elevation, typography } from '../lib/theme';
 import { DELIVERY_OPTIONS } from '../lib/deliveryOptions';
 import Icon from './Icon';
@@ -13,10 +14,11 @@ import Icon from './Icon';
  * option it marks unavailable is shown disabled with the server's reason.
  */
 export default function DeliveryOptionSheet({ visible, selected, onSelect, onClose, availability }) {
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+        <Pressable style={[styles.sheet, { paddingBottom: 36 + insets.bottom }]} onPress={(e) => e.stopPropagation()}>
           <View style={styles.handle} />
           <View style={styles.header}>
             <View>

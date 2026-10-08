@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 import { NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
@@ -15,7 +17,35 @@ import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 const DEBOUNCE_MS = 350;
 
-const AVAILABLE_STATES = NIGERIA_STATES.filter((s) => s.name === 'FCT (Abuja)');
+// States NodeLink has service nodes in (search_service_nodes matches these names exactly).
+const SERVED_STATE_NAMES = ['FCT (Abuja)', 'Lagos'];
+const AVAILABLE_STATES = NIGERIA_STATES.filter((s) => SERVED_STATE_NAMES.includes(s.name));
+const LOCATE_TIMEOUT_MS = 4000;
+
+/**
+ * The served state closest to where the customer is now, or null when location
+ * is off or no fix comes back in time. Permission is requested once on Home
+ * (lib/permissions.js), so this only checks it and never prompts.
+ */
+async function nearestServedState() {
+  try {
+    const { status } = await Location.getForegroundPermissionsAsync();
+    if (status !== 'granted') return null;
+    const position =
+      (await Location.getLastKnownPositionAsync()) ||
+      (await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Low }),
+        new Promise((resolve) => setTimeout(() => resolve(null), LOCATE_TIMEOUT_MS)),
+      ]));
+    if (!position) return null;
+    const { latitude, longitude } = position.coords;
+    // States are hundreds of km apart, so a flat lat/lng comparison is enough.
+    const gap = (state) => (state.lat - latitude) ** 2 + (state.lng - longitude) ** 2;
+    return AVAILABLE_STATES.reduce((best, state) => (gap(state) < gap(best) ? state : best));
+  } catch {
+    return null;
+  }
+}
 
 function ridersBadgeText(count) {
   if (count == null) return null;
@@ -49,10 +79,22 @@ export default function SendElsewhereScreen() {
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const debounceRef = useRef(null);
 
+  // Start on the state the customer is in, listed first; without a location fix
+  // nothing is preselected and they pick the state themselves.
+  const [states, setStates] = useState(AVAILABLE_STATES);
+  const userPickedStateRef = useRef(false);
+
   useEffect(() => {
-    if (AVAILABLE_STATES.length === 1) {
-      handleStateSelect(AVAILABLE_STATES[0]);
-    }
+    let cancelled = false;
+    (async () => {
+      const here = AVAILABLE_STATES.length === 1 ? AVAILABLE_STATES[0] : await nearestServedState();
+      if (cancelled || !here) return;
+      setStates([here, ...AVAILABLE_STATES.filter((s) => s.name !== here.name)]);
+      if (!userPickedStateRef.current) handleStateSelect(here);
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -102,7 +144,7 @@ export default function SendElsewhereScreen() {
     looksLikePhoneNumber(draft.senderPhone);
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: copy.title }} />
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
@@ -113,13 +155,16 @@ export default function SendElsewhereScreen() {
         {/* State Selector */}
         <Text style={styles.sectionLabel}>STATE</Text>
         <View style={styles.stateRow}>
-          {AVAILABLE_STATES.map((state) => {
+          {states.map((state) => {
             const isSelected = selectedState?.name === state.name;
             return (
               <Pressable
                 key={state.name}
                 style={[styles.statePill, isSelected && styles.statePillActive]}
-                onPress={() => handleStateSelect(state)}
+                onPress={() => {
+                  userPickedStateRef.current = true;
+                  handleStateSelect(state);
+                }}
               >
                 <Ionicons
                   name="location"
@@ -240,7 +285,7 @@ export default function SendElsewhereScreen() {
           router.push(cargoRedirectFor(option) || '/(main)/dropoff');
         }}
       />
-    </View>
+    </KeyboardAvoider>
   );
 }
 

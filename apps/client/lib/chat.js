@@ -287,8 +287,9 @@ export async function markRead(threadId) {
 }
 
 export function subscribeToThread(threadId, { onInsert, onUpdate }) {
+  // Unique topic per call — see the note in lib/riderChatUnread.js.
   return supabase
-    .channel(`chat:${threadId}`)
+    .channel(`chat:${threadId}:${Date.now()}`)
     .on(
       'postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'chat_messages', filter: `thread_id=eq.${threadId}` },

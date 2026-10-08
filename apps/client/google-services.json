@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "469658164463",
-    "project_id": "nodelink-f0680",
-    "storage_bucket": "nodelink-f0680.firebasestorage.app"
+    "project_number": "644960448788",
+    "project_id": "nodelink-e7612",
+    "storage_bucket": "nodelink-e7612.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:469658164463:android:4d32d9c6f7e74394f88f1a",
+        "mobilesdk_app_id": "1:644960448788:android:94c609e770a298d8545201",
         "android_client_info": {
           "package_name": "ng.nodelink.client"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyDUNWtwPHjqwvmXy6zeV8XQKo_rxLpDJAE"
+          "current_key": "AIzaSyDJOUwDH86xEwyB99Gdnetn9yLOPo6oh4I"
         }
       ],
       "services": {
@@ -26,7 +26,7 @@
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:469658164463:android:f6b64303bddeb356f88f1a",
+        "mobilesdk_app_id": "1:644960448788:android:03c2945b0dcc6bb1545201",
         "android_client_info": {
           "package_name": "ng.nodelink.rider"
         }
@@ -34,7 +34,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyDUNWtwPHjqwvmXy6zeV8XQKo_rxLpDJAE"
+          "current_key": "AIzaSyDJOUwDH86xEwyB99Gdnetn9yLOPo6oh4I"
         }
       ],
       "services": {

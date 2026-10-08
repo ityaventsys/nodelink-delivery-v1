@@ -588,6 +588,13 @@ export async function dismissOrderOfferNotification(orderId) {
 const isDisciplinePush = (data) =>
   typeof data?.type === 'string' && data.type.startsWith('discipline_');
 
+const CLOSED_ORDER_PUSH_TYPES = [
+  'order_cancelled',
+  'order_returned',
+  'order_return_claim_won',
+  'order_return_claim_lost',
+];
+
 export function setupNotificationListeners({
   onOrderTap,
   onTicketTap,
@@ -597,6 +604,7 @@ export function setupNotificationListeners({
   onReceiverPhoneUpdated,
   onDisciplineTap,
   onOfferTap,
+  onClosedOrderTap,
 } = {}) {
   // Ensure categories are registered
   setupNotificationCategories().catch(() => {});
@@ -675,6 +683,13 @@ export function setupNotificationListeners({
     // offer (portal 0089) — so Jobs is the right place either way.
     if (data.type === 'order_offer') {
       if (onOfferTap) onOfferTap(data.orderId || data.order_id);
+      return;
+    }
+
+    // The order behind these is closed (cancelled, returned, claim decided —
+    // portal 0094/0095), so there is no active job screen to open.
+    if (CLOSED_ORDER_PUSH_TYPES.includes(data.type)) {
+      if (onClosedOrderTap) onClosedOrderTap(data.type, data.orderId || data.order_id);
       return;
     }
 

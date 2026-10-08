@@ -4,8 +4,10 @@ import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { supabase } from '../../lib/supabaseClient';
 import { useToast } from '../../lib/toast';
 
@@ -17,6 +19,7 @@ const NIGERIA_WIDE_REGION = {
 };
 
 export default function EditBusinessAddressScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { showToast } = useToast();
   const mapRef = useRef(null);
@@ -135,7 +138,7 @@ export default function EditBusinessAddressScreen() {
   }
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: 'Business Address' }} />
       <MapView
         ref={mapRef}
@@ -148,7 +151,7 @@ export default function EditBusinessAddressScreen() {
         {pin ? <Marker coordinate={pin} pinColor={colors.green} /> : null}
       </MapView>
 
-      <View style={styles.sheet}>
+      <View style={[styles.sheet, { paddingBottom: 36 + insets.bottom }]}>
         <View style={styles.sheetHandle} />
         
         <Text style={styles.title}>Business Address</Text>
@@ -196,7 +199,7 @@ export default function EditBusinessAddressScreen() {
           />
         </View>
       </View>
-    </View>
+    </KeyboardAvoider>
   );
 }
 
