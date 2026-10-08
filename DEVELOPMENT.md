@@ -263,7 +263,7 @@ Client assets (`apps/client/assets/`):
 
 - `icon` → `./assets/icon.png`
 - `android.adaptiveIcon.foregroundImage` → `./assets/adaptive-icon-padded.png`
-- `android.adaptiveIcon.backgroundColor` → `#F5F5F5` (smoke white — the rider app uses `#000000`, which is how the two launcher icons are told apart)
+- `android.adaptiveIcon.backgroundColor` → `#F5F5F5` (smoke white — the rider app uses `#172033`, which is how the two launcher icons are told apart)
 - Splash is configured via the `expo-splash-screen` plugin entry in `plugins`, not a top-level `splash` key — that legacy key stopped reliably working on Android as of SDK 52 (Android 12's own splash system takes over). Plugin config: `{ image: "./assets/adaptive-icon-padded.png", imageWidth: 200, backgroundColor: "#FFFFFF" }` — **icon only, no text.**
 
 ### Splash screen — why it's icon-only natively, and where the tagline actually lives
@@ -757,6 +757,93 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   seeded a first-pass AR/on-device-ML approach was independently scoped and
   rejected as far too heavy an investment for this — see conversation
   history around 2026-09-13 if that comes up again.
+
+### Distance charge, opening hours and night rules (`apps/client/lib/routeDuration.js`, `lib/openingHours.js`, `dropoff.js`, `confirm-price.js`, `components/FindingRiderCard.js`, `components/ChooseRiderPanel.js`; rider `lib/openingHours.js`, `lib/orders.js`, `app/(main)/jobs.js`, `components/JobCard.js`) — 2026-10-08
+
+Four portal notes, all live on production since 2026-10-08, copied into
+`supabase/`:
+1. `PORTAL_NOTE_distance_charge_scheduled_same_day_nodesend.md` (migration `0104`).
+2. `PORTAL_NOTE_opening_hours_and_night_surge.md` (`0105`).
+3. `PORTAL_NOTE_instant_arrival_and_night_acceptance.md` (`0106`).
+4. `PORTAL_REPLY_opening_hours_status_and_reasons.md` (`0107`).
+
+Every rate, included distance and clock time below is a server setting.
+**Nothing here is hard-coded in the apps, and must not be.** Not yet run on
+a device.
+
+- **Scheduled and Same-day are no longer distance-free (0104).** Both add a
+  per-km charge past the included km, and Nodesend adds a per-km vehicle
+  charge on every option. `distanceQuoteArgs(draft)` in
+  `lib/routeDuration.js` builds the four trip arguments
+  (`p_pickup_node_id`, `p_dropoff_lat`, `p_dropoff_lng`,
+  `p_distance_meters`) and is spread into `quote_scheduled_price` /
+  `quote_same_day_price` on Dropoff and into the flat-rate re-quote on
+  Confirm. `createOrderDistanceArg(draft)` sends the same
+  `p_distance_meters` to `create_order()`, for Instant too. **The quote and
+  `create_order()` must be given the same number**, or the server refuses
+  the order for a price mismatch — that is why both come from
+  `draft.routeDistanceMeters`, the single route lookup Dropoff already does.
+  When that lookup failed the distance is left out of both and the server
+  charges on the straight line × 1.3. This supersedes the older notes above
+  that describe Same-day as flat-rate with no route input.
+- **Night surge on Instant (0105).** `quote_price_details()` now carries
+  `night_surge_kobo`; when it is above 0, Dropoff's estimate note and
+  Confirm's price card say "Includes a night charge of ₦…". The total
+  already includes it.
+- **Confirm re-checks before creating the order.** `handleConfirm()` calls
+  `quote_delivery_options()` again and stops with the server's `reason` if
+  the chosen option has closed while the screen was open (not fatal if the
+  check itself fails; `create_order()` applies the same rules). It also
+  stops when the fresh Instant/Same-day price differs from the one on
+  screen: it patches `draft.quoteKobo` (and `quoteDetails`) and asks the
+  customer to confirm the new total, instead of charging a price they have
+  not seen. Scheduled keeps its frozen quote and is not re-priced.
+- **Show `reason` as it comes; never match on its text.** Which options can
+  be chosen is the `available` column. Since 0106 Instant can come back
+  unavailable before closing (order time + drive time must end before
+  closing), so keep sending `p_duration_seconds` to
+  `quote_delivery_options()` and never offer Instant on the price alone.
+  `confirm-price.js`'s `friendlyError()` strips the `create_order:` prefix
+  from refusals it does not recognise.
+- **`lib/openingHours.js` (one copy per app).** `fetchOpeningHoursStatus()`
+  wraps `opening_hours_status()`; `useOpeningHours(enabled)` fetches when
+  the screen opens and again just after the next closing or opening passes,
+  counted from the server's `server_time`, not the phone clock.
+  `formatOpeningTime()` prints Lagos time. `closesAt`/`reopensAt` are null
+  for the demo accounts and when the owner keeps NodeLink open all night;
+  a failed call returns null and the screens behave as if open. The status
+  describes Instant, Scheduled and Same-day only — Standard is never closed.
+- **Customer waiting card while closed.** `FindingRiderCard` switches to
+  "We're closed for the night", says when the order will be offered to
+  riders again, and hides the search status, "Search again now" and the
+  "Want it picked up sooner?" options (extra for the rider, choose a rider
+  yourself) — product decision 2026-10-08, since neither can get the order
+  picked up before reopening. The server re-offers waiting automatic orders
+  at opening by itself; manual-matching orders are not re-offered.
+- **Choosing a rider while closed.** `ChooseRiderPanel` replaces the rider
+  list with the reopening time and stops polling it.
+  `customer_choose_rider` refuses with hint `night_closed`;
+  `mapChoiceError()` in `lib/riderChoice.js` now takes the whole error
+  object and keys on that hint (code `night_closed`, server message shown).
+- **Rider app.** `rider_accept_order` refuses in the closed hours with hint
+  `night_closed`; `toAcceptError()` maps it to code `NIGHT_CLOSED` and shows
+  the server's message. It is **not** a decline — none of the three accept
+  paths (offer modal, Jobs tab, active job) sends `rider_reject_order` on a
+  failed accept. Any other unrecognised refusal now also has its
+  `rider_accept_order:` prefix stripped. `rider_available_orders()` still
+  lists jobs left over at closing, so the Jobs tab passes `closedUntil` to
+  `JobCard` for every job that is not Standard. **The claim button is left
+  live on purpose**: the mark is a courtesy, a stale or wrong status must
+  never block a rider, and the server decides.
+- **Testing.** The demo accounts are exempt from every clock rule (the
+  surge still applies to them), so the closed-hours screens can only be
+  seen with a real account during the Lagos closed hours.
+
+Same day, unrelated to the rules above: the Scheduled row's picker hint is
+"2–6 hours" (was "3–6"), and the Play Store reviewer steps in
+`supabase/PORTAL_REPLY_play_store_readiness.md` §4 were rewritten from the
+real screen and button labels, with the demo drop-off now in Lagos. The demo
+rider PIN stays out of the repo.
 
 ### Chat (`apps/client/lib/chat.js`, `components/ChatThread.js`)
 

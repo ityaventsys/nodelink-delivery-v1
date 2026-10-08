@@ -47,5 +47,6 @@ See `supabase/README.md`.
 ## Run COmmand
 > npx expo prebuild --clean --platform android
 > npx expo start --dev-client --clear
+> npx expo start --dev-client
 > npx expo run:android
 
