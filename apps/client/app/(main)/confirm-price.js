@@ -8,7 +8,13 @@ import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
 import { fetchCardFee, setPaymentMethod } from '../../lib/orderPayments';
 import { supabase } from '../../lib/supabaseClient';
-import { instantQuoteArgs, isEstimatedQuote, routeMinsFromSeconds } from '../../lib/routeDuration';
+import {
+  instantQuoteArgs,
+  distanceQuoteArgs,
+  createOrderDistanceArg,
+  isEstimatedQuote,
+  routeMinsFromSeconds,
+} from '../../lib/routeDuration';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -35,7 +41,7 @@ const POLICY_CHECKBOX_TEXT =
 
 export default function ConfirmPriceScreen() {
   const router = useRouter();
-  const { draft, reset } = useOrderDraft();
+  const { draft, patch, reset } = useOrderDraft();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
   const [manualQuoteBlocked, setManualQuoteBlocked] = useState(false);
@@ -104,7 +110,28 @@ export default function ConfirmPriceScreen() {
       setError('Long-distance Standard delivery isn’t available in the app yet. Choose Instant.');
       return;
     }
+    // An option can close while this screen is open (portal 0105: night
+    // closure, Scheduled/Same-day cut-offs), so ask again before submitting.
+    // Not fatal if the check itself fails — create_order applies the same rules.
+    const { data: optionRows, error: optionsError } = await supabase.rpc('quote_delivery_options', {
+      p_pickup_node_id: draft.nodeId,
+      p_dropoff_lat: draft.dropoffLat,
+      p_dropoff_lng: draft.dropoffLng,
+      p_duration_seconds: draft.routeDurationSeconds,
+    });
+    if (optionsError) {
+      console.warn('[confirm-price] quote_delivery_options failed (non-fatal):', optionsError.message);
+    } else {
+      const optionRow = (optionRows ?? []).find((row) => row.delivery_option === draft.deliveryOption);
+      if (optionRow && !optionRow.available) {
+        setCreating(false);
+        setError(optionRow.reason || 'This delivery speed isn’t available right now. Go back and choose another.');
+        return;
+      }
+    }
+
     let freshPriceKobo;
+    let freshDetails = null;
 
     if (isScheduled) {
       if (!draft.scheduledQuote) {
@@ -121,6 +148,7 @@ export default function ConfirmPriceScreen() {
         p_width_cm: null,
         p_height_cm: null,
         p_vehicle_type: vehicleType,
+        ...distanceQuoteArgs(draft),
       });
 
       if (quoteError) {
@@ -149,6 +177,17 @@ export default function ConfirmPriceScreen() {
       }
       const details = Array.isArray(data) ? data[0] : data;
       freshPriceKobo = details?.price_kobo;
+      freshDetails = details ?? null;
+    }
+
+    // The price moved since Dropoff showed it (the night surge started or
+    // ended, or a rate changed) — show the new total and let the customer
+    // confirm it, rather than charging a price they haven't seen.
+    if (!isScheduled && freshPriceKobo != null && freshPriceKobo !== draft.quoteKobo) {
+      patch({ quoteKobo: freshPriceKobo, ...(freshDetails ? { quoteDetails: freshDetails } : {}) });
+      setCreating(false);
+      setError(`The price is now ${naira(freshPriceKobo)}. Check the new total and confirm again.`);
+      return;
     }
 
     // The quote can move between Dropoff and here; re-check the extra against
@@ -191,6 +230,8 @@ export default function ConfirmPriceScreen() {
       p_width_cm: null,
       p_height_cm: null,
       p_vehicle_type: vehicleType,
+      // Portal 0104: the road distance every quote above was given.
+      ...createOrderDistanceArg(draft),
       // Portal 0084 route rules: the Directions drive time. Left out when the
       // lookup failed, so the server estimates it from straight-line distance.
       ...(draft.routeDurationSeconds != null
@@ -360,6 +401,11 @@ export default function ConfirmPriceScreen() {
           {extraKobo > 0 && draft.quoteKobo != null ? (
             <Text style={styles.priceBreakdown}>
               ({naira(draft.quoteKobo)} + {naira(extraKobo)} extra)
+            </Text>
+          ) : null}
+          {draft.deliveryOption === 'INSTANT' && draft.quoteDetails?.night_surge_kobo > 0 ? (
+            <Text style={styles.priceBreakdown}>
+              Includes a night charge of {naira(draft.quoteDetails.night_surge_kobo)}
             </Text>
           ) : null}
           {draft.deliveryOption === 'INSTANT' && isEstimatedQuote(draft.quoteDetails) ? (
@@ -606,7 +652,9 @@ function friendlyError(error) {
   if (/price.*(match|mismatch)/i.test(msg)) {
     return 'The price changed. Go back to Dropoff to get a fresh quote.';
   }
-  return msg || 'Could not create the order. Try again.';
+  // Anything else is written for the customer (closed hours, option
+  // cut-offs — portal 0105); drop the function-name prefix.
+  return msg.replace(/^create_order:\s*/i, '') || 'Could not create the order. Try again.';
 }
 
 const styles = StyleSheet.create({

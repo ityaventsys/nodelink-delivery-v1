@@ -12,7 +12,7 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
-import { lookupQuoteRoute, instantQuoteArgs } from '../../lib/routeDuration';
+import { lookupQuoteRoute, instantQuoteArgs, distanceQuoteArgs } from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
 import {
   DELIVERY_OPTIONS,
@@ -323,10 +323,9 @@ export default function DropoffScreen() {
   // depends on change — dropoff point, weight, pickup node, or the option
   // itself. Only three options ever reach an automated quote here (STANDARD
   // always redirects to /cargo before landing on this screen — see
-  // cargoRedirectFor()). Distance is computed server-side, so duration is
-  // the only thing computed locally, and only for Instant/Scheduled —
-  // Same-day is flat-rate + cargo, no route timing involved at all
-  // (2026-09-13 spec §1).
+  // cargoRedirectFor()). All three are charged on the route Dropoff looked
+  // up once: Instant on distance and time, Scheduled on drive time, and
+  // Scheduled/Same-day on distance past the included km (portal 0104).
   useEffect(() => {
     if (quoteDebounceRef.current) clearTimeout(quoteDebounceRef.current);
     setQuoteError(null);
@@ -380,6 +379,7 @@ export default function DropoffScreen() {
           p_width_cm: null,
           p_height_cm: null,
           p_vehicle_type: draft.vehicleType || 'BIKE',
+          ...distanceQuoteArgs(draft),
         });
         setQuoting(false);
 
@@ -405,6 +405,7 @@ export default function DropoffScreen() {
           p_width_cm: null,
           p_height_cm: null,
           p_vehicle_type: draft.vehicleType || 'BIKE',
+          ...distanceQuoteArgs(draft),
         });
         setQuoting(false);
 
@@ -875,6 +876,9 @@ export default function DropoffScreen() {
               </>
             ) : (
               <Text style={styles.estimateNote}>
+                {draft.quoteDetails?.night_surge_kobo > 0
+                  ? `Includes a night charge of ${naira(draft.quoteDetails.night_surge_kobo)}. `
+                  : ''}
                 Price is re-checked upon confirmation.
               </Text>
             )}

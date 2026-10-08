@@ -84,6 +84,27 @@ export function instantQuoteArgs(draft, weightKg) {
 }
 
 /**
+ * The trip arguments quote_scheduled_price()/quote_same_day_price()/
+ * quote_standard_price() need to charge for distance (portal 0104). Without
+ * them the server prices no distance at all and create_order() then refuses
+ * the order. The road distance is left out when the lookup failed, so the
+ * server charges on the straight line × 1.3 instead.
+ */
+export function distanceQuoteArgs(draft) {
+  return {
+    p_pickup_node_id: draft.nodeId,
+    p_dropoff_lat: draft.dropoffLat,
+    p_dropoff_lng: draft.dropoffLng,
+    ...createOrderDistanceArg(draft),
+  };
+}
+
+/** create_order()'s p_distance_meters — the SAME number the quote was given. */
+export function createOrderDistanceArg(draft) {
+  return draft.routeDistanceMeters != null ? { p_distance_meters: draft.routeDistanceMeters } : {};
+}
+
+/**
  * True when an Instant price is an estimate, probably lower than a rider
  * expects: the road route couldn't be measured (charged on the straight
  * line), or the server had to estimate the drive time itself because it got
