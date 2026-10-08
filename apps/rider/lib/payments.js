@@ -65,6 +65,16 @@ export function isCashOrder(order) {
 }
 
 /**
+ * False only when the payment method shown on an order is a default rather
+ * than something the server said (lib/orders.js normalizeOrder). Orders from
+ * other sources (trip history, the offline cache) don't carry the flag and
+ * count as known.
+ */
+export function isPaymentKnown(order) {
+  return order?.payment_known !== false;
+}
+
+/**
  * The three amounts every job surface shows: what the receiver pays
  * (`price_kobo` — the same figure the sender sees), what the rider keeps, and
  * NodeLink's share. Uses the server's earning when present (it carries zone

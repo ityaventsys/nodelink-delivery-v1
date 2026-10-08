@@ -221,6 +221,23 @@ export function normalizeOrder(row) {
   const paymentMethod =
     row.payment_method ||
     (row.payment_mode === 'cash' || row.payment_mode === 'pod' ? 'cash' : 'online');
+  // rider_available_orders() doesn't return payment_method, so the 'online'
+  // above can be a guess. Screens must not tell a rider "no cash collection"
+  // on a guess — see isPaymentKnown() in lib/payments.js.
+  const paymentKnown = row.payment_known ?? Boolean(row.payment_method || row.payment_mode);
+
+  // Who the rider meets at pickup: the named pickup contact when the customer
+  // gave one (send-from-elsewhere), otherwise the customer. Null when the
+  // server sent neither, unlike customer_name/sender_name which carry a
+  // placeholder. A row that has been through here before keeps what it had,
+  // since its sender_name is by then the placeholder.
+  const alreadyNormalized = row.sender_display_name !== undefined;
+  const senderDisplayName = alreadyNormalized
+    ? row.sender_display_name
+    : row.sender_name || row.customer_name || row.customer?.full_name || row.customer?.name || null;
+  const senderDisplayPhone = alreadyNormalized
+    ? row.sender_display_phone
+    : row.sender_phone || row.customer_phone || row.customer?.phone || null;
 
   const customerAddress =
     row.customer_address ||
@@ -273,7 +290,10 @@ export function normalizeOrder(row) {
     customer_address_lng: Number(row.customer_address_lng || row.address_lng || row.pickup_lng) || null,
     customer_rating: customerRating,
     payment_method: paymentMethod,
+    payment_known: paymentKnown,
     payment_mode: paymentMethod === 'cash' ? 'cod' : 'prepay', // compatibility mapping
+    sender_display_name: senderDisplayName,
+    sender_display_phone: senderDisplayPhone,
     pickup_instructions: pickupInstructions,
     pickup_node_id: row.pickup_node_id,
     pickup_node_name: pickupNodeName,
@@ -471,6 +491,11 @@ async function withReturnState(rows) {
             status_reason: extra.status_reason ?? o.status_reason ?? null,
             rider_arrived_at: extra.rider_arrived_at ?? null,
             payment_method: extra.payment_method ?? o.payment_method,
+            payment_known: extra.payment_method ? true : o.payment_known,
+            // Normalised rows carry payment_mode too; keep it in step.
+            ...(extra.payment_method && o.payment_mode
+              ? { payment_mode: extra.payment_method === 'cash' ? 'cod' : 'prepay' }
+              : null),
             customer_paid_at: extra.customer_paid_at ?? null,
           }
         : o;
@@ -561,9 +586,13 @@ export async function fetchRiderJobsAndOffers(riderId) {
   try {
     const { data, error } = await supabase.rpc('rider_available_orders');
     if (error || !Array.isArray(data)) return null;
-    const mine = data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean);
+    // Offers are enriched too: the offer alert shows whether the job is cash,
+    // and the RPC alone can't say.
+    const mine = await withReturnState(
+      data.filter((o) => o.assigned_rider_id === riderId).map(normalizeOrder).filter(Boolean)
+    );
     return {
-      jobs: await withReturnState(mine.filter(isActiveJobStatus)),
+      jobs: mine.filter(isActiveJobStatus),
       offers: mine
         .filter((o) => o.status === 'assigned' && !o.accepted_by_rider_at)
         .sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0)),

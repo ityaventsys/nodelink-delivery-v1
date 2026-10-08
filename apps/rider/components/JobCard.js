@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
-import { formatKobo, getOrderMoney } from '../lib/payments';
+import { formatKobo, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
 import { formatOrderRef } from '../lib/orders';
 
@@ -196,11 +196,18 @@ export function JobCard({
       {/* Payment: COD shows the full amount to collect and how it splits */}
       {isCash ? (
         <CashBreakdown order={order} />
-      ) : (
+      ) : isPaymentKnown(order) ? (
         <View style={[styles.paymentBadge, styles.paymentOnline]}>
           <Ionicons name="card-outline" size={13} color="#0369A1" />
           <Text style={[styles.paymentText, { color: '#0369A1' }]}>
             Card payment • No cash collection
+          </Text>
+        </View>
+      ) : (
+        <View style={[styles.paymentBadge, styles.paymentUnknown]}>
+          <Ionicons name="help-circle-outline" size={13} color="#475569" />
+          <Text style={[styles.paymentText, { color: '#475569' }]}>
+            Cash or card: shown on the job once accepted
           </Text>
         </View>
       )}
@@ -528,6 +535,9 @@ const styles = StyleSheet.create({
   },
   paymentOnline: {
     backgroundColor: '#F0F9FF',
+  },
+  paymentUnknown: {
+    backgroundColor: '#F8FAFC',
   },
   paymentText: {
     fontSize: 11,
