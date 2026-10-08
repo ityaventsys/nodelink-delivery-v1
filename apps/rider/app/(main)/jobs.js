@@ -39,6 +39,7 @@ import { session } from '../../lib/session';
 import { getRiderDebtStatus } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
 import { showBlockedIfDisciplined } from '../../lib/disciplineNav';
+import { useOpeningHours, formatOpeningTime } from '../../lib/openingHours';
 
 export default function JobsScreen() {
   const tabBarClearance = useTabBarClearance();
@@ -54,6 +55,17 @@ export default function JobsScreen() {
 
   const [activeZone, setActiveZoneState] = useState(null);
   const [zoneModalVisible, setZoneModalVisible] = useState(false);
+
+  // Closed hours (portal 0106/0107): jobs left over at closing stay listed but
+  // can't be accepted until the server reopens. Standard is never closed.
+  const hours = useOpeningHours();
+  const reopensAt = formatOpeningTime(hours?.reopensAt);
+  const closedLabel =
+    hours?.closedNow === true
+      ? reopensAt
+        ? `Closed for the night. You can accept this job from ${reopensAt}.`
+        : 'Closed for the night. You can accept this job when NodeLink reopens.'
+      : null;
 
   const currentNode = state.currentNode;
   const activeOrder = state.activeOrder;
@@ -322,6 +334,7 @@ export default function JobsScreen() {
                 order={order}
                 onClaim={handleClaim}
                 claiming={claimingId === order.id}
+                closedUntil={order.delivery_option === 'STANDARD' ? null : closedLabel}
                 showClaim
               />
             ))}

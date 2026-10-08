@@ -596,6 +596,11 @@ export function toAcceptError(error) {
     err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
     err.code = 'RIDER_BLOCKED';
     err.hint = error.hint;
+  } else if (error?.hint === 'night_closed') {
+    // Closed hours (portal 0106): not a decline, the job can be accepted
+    // again when NodeLink reopens. The server's message gives the times.
+    err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
+    err.code = 'NIGHT_CLOSED';
   } else if (raw.includes('maximum number of jobs in progress')) {
     err = new Error('You already have the maximum of 3 jobs. Finish one before accepting another.');
     err.code = 'BATCH_FULL';
@@ -614,7 +619,8 @@ export function toAcceptError(error) {
     err = new Error('The customer is choosing their own rider for this order.');
     err.code = 'CUSTOMER_CHOOSING';
   } else {
-    err = new Error(raw);
+    // Any other refusal is written for the rider; drop the function-name prefix.
+    err = new Error(raw.replace(/^rider_accept_order:\s*/i, ''));
   }
   return err;
 }

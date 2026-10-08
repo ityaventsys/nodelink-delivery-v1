@@ -11,7 +11,7 @@ from the server's answers; do not hard-code 7pm / 8pm / 10pm / 4am.
 | Rule | Detail |
 | --- | --- |
 | Closed at night | From 10:00pm until 4:00am no Instant, Scheduled or Same-day order can be placed |
-| Instant | Only has to be PLACED before 10:00pm. It may be delivered after |
+| Instant | **Changed by 0106:** must ARRIVE before 10:00pm (order time + drive time). See `2026-10-08_instant_arrival_and_night_acceptance_for_mobile.md` |
 | Scheduled | **New:** the promised "arrives by" must be before 10:00pm. A 2h promise can be ordered until 8:00pm, a 3h promise until 7:00pm |
 | Same-day | Must arrive before 8:00pm: order time + drive time (unchanged) |
 | Standard | Not restricted, any hour |
@@ -43,6 +43,7 @@ Example, Ajah node → Computer Village (45.9 km), bike, 1 kg: ₦7,000 by day,
 
 ## Rider app
 
-Nothing to change. Only Standard orders can be created in the closed hours, so
-those are the only offers that can arrive then. A delivery already under way
-at 10:00pm is not stopped, however late it arrives.
+Changed by 0106: in the closed hours a rider cannot accept an Instant,
+Scheduled or Same-day job. See
+`2026-10-08_instant_arrival_and_night_acceptance_for_mobile.md`. A job accepted
+before 10:00pm is not stopped, however late it arrives.

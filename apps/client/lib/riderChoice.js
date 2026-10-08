@@ -31,7 +31,11 @@ const one = (data) => (Array.isArray(data) ? data[0] : data);
 
 // `message` substrings from the spec's error table → what the customer sees.
 // `code` lets the screen react (refresh the list, drop the picker).
-function mapChoiceError(message = '') {
+function mapChoiceError(error) {
+  const message = error?.message ?? '';
+  // Closed hours (portal 0107): the server's message gives the times.
+  if (error?.hint === 'night_closed')
+    return { code: 'night_closed', error: message.replace(/^[a-z_]+:\s*/i, '') };
   if (message.includes('not available for this order'))
     return { code: 'rider_unavailable', error: 'That rider just became unavailable. Pick someone else.' };
   if (message.includes('already accepted'))
@@ -61,7 +65,7 @@ function mapChoiceError(message = '') {
  */
 export async function fetchAvailableRiders(orderId) {
   const res = await supabase.rpc('customer_order_available_riders', { p_order_id: orderId });
-  if (res.error) return { data: [], ...mapChoiceError(res.error.message) };
+  if (res.error) return { data: [], ...mapChoiceError(res.error) };
   return { data: res.data ?? [], error: null, code: null };
 }
 
@@ -71,14 +75,14 @@ export async function chooseRider(orderId, riderId) {
     p_order_id: orderId,
     p_rider_id: riderId,
   });
-  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  if (res.error) return { data: null, ...mapChoiceError(res.error) };
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 
 /** `customer_switch_to_auto_matching` — withdraws any pending pick. `switchToManualMatching` takes it back. */
 export async function switchToAutoMatching(orderId) {
   const res = await supabase.rpc('customer_switch_to_auto_matching', { p_order_id: orderId });
-  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  if (res.error) return { data: null, ...mapChoiceError(res.error) };
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 
@@ -89,7 +93,7 @@ export async function switchToAutoMatching(orderId) {
  */
 export async function switchToManualMatching(orderId) {
   const res = await supabase.rpc('customer_switch_to_manual_matching', { p_order_id: orderId });
-  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  if (res.error) return { data: null, ...mapChoiceError(res.error) };
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 
@@ -104,7 +108,7 @@ export async function setPriceBoost(orderId, extraKobo) {
     p_order_id: orderId,
     p_price_boost_kobo: extraKobo,
   });
-  if (res.error) return { data: null, ...mapChoiceError(res.error.message) };
+  if (res.error) return { data: null, ...mapChoiceError(res.error) };
   return { data: one(res.data) ?? null, error: null, code: null };
 }
 

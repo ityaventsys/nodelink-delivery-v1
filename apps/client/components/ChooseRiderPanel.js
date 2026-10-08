@@ -9,6 +9,7 @@ import {
   switchToAutoMatching,
   riderDisplayName,
 } from '../lib/riderChoice';
+import { useOpeningHours, formatOpeningTime } from '../lib/openingHours';
 
 // Riders check in and out of the node — keep the list fresh while it's shown.
 const RIDER_LIST_POLL_MS = 15000;
@@ -57,7 +58,13 @@ export default function ChooseRiderPanel({ order, assignedRiderName, onOrderPatc
     prev.current = { orderId, status };
   }, [orderId, status]);
 
-  const showList = !waiting || chooseOther;
+  // Closed hours (portal 0107): customer_choose_rider refuses, so don't offer
+  // the list. Standard is never closed.
+  const hours = useOpeningHours(order.delivery_option !== 'STANDARD');
+  const closed = hours?.closedNow === true;
+  const reopensAt = formatOpeningTime(hours?.reopensAt);
+
+  const showList = (!waiting || chooseOther) && !closed;
 
   const loadRiders = useCallback(async () => {
     setLoadingRiders(true);
@@ -146,13 +153,20 @@ export default function ChooseRiderPanel({ order, assignedRiderName, onOrderPatc
                 {declinedName} couldn't take it. Choose another rider or let us match you automatically.
               </Text>
             </View>
-          ) : (
+          ) : closed ? null : (
             <Text style={styles.sub}>Riders at the pickup point right now, best rated first.</Text>
           )}
         </>
       )}
 
-      {waiting && !chooseOther ? (
+      {closed ? (
+        <Text style={styles.emptyText}>
+          We’re closed for the night.{' '}
+          {reopensAt ? `You can choose a rider from ${reopensAt}.` : 'You can choose a rider when we reopen.'}
+        </Text>
+      ) : null}
+
+      {waiting && !chooseOther && !closed ? (
         <Pressable style={styles.linkBtn} onPress={() => setChooseOther(true)} disabled={switching}>
           <Text style={styles.linkBtnText}>Choose someone else</Text>
         </Pressable>

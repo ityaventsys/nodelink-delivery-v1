@@ -30,6 +30,7 @@ export function JobCard({
   showClaim = true,
   onOpen,
   claiming = false,
+  closedUntil = null,
 }) {
   const [photoViewerVisible, setPhotoViewerVisible] = useState(false);
   if (!order) return null;
@@ -318,6 +319,13 @@ export function JobCard({
       </View>
 
       {/* Action CTA */}
+      {/* A courtesy mark only: the button stays live and the server decides. */}
+      {showClaim && onClaim && closedUntil ? (
+        <View style={styles.closedNotice}>
+          <Ionicons name="moon-outline" size={15} color="#475569" />
+          <Text style={styles.closedNoticeText}>{closedUntil}</Text>
+        </View>
+      ) : null}
       {showClaim && onClaim ? (
         <Button
           onPress={handleClaimPress}
@@ -458,6 +466,17 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   missedBadgeText: { color: '#B91C1C', fontSize: 10, fontWeight: '800' },
+  closedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 10,
+  },
+  closedNoticeText: { color: '#475569', fontSize: 12, fontWeight: '700', flex: 1 },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
