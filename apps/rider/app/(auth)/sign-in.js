@@ -4,8 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Image,
   Pressable,
 } from 'react-native';
@@ -23,6 +21,7 @@ import { registerForPushNotificationsAsync } from '../../lib/notifications';
 import { RIDER_POLICY_VERSION } from '../../constants/policy';
 import { hasAcceptedCurrentPolicy, restorePolicyAcceptance } from '../../lib/policyAcceptance';
 import { openRiderApplication } from '../../lib/riderApplication';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 // `rider-auth` now rate-limits `login` itself (portal migration 0079, per
 // PORTAL_REPLY_login_rate_limit.md): 5 wrong PINs for a phone number within
@@ -206,10 +205,7 @@ export default function SignIn() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
@@ -318,7 +314,7 @@ export default function SignIn() {
             </Text>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }

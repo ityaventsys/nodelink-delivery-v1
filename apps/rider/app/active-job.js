@@ -71,6 +71,7 @@ import { RETURN_REASONS, isReturning, initiateReturn, withdrawReturn, fetchRetur
 import { ReturnClaimCard } from '../components/ReturnClaimCard';
 
 import { fetchActiveNodes } from '../lib/nodes';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -1464,7 +1465,7 @@ export default function ActiveJobScreen() {
       {/* UNIFORM BOLT-GRADE ACTIVE ORDER CARD (Matching Home screen) */}
       {/* The container spans from under the top HUD/controls to the bottom inset, so a
           tall card shrinks and scrolls its details instead of sliding under the HUD. */}
-      <View
+      <KeyboardAvoider
         style={[
           styles.bottomCardContainer,
           {
@@ -1944,7 +1945,7 @@ export default function ActiveJobScreen() {
           </Pressable>
         </View>
         )}
-      </View>
+      </KeyboardAvoider>
 
       {/* Uniform Contact Call Modal */}
       <ContactCallModal
@@ -1967,7 +1968,7 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setDeclineModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEE2E2' }]}>
@@ -2074,7 +2075,7 @@ export default function ActiveJobScreen() {
               </Button>
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Confirmation Modal 2: Cancel Accepted Order with Reason Picker */}
@@ -2084,7 +2085,7 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setCancelModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={styles.cancelIconWrap}>
@@ -2197,7 +2198,7 @@ export default function ActiveJobScreen() {
               </Button>
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Return to sender: reason picker (portal 0094) */}
@@ -2207,7 +2208,7 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setReturnModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
@@ -2282,7 +2283,7 @@ export default function ActiveJobScreen() {
               </Button>
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Confirmation Modal 3: Receiver Unreachable / No Show Support Ticket */}
@@ -2292,7 +2293,7 @@ export default function ActiveJobScreen() {
         animationType="slide"
         onRequestClose={() => setReceiverIssueModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={[styles.cancelSheet, { paddingBottom: 36 + insets.bottom }]}>
             <View style={styles.cancelHeader}>
               <View style={[styles.cancelIconWrap, { backgroundColor: '#FEF3C7' }]}>
@@ -2369,7 +2370,7 @@ export default function ActiveJobScreen() {
               )}
             </View>
           </View>
-        </View>
+        </KeyboardAvoider>
       </Modal>
 
       {/* Delivery Verification OTP Modal */}

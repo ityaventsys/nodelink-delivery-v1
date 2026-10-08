@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, ScrollView, Pressable } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field, { PinField } from '../../components/Field';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
 import { resolvePostAuthRoute } from '../../lib/policyGate';
 import { extractOtp, useSmsOtp } from '../../lib/otpInput';
@@ -83,10 +84,7 @@ export default function VerifyOtpScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.badge}>
             <Ionicons name="shield-checkmark" size={14} color={colors.green} />
@@ -147,7 +145,7 @@ export default function VerifyOtpScreen() {
             </View>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }

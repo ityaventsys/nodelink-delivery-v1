@@ -7,6 +7,7 @@ import { NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
@@ -143,7 +144,7 @@ export default function SendElsewhereScreen() {
     looksLikePhoneNumber(draft.senderPhone);
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: copy.title }} />
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
@@ -284,7 +285,7 @@ export default function SendElsewhereScreen() {
           router.push(cargoRedirectFor(option) || '/(main)/dropoff');
         }}
       />
-    </View>
+    </KeyboardAvoider>
   );
 }
 

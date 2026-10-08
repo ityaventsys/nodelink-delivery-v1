@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { supabase } from '../../lib/supabaseClient';
 import { useToast } from '../../lib/toast';
 
@@ -137,7 +138,7 @@ export default function EditBusinessAddressScreen() {
   }
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: 'Business Address' }} />
       <MapView
         ref={mapRef}
@@ -198,7 +199,7 @@ export default function EditBusinessAddressScreen() {
           />
         </View>
       </View>
-    </View>
+    </KeyboardAvoider>
   );
 }
 

@@ -4,6 +4,7 @@ import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
 import { fetchCardFee, setPaymentMethod } from '../../lib/orderPayments';
@@ -306,7 +307,7 @@ export default function ConfirmPriceScreen() {
   }
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: 'Review & Confirm' }} />
       <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Route Card */}
@@ -606,7 +607,7 @@ export default function ConfirmPriceScreen() {
         <View style={{ height: 10 }} />
         <Button label="Edit order" variant="ghost" disabled={creating} onPress={() => router.back()} />
       </ScrollView>
-    </View>
+    </KeyboardAvoider>
   );
 }
 

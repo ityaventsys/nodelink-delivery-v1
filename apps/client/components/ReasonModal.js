@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, View, Text, TextInput, StyleSheet, Pressable, KeyboardAvoidingView, Platform } from 'react-native';
+import { Modal, View, Text, TextInput, StyleSheet, Pressable } from 'react-native';
 import { colors } from '../lib/theme';
 import Button from './Button';
+import KeyboardAvoider from './KeyboardAvoider';
 
 // A confirm dialog that collects a typed reason (cancelling an order a rider
 // is already on, rejecting a returned package — portal 0094). `required`
@@ -29,10 +30,7 @@ export default function ReasonModal({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <Pressable style={styles.backdrop} onPress={loading ? undefined : onCancel}>
           <Pressable style={styles.card} onPress={(e) => e.stopPropagation()}>
             {title ? <Text style={styles.title}>{title}</Text> : null}
@@ -63,7 +61,7 @@ export default function ReasonModal({
             </View>
           </Pressable>
         </Pressable>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Modal>
   );
 }

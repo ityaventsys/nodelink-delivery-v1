@@ -8,8 +8,6 @@ import {
   Pressable,
   Modal,
   TextInput,
-  KeyboardAvoidingView,
-  Platform,
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,6 +21,7 @@ import { EmptyState } from '../components/EmptyState';
 import { JobCardSkeleton } from '../components/Skeleton';
 import { session } from '../lib/session';
 import { getState } from '../lib/riderState';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 import {
   fetchRiderTickets,
   createSupportTicket,
@@ -228,10 +227,7 @@ export default function SupportTicketsScreen() {
         onRequestClose={() => !submitting && setModalVisible(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => !submitting && setModalVisible(false)}>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={styles.modalAvoid}
-          >
+          <KeyboardAvoider style={styles.modalAvoid}>
             <Pressable style={styles.modalSheet} onPress={(e) => e.stopPropagation()}>
               <View style={styles.modalHandle} />
               <View style={styles.modalHeader}>
@@ -318,7 +314,7 @@ export default function SupportTicketsScreen() {
                 </Button>
               </View>
             </Pressable>
-          </KeyboardAvoidingView>
+          </KeyboardAvoider>
         </Pressable>
       </Modal>
     </SafeAreaView>

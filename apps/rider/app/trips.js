@@ -9,7 +9,6 @@ import {
   Alert,
   Modal,
   TextInput,
-  KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -46,6 +45,7 @@ import {
 } from '../lib/orders';
 import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 import { ReturnClaimCard } from '../components/ReturnClaimCard';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 
 // Claims stay visible a while after the 48h filing window so the rider can
 // still read the decision.
@@ -482,6 +482,7 @@ export default function TripsScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
+      <KeyboardAvoider style={styles.keyboardAvoider}>
       {/* HEADER */}
       <View style={styles.topHeader}>
         <Pressable
@@ -1199,10 +1200,7 @@ export default function TripsScreen() {
         onRequestClose={() => setRemitModalVisible(false)}
       >
         <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom']}>
-          <KeyboardAvoidingView
-            style={{ flex: 1 }}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          >
+          <KeyboardAvoider style={{ flex: 1 }}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Remit Platform Commission</Text>
@@ -1268,7 +1266,7 @@ export default function TripsScreen() {
                 Submit Proof of Payment
               </Button>
             </ScrollView>
-          </KeyboardAvoidingView>
+          </KeyboardAvoider>
         </SafeAreaView>
       </Modal>
 
@@ -1279,10 +1277,7 @@ export default function TripsScreen() {
         transparent
         onRequestClose={handleCloseDelayModal}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={styles.delayCard}>
             <View style={styles.delayHeader}>
               <Text style={styles.delayTitle}>Report Payment Issue</Text>
@@ -1318,13 +1313,15 @@ export default function TripsScreen() {
               </Button>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardAvoider>
       </Modal>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardAvoider: { flex: 1 },
   safe: {
     flex: 1,
     backgroundColor: '#F8FAFC',

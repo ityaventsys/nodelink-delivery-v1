@@ -19,6 +19,7 @@ import { supabase } from '../lib/supabaseClient';
 import { ensureRiderSession, forceSignOut } from '../lib/authSession';
 import { setActiveOrder } from '../lib/riderState';
 import { CashBreakdown } from './CashBreakdown';
+import KeyboardAvoider from './KeyboardAvoider';
 
 const RESEND_COOLDOWN_SEC = 60;
 
@@ -231,7 +232,7 @@ export function DeliveryOtpModal({
       animationType="slide"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
+      <KeyboardAvoider style={styles.overlay}>
         <View style={[styles.sheet, { paddingBottom: 36 + insets.bottom }]}>
           {/* Header */}
           <View style={styles.header}>
@@ -327,7 +328,7 @@ export function DeliveryOtpModal({
             </View>
           </View>
         </View>
-      </View>
+      </KeyboardAvoider>
     </Modal>
   );
 }

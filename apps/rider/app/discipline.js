@@ -8,8 +8,6 @@ import {
   Pressable,
   Modal,
   TextInput,
-  KeyboardAvoidingView,
-  Platform,
   Alert,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,6 +18,7 @@ import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { DisciplineBlockCard, appealStatusText } from '../components/DisciplineCard';
+import KeyboardAvoider from '../components/KeyboardAvoider';
 import {
   useDiscipline,
   refreshDiscipline,
@@ -271,10 +270,7 @@ export default function DisciplineScreen() {
         animationType="slide"
         onRequestClose={() => !submitting && setAppealTarget(null)}
       >
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
+        <KeyboardAvoider style={styles.modalOverlay}>
           <View style={[styles.sheet, { paddingBottom: 32 + insets.bottom }]}>
             <Text style={styles.sheetTitle}>Appeal</Text>
             <Text style={styles.sheetSub}>
@@ -323,7 +319,7 @@ export default function DisciplineScreen() {
               </Button>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardAvoider>
       </Modal>
     </SafeAreaView>
   );

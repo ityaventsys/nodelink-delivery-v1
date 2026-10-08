@@ -7,14 +7,13 @@ import {
   FlatList,
   Pressable,
   Modal,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius } from '@nodelink/shared';
 import Icon from './Icon';
+import KeyboardAvoider from './KeyboardAvoider';
 import DotLoader from './DotLoader';
 import ChatBackground from './ChatBackground';
 import VoiceBubble from './VoiceBubble';
@@ -274,11 +273,7 @@ export default function ChatThread({
         ) : null}
       </View>
 
-      <KeyboardAvoidingView
-        style={styles.wrap}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
+      <KeyboardAvoider style={styles.wrap}>
         <ChatBackground />
 
         {noticeShown ? (
@@ -400,7 +395,7 @@ export default function ChatThread({
             </View>
           </Pressable>
         </Modal>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </View>
   );
 }

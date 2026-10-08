@@ -4,8 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Image,
   Pressable,
 } from 'react-native';
@@ -17,6 +15,7 @@ import { Button } from '../../components/Button';
 import { BrandText } from '../../components/BrandText';
 import { PinField } from '../../components/Field';
 import { supabase } from '../../lib/supabaseClient';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 export default function NewPin() {
   const { accountId, phone } = useLocalSearchParams();
@@ -91,10 +90,7 @@ export default function NewPin() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
@@ -170,7 +166,7 @@ export default function NewPin() {
             </Button>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }

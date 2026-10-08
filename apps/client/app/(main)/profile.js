@@ -20,6 +20,7 @@ import { useToast } from '../../lib/toast';
 import { openLegalPage } from '../../lib/legal';
 import { APP_VERSION } from '../../lib/appVersion';
 import { deleteAccount } from '../../lib/accountDeletion';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 const DEFAULT_RATING = 5.0;
 
@@ -203,6 +204,7 @@ export default function ProfileScreen() {
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <Stack.Screen options={{ title: 'Profile' }} />
 
+      <KeyboardAvoider style={styles.keyboardAvoider}>
       <ScrollView
         style={styles.container}
         contentContainerStyle={styles.content}
@@ -434,11 +436,13 @@ export default function ProfileScreen() {
           </Pressable>
         </View>
       </ScrollView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardAvoider: { flex: 1 },
   safe: { flex: 1, backgroundColor: '#F8FAFC' },
   container: { flex: 1 },
   content: {

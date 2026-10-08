@@ -6,6 +6,7 @@ import { looksLikePhoneNumber } from '@nodelink/shared';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Field from '../../components/Field';
 import Button from '../../components/Button';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
@@ -555,7 +556,7 @@ export default function DropoffScreen() {
   const capNaira = liabilityCapNaira(draft.quoteKobo != null ? draft.quoteKobo / 100 : null);
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap}>
       <Stack.Screen options={{ title: 'Dropoff' }} />
       <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.optionHeader}>
@@ -1092,7 +1093,7 @@ export default function DropoffScreen() {
           </Pressable>
         </Pressable>
       </Modal>
-    </View>
+    </KeyboardAvoider>
   );
 }
 

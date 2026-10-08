@@ -4,8 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Image,
   Pressable,
 } from 'react-native';
@@ -18,6 +16,7 @@ import { Button } from '../../components/Button';
 import { BrandText } from '../../components/BrandText';
 import { Field } from '../../components/Field';
 import { supabase } from '../../lib/supabaseClient';
+import KeyboardAvoider from '../../components/KeyboardAvoider';
 
 export default function ForgotPin() {
   const [phone, setPhone] = useState('');
@@ -78,10 +77,7 @@ export default function ForgotPin() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoider style={styles.flex}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
@@ -158,7 +154,7 @@ export default function ForgotPin() {
             </Text>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </SafeAreaView>
   );
 }
