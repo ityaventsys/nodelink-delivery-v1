@@ -15,8 +15,21 @@ export const NODELINK_BANK_DETAILS = {
 export const PLATFORM_FEE_PERCENT = 20; // NodeLink 20% commission
 export const RIDER_SHARE_PERCENT = 80;  // Rider 80% share
 
-export const MAX_DEBT_KOBO = 1_000_000;     // ₦10,000 cash debt cap (suspends cash trips)
-export const WARNING_DEBT_KOBO = 700_000;   // ₦7,000 warning threshold (warns rider)
+// The cash debt cap is a portal setting: rider_earnings_summary() returns it
+// as cash_debt_limit_kobo. This is only the figure used before that answers.
+export const MAX_DEBT_KOBO = 1_000_000;     // ₦10,000
+export const WARNING_DEBT_RATIO = 0.7;      // warn the rider from 70% of the cap
+
+/** The cap to show: the server's when it sent one, else the default. */
+export function debtLimitKobo(limitKobo) {
+  const limit = Number(limitKobo);
+  return Number.isFinite(limit) && limit > 0 ? limit : MAX_DEBT_KOBO;
+}
+
+/** Debt from which the "approaching the limit" warning shows. */
+export function debtWarningKobo(limitKobo) {
+  return Math.round(debtLimitKobo(limitKobo) * WARNING_DEBT_RATIO);
+}
 
 const REMITTANCES_CACHE_KEY = 'nodelink_rider_remittances_v1';
 const EARNINGS_SUMMARY_CACHE_KEY = 'nodelink_earnings_summary_cache_v1';
@@ -98,21 +111,27 @@ export function getOrderMoney(order) {
  * Calculates current rider debt and blocking status.
  * @param {number} outstandingDebtKobo
  * @param {string|null} [cashSuspendedAt=null]
+ * @param {number|null} [limitKobo=null] cash_debt_limit_kobo from the server
  */
-export function getDebtCapStatus(outstandingDebtKobo, cashSuspendedAt = null) {
+export function getDebtCapStatus(outstandingDebtKobo, cashSuspendedAt = null, limitKobo = null) {
   const debt = Math.max(0, Number(outstandingDebtKobo) || 0);
-  // Persisted cash_suspended_at flag enforces hysteresis (must be paid in full to resume)
-  const isBlocked = Boolean(cashSuspendedAt) || debt >= MAX_DEBT_KOBO;
-  const isWarning = debt >= WARNING_DEBT_KOBO && !isBlocked;
-  const remainingRoomKobo = Math.max(0, MAX_DEBT_KOBO - debt);
+  const maxDebtKobo = debtLimitKobo(limitKobo);
+  const warningDebtKobo = debtWarningKobo(limitKobo);
+  // The server alone suspends: it sets cash_suspended_at when the limit is
+  // reached and clears it only on a full payment. Never decided from the debt
+  // figure here: the demo rider's debt passes the limit and is never
+  // suspended (portal 0109).
+  const isBlocked = Boolean(cashSuspendedAt);
+  const isWarning = debt >= warningDebtKobo && !isBlocked;
+  const remainingRoomKobo = Math.max(0, maxDebtKobo - debt);
 
   return {
     debtKobo: debt,
     isBlocked, // Cash trips suspended
     isWarning,
     remainingRoomKobo,
-    maxDebtKobo: MAX_DEBT_KOBO,
-    warningDebtKobo: WARNING_DEBT_KOBO,
+    maxDebtKobo,
+    warningDebtKobo,
     cashSuspendedAt,
   };
 }
@@ -197,8 +216,6 @@ export async function fetchRiderEarningsSummary() {
       }
     });
 
-    const isSuspended = openCashDebtKobo >= MAX_DEBT_KOBO;
-
     const computed = {
       lifetime_earned_kobo: lifetimeEarnedKobo,
       week_start: mondayStr,
@@ -206,8 +223,9 @@ export async function fetchRiderEarningsSummary() {
       cash_debt_kobo: openCashDebtKobo,
       cash_debt_limit_kobo: MAX_DEBT_KOBO,
       commission_pct: 20,
-      cash_suspended_at: isSuspended ? new Date().toISOString() : null,
-      isCashSuspended: isSuspended,
+      // Only the server suspends a rider (portal 0109); a local sum can't.
+      cash_suspended_at: null,
+      isCashSuspended: false,
     };
 
     return computed;
@@ -239,7 +257,7 @@ export async function fetchRiderEarningsSummary() {
 export async function getRiderDebtStatus() {
   try {
     const summary = await fetchRiderEarningsSummary();
-    return getDebtCapStatus(summary.cash_debt_kobo, summary.cash_suspended_at);
+    return getDebtCapStatus(summary.cash_debt_kobo, summary.cash_suspended_at, summary.cash_debt_limit_kobo);
   } catch {
     return getDebtCapStatus(0);
   }

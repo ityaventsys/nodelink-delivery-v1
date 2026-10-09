@@ -13,7 +13,13 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
-import { lookupQuoteRoute, instantQuoteArgs, distanceQuoteArgs } from '../../lib/routeDuration';
+import {
+  lookupQuoteRoute,
+  instantQuoteArgs,
+  distanceQuoteArgs,
+  pickupPositionArgs,
+  quoteRouteOrigin,
+} from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
 import {
   DELIVERY_OPTIONS,
@@ -267,14 +273,11 @@ export default function DropoffScreen() {
     let cancelled = false;
     setCheckingRoute(true);
     (async () => {
-      // One lookup, node → drop-off (what the price is measured on, portal
-      // 0092), reused for the route rules, every quote and create_order.
-      const route = await lookupQuoteRoute(
-        draft.nodeLat ?? draft.pickupLat,
-        draft.nodeLng ?? draft.pickupLng,
-        draft.dropoffLat,
-        draft.dropoffLng
-      );
+      // One lookup, pickup position → drop-off (what the price is measured
+      // on, portal 0092 and 0110), reused for the route rules, every quote
+      // and create_order.
+      const origin = quoteRouteOrigin(draft);
+      const route = await lookupQuoteRoute(origin.lat, origin.lng, draft.dropoffLat, draft.dropoffLng);
       const durationSeconds = route.durationSeconds;
       const routePatch = {
         routeDurationSeconds: durationSeconds,
@@ -283,6 +286,7 @@ export default function DropoffScreen() {
       };
       const { data, error } = await supabase.rpc('quote_delivery_options', {
         p_pickup_node_id: draft.nodeId,
+        ...pickupPositionArgs(draft),
         p_dropoff_lat: draft.dropoffLat,
         p_dropoff_lng: draft.dropoffLng,
         p_duration_seconds: durationSeconds,
@@ -304,7 +308,7 @@ export default function DropoffScreen() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.nodeId, draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
+  }, [draft.nodeId, draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
 
   // A long trip is NodeSend-only for Instant/Standard — switch the fleet for
   // the customer, and switch it back if a later dropoff/option no longer needs it.
@@ -443,6 +447,8 @@ export default function DropoffScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     draft.nodeId,
+    draft.pickupLat,
+    draft.pickupLng,
     draft.dropoffLat,
     draft.dropoffLng,
     draft.dropoffCity,

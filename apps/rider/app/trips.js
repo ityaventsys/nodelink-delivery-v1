@@ -32,8 +32,8 @@ import {
   formatTripDate,
   formatTripTime,
   calculateOrderSplit,
-  MAX_DEBT_KOBO,
-  WARNING_DEBT_KOBO,
+  debtLimitKobo,
+  debtWarningKobo,
   NODELINK_BANK_DETAILS,
 } from '../lib/payments';
 import {
@@ -477,8 +477,12 @@ export default function TripsScreen() {
   const cashDebtKobo = summary ? summary.cash_debt_kobo : 0;
   const cashDebtFormatted = formatNaira(cashDebtKobo);
   const isCashSuspended = Boolean(summary?.cash_suspended_at);
-  const isDebtWarning = !isCashSuspended && cashDebtKobo >= WARNING_DEBT_KOBO;
-  const debtProgress = Math.min(1, Math.max(0, cashDebtKobo / MAX_DEBT_KOBO));
+  // The limit is a portal setting, sent with the summary.
+  const cashDebtLimitKobo = debtLimitKobo(summary?.cash_debt_limit_kobo);
+  const cashDebtLimitFormatted = formatNaira(cashDebtLimitKobo);
+  const debtRoomFormatted = formatNaira(Math.max(0, cashDebtLimitKobo - cashDebtKobo));
+  const isDebtWarning = !isCashSuspended && cashDebtKobo >= debtWarningKobo(cashDebtLimitKobo);
+  const debtProgress = Math.min(1, Math.max(0, cashDebtKobo / cashDebtLimitKobo));
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -646,7 +650,7 @@ export default function TripsScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cashSuspendedTitle}>Cash Trips Paused (Limit Reached)</Text>
                     <Text style={styles.cashSuspendedBody}>
-                      You have reached the ₦10,000 cash debt limit ({cashDebtFormatted} owed). Remit payment in full to resume cash orders.
+                      You have reached the {cashDebtLimitFormatted} cash debt limit ({cashDebtFormatted} owed). Remit payment in full to resume cash orders.
                     </Text>
                   </View>
                 </View>
@@ -676,9 +680,9 @@ export default function TripsScreen() {
                 <View style={styles.debtWarningHeader}>
                   <Ionicons name="warning" size={20} color="#D97706" />
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.debtWarningTitle}>Approaching ₦10,000 Cash Limit</Text>
+                    <Text style={styles.debtWarningTitle}>Approaching {cashDebtLimitFormatted} Cash Limit</Text>
                     <Text style={styles.debtWarningBody}>
-                      Current cash debt is {cashDebtFormatted} ({formatNaira(MAX_DEBT_KOBO - cashDebtKobo)} remaining until cash trips pause).
+                      Current cash debt is {cashDebtFormatted} ({debtRoomFormatted} remaining until cash trips pause).
                     </Text>
                   </View>
                 </View>
@@ -1066,14 +1070,14 @@ export default function TripsScreen() {
                 <View style={styles.debtBlockedBanner}>
                   <Ionicons name="alert" size={16} color="#DC2626" />
                   <Text style={styles.debtBlockedText}>
-                    Cash trips paused: Debt reached maximum ₦10,000 limit. Remit payment in full to unlock cash orders.
+                    Cash trips paused: Debt reached maximum {cashDebtLimitFormatted} limit. Remit payment in full to unlock cash orders.
                   </Text>
                 </View>
               ) : isDebtWarning ? (
                 <View style={styles.debtWarningBanner}>
                   <Ionicons name="warning" size={16} color="#D97706" />
                   <Text style={styles.debtWarningText}>
-                    Approaching ₦10,000 limit ({formatNaira(MAX_DEBT_KOBO - cashDebtKobo)} remaining). Please remit soon.
+                    Approaching {cashDebtLimitFormatted} limit ({debtRoomFormatted} remaining). Please remit soon.
                   </Text>
                 </View>
               ) : null}

@@ -13,6 +13,8 @@ import {
   instantQuoteArgs,
   distanceQuoteArgs,
   createOrderDistanceArg,
+  createOrderPricedFromPickupArg,
+  pickupPositionArgs,
   isEstimatedQuote,
   routeMinsFromSeconds,
 } from '../../lib/routeDuration';
@@ -117,6 +119,7 @@ export default function ConfirmPriceScreen() {
     // Not fatal if the check itself fails — create_order applies the same rules.
     const { data: optionRows, error: optionsError } = await supabase.rpc('quote_delivery_options', {
       p_pickup_node_id: draft.nodeId,
+      ...pickupPositionArgs(draft),
       p_dropoff_lat: draft.dropoffLat,
       p_dropoff_lng: draft.dropoffLng,
       p_duration_seconds: draft.routeDurationSeconds,
@@ -234,6 +237,8 @@ export default function ConfirmPriceScreen() {
       p_vehicle_type: vehicleType,
       // Portal 0104: the road distance every quote above was given.
       ...createOrderDistanceArg(draft),
+      // Portal 0110: that distance and the drive time are pickup → drop-off.
+      ...createOrderPricedFromPickupArg(draft),
       // Portal 0084 route rules: the Directions drive time. Left out when the
       // lookup failed, so the server estimates it from straight-line distance.
       ...(draft.routeDurationSeconds != null

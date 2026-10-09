@@ -18,6 +18,7 @@ import { formatKobo, formatNaira, getOrderMoney, isPaymentKnown } from '../lib/p
 import { CashBreakdown } from './CashBreakdown';
 import {
   formatOrderRef,
+  formatTripLine,
   rejectOrder,
   acceptOrder,
   fetchRiderJobsAndOffers,
@@ -294,6 +295,7 @@ export function OrderAlertModal() {
     assignedOrder.recipient_name ||
     'Recipient';
   const dropoff = assignedOrder.dropoff_label || 'Destination';
+  const tripLine = formatTripLine(assignedOrder);
   const pkgType = (assignedOrder.package_type || 'dry').toLowerCase();
   const isWet = pkgType === 'wet';
   const isFragile = pkgType === 'fragile';
@@ -572,6 +574,14 @@ export function OrderAlertModal() {
               </Text>
             </View>
           </View>
+
+          {/* Trip distance and drive time, pickup → dropoff */}
+          {tripLine ? (
+            <View style={styles.tripRow}>
+              <Ionicons name="navigate-outline" size={14} color={colors.charcoal} />
+              <Text style={styles.tripText}>{tripLine}</Text>
+            </View>
+          ) : null}
 
           {/* Route details */}
           <View style={styles.routeBox}>
@@ -901,6 +911,17 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     color: colors.muted,
     marginTop: 2,
+  },
+  tripRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: spacing.sm,
+  },
+  tripText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.charcoal,
   },
   routeBox: {
     backgroundColor: colors.surfaceAlt,

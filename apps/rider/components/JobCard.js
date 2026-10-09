@@ -6,7 +6,7 @@ import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
-import { formatOrderRef } from '../lib/orders';
+import { formatOrderRef, formatTripLine } from '../lib/orders';
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -50,6 +50,7 @@ export function JobCard({
   const pickupText = pickupNodeName;
   const dropoffText = order.dropoff_address || order.dropoff_label || 'Delivery Destination';
   const shortRef = order.ref || order.order_code || formatOrderRef(order.id);
+  const tripLine = formatTripLine(order);
 
   const deliveryOption = (order.delivery_option || 'INSTANT').toUpperCase();
   const isScheduled = deliveryOption === 'SCHEDULED';
@@ -283,6 +284,14 @@ export function JobCard({
           <Text style={styles.descText} numberOfLines={2}>
             "{order.package_description}"
           </Text>
+        </View>
+      ) : null}
+
+      {/* Trip distance and drive time, pickup → dropoff */}
+      {tripLine ? (
+        <View style={styles.tripRow}>
+          <Ionicons name="navigate-outline" size={13} color={colors.charcoal} />
+          <Text style={styles.tripText}>{tripLine}</Text>
         </View>
       ) : null}
 
@@ -656,6 +665,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.charcoal,
     fontStyle: 'italic',
+  },
+  tripRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 8,
+  },
+  tripText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.charcoal,
   },
   routeContainer: {
     backgroundColor: '#F8FAFC',

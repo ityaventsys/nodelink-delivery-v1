@@ -15,8 +15,9 @@ const empty = {
   pickupLng: null,
   nodeId: null,
   nodeName: '',
-  // The node's own coordinates. Prices are measured node → drop-off (portal
-  // 0092), not from wherever the customer is standing (pickupLat/Lng).
+  // The node's own coordinates. Prices are measured pickupLat/Lng → drop-off
+  // (portal 0110); these are only the route's start when there is no pickup
+  // position.
   nodeLat: null,
   nodeLng: null,
   // Third-party pickup only (portal migration 0051 — search-by-state pickup,

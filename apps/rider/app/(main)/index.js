@@ -839,7 +839,7 @@ export default function Home() {
     try {
       const debtCap = await getRiderDebtStatus();
       if (debtCap.isBlocked) {
-        setPresenceError('Debt limit reached (≥ ₦10,000). Remit commission in Earnings & Remittance to continue dispatch.');
+        setPresenceError(`Debt limit reached (≥ ${formatNaira(debtCap.maxDebtKobo)}). Remit commission in Earnings & Remittance to continue dispatch.`);
         return;
       }
       await checkInPresence(riderSession, nearest.node.id, location?.latitude, location?.longitude);

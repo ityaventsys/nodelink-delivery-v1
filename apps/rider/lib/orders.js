@@ -313,6 +313,11 @@ export function normalizeOrder(row) {
     assigned_rider_id: row.assigned_rider_id || null,
     accepted_by_rider_at: row.accepted_by_rider_at || null,
     distance_meters: row.distance_meters != null ? Number(row.distance_meters) : null,
+    // Portal 0111, last three columns of rider_available_orders(): the road
+    // trip pickup → drop-off. Null on an order with no drop-off position.
+    trip_km: row.trip_km != null ? Number(row.trip_km) : null,
+    trip_mins: row.trip_mins != null ? Number(row.trip_mins) : null,
+    trip_estimated: row.trip_estimated === true,
     package_weight_kg:
       row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
     package_type: (row.package_type || 'dry').toLowerCase(), // 'wet' | 'dry'
@@ -336,6 +341,27 @@ export function normalizeOrder(row) {
     // listed and claimable by hand; auto-match won't offer it to them again.
     missed_offer: row.missed_offer === true,
   };
+}
+
+/**
+ * The trip line on a job card (portal 0111): "3.4 km · 12 min", or
+ * "About 3.4 km · about 12 min" when the server estimated it from the
+ * straight line. Null when the order has no trip numbers: show nothing.
+ *
+ * @param {{ trip_km?: number|null, trip_mins?: number|null, trip_estimated?: boolean }} order
+ * @returns {string|null}
+ */
+export function formatTripLine(order) {
+  const km = order?.trip_km;
+  const mins = order?.trip_mins;
+  if (km == null || mins == null || !Number.isFinite(km) || !Number.isFinite(mins)) return null;
+  const wholeMins = Math.max(0, Math.round(mins));
+  const time =
+    wholeMins >= 60
+      ? `${Math.floor(wholeMins / 60)} h ${String(wholeMins % 60).padStart(2, '0')} min`
+      : `${wholeMins} min`;
+  const distance = `${km.toFixed(1)} km`;
+  return order.trip_estimated ? `About ${distance} · about ${time}` : `${distance} · ${time}`;
 }
 
 /**

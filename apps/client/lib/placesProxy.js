@@ -48,7 +48,7 @@ export async function getPlaceDetails(placeId, sessionToken) {
 }
 
 /**
- * Road-time estimate for the pickup-node → dropoff leg, for quote_price()'s
+ * Road-time estimate for the pickup → dropoff leg, for quote_price()'s
  * p_duration_seconds. Best-effort — callers should fall back to 0 on error
  * rather than block pricing on it (the portal's guide confirms 0 is a safe,
  * documented fallback: route-matched quotes ignore duration entirely, and
