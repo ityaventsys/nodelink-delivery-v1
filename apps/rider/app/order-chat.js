@@ -19,7 +19,6 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as DocumentPicker from 'expo-document-picker';
-import { Audio } from 'expo-av';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { session } from '../lib/session';
 import { supabase } from '../lib/supabaseClient';
@@ -37,6 +36,14 @@ import { getStorageSignedUrl } from '../lib/tickets';
 import { activeCallManager } from '../lib/activeCallManager';
 import { setActiveChatThreadId } from '../lib/globalMessageWatcher';
 import { ensureMicrophonePermission } from '../lib/permissions';
+import {
+  VOICE_NOTE_PRESET,
+  disposePlayer,
+  setRiderAudioMode,
+  startPlayer,
+  startRecorder,
+  stopRecorder,
+} from '../lib/audio';
 
 const QUICK_REPLIES = [
   "I'm on my way with your package! 🛵",
@@ -84,9 +91,7 @@ function VoiceBubblePlayer({ payload, isRider }) {
 
   useEffect(() => {
     return () => {
-      if (sound) {
-        sound.unloadAsync().catch(() => {});
-      }
+      disposePlayer(sound);
     };
   }, [sound]);
 
@@ -112,13 +117,13 @@ function VoiceBubblePlayer({ payload, isRider }) {
   const togglePlay = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (isPlaying && sound) {
-      await sound.pauseAsync();
+      sound.pause();
       setIsPlaying(false);
       return;
     }
 
     if (sound) {
-      await sound.playAsync();
+      sound.play();
       setIsPlaying(true);
       return;
     }
@@ -132,23 +137,22 @@ function VoiceBubblePlayer({ payload, isRider }) {
         return;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      });
+      await setRiderAudioMode();
 
-      const { sound: newSound } = await Audio.Sound.createAsync(
+      const newSound = startPlayer(
         { uri: url },
-        { shouldPlay: true },
-        (status) => {
-          if (status.isLoaded) {
-            setPositionMs(status.positionMillis);
-            setIsPlaying(status.isPlaying);
+        {
+          onStatus: (status) => {
+            if (!status.isLoaded) return;
+            setPositionMs(Math.round((status.currentTime || 0) * 1000));
+            setIsPlaying(status.playing);
             if (status.didJustFinish) {
               setIsPlaying(false);
               setPositionMs(0);
+              // Rewind so the next tap replays the note from the start.
+              newSound.seekTo(0).catch(() => {});
             }
-          }
+          },
         }
       );
 
@@ -630,16 +634,9 @@ export default function OrderChatScreen() {
       });
       if (!granted) return;
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-      });
-
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
-      const recording = new Audio.Recording();
-      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
-      await recording.startAsync();
+      const recording = await startRecorder(VOICE_NOTE_PRESET, 'voice-note');
 
       recordingRef.current = recording;
       setIsRecording(true);
@@ -664,8 +661,9 @@ export default function OrderChatScreen() {
 
     try {
       if (recordingRef.current) {
-        await recordingRef.current.stopAndUnloadAsync();
+        const recording = recordingRef.current;
         recordingRef.current = null;
+        await stopRecorder(recording);
       }
     } catch (_) {}
   };
@@ -683,9 +681,9 @@ export default function OrderChatScreen() {
     setSending(true);
 
     try {
-      await recordingRef.current.stopAndUnloadAsync();
-      const uri = recordingRef.current.getURI();
+      const recording = recordingRef.current;
       recordingRef.current = null;
+      const { uri } = await stopRecorder(recording);
 
       if (!uri) {
         throw new Error('Recording failed to produce an audio file');

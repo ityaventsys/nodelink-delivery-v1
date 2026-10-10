@@ -11,8 +11,7 @@
           "math-intrinsics",
           "@eabdullazyanov/react-native-sms-user-consent",
           "react-native-incall-manager",
-          "react-native-webrtc",
-          "expo-av"
+          "react-native-webrtc"
         ]
       }
     },
@@ -34,7 +33,7 @@
     "@nodelink/shared": "*",
     "@supabase/supabase-js": "^2.57.0",
     "expo": "~54.0.0",
-    "expo-av": "~16.0.8",
+    "expo-audio": "~1.1.1",
     "expo-blur": "~15.0.8",
     "expo-clipboard": "~8.0.8",
     "expo-constants": "~18.0.14",

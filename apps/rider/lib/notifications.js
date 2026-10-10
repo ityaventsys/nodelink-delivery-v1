@@ -3,7 +3,7 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
-import { Audio } from 'expo-av';
+import { disposePlayer, playOnce, setRiderAudioMode, startPlayer } from './audio';
 import { supabase } from './supabaseClient';
 import { normalizeOrder } from './orders';
 import { registerDeviceToken } from './calls';
@@ -45,23 +45,11 @@ export async function playOrderAlertSound() {
     }, 250);
   } catch (_) {}
 
-  // 2. Play audio chime via expo-av with high-priority audio mode
+  // 2. Play audio chime with high-priority audio mode
   try {
-    await Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: false,
-    }).catch(() => {});
+    await setRiderAudioMode().catch(() => {});
 
-    const { sound } = await Audio.Sound.createAsync(
-      require('../assets/sounds/order_alert.wav'),
-      { shouldPlay: true, volume: 1.0 }
-    );
-    sound.setOnPlaybackStatusUpdate((status) => {
-      if (status.didJustFinish) {
-        sound.unloadAsync().catch(() => {});
-      }
-    });
+    playOnce(require('../assets/sounds/order_alert.wav'));
   } catch (err) {
     console.warn('[Notifications] Could not play alert sound:', err?.message || err);
   }
@@ -79,21 +67,9 @@ export async function playMessageChime() {
   } catch (_) {}
 
   try {
-    await Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: true,
-    }).catch(() => {});
+    await setRiderAudioMode({ duck: true }).catch(() => {});
 
-    const { sound } = await Audio.Sound.createAsync(
-      require('../assets/sounds/order_alert.wav'),
-      { shouldPlay: true, volume: 0.55 }
-    );
-    sound.setOnPlaybackStatusUpdate((status) => {
-      if (status.didJustFinish) {
-        sound.unloadAsync().catch(() => {});
-      }
-    });
+    playOnce(require('../assets/sounds/order_alert.wav'), { volume: 0.55 });
   } catch (err) {
     console.warn('[Notifications] Could not play message chime:', err?.message || err);
   }
@@ -108,18 +84,10 @@ export async function startOrderAlertRinger() {
 
   try {
     // 1. High-priority audio mode: overrides silent switch, stays active in background
-    await Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: false,
-    }).catch(() => {});
+    await setRiderAudioMode().catch(() => {});
 
     // 2. Native audio looping for zero-gap continuous chime
-    const { sound } = await Audio.Sound.createAsync(
-      require('../assets/sounds/order_alert.wav'),
-      { shouldPlay: true, isLooping: true, volume: 1.0 }
-    );
-    activeRingerSound = sound;
+    activeRingerSound = startPlayer(require('../assets/sounds/order_alert.wav'), { loop: true });
 
     // 3. Repeating urgent haptic vibration cycle
     const triggerHaptics = () => {
@@ -147,8 +115,7 @@ export function stopOrderAlertRinger() {
   if (activeRingerSound) {
     const s = activeRingerSound;
     activeRingerSound = null;
-    s.stopAsync().catch(() => {});
-    s.unloadAsync().catch(() => {});
+    disposePlayer(s);
   }
 }
 
