@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View, Animated, StyleSheet, Easing } from 'react-native';
+import { View, Animated, StyleSheet, Easing, LogBox } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Font from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,6 +22,10 @@ import { startPendingOrderReminder } from '../lib/pendingOrders';
 // swap it away. This is what actually shows the full "NodeLink / We
 // connect, we deliver" lockup on launch.
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+// Dev-only: Expo's withDevTools keep-awake hook rejects when it runs before
+// the Activity is attached (first launch). Not present in release builds.
+LogBox.ignoreLogs(['Unable to activate keep awake']);
 
 // Long enough to see the bounce-in settle and a couple of glow pulses, short
 // enough not to feel like a delay. Tune this and BOUNCE_MS together if the
