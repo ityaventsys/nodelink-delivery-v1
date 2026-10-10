@@ -94,6 +94,23 @@ export async function reverseGeocodeZone(lat, lng) {
 }
 
 /**
+ * The nearest thing Google has a name for at a point, and (for a building or
+ * landmark) how far from the point it actually is — same `reverse-geocode`
+ * action as reverseGeocodeZone. `place` is null on any error, and on a
+ * places-proxy deployed before it returned `place`; lib/pickupLabel.js falls
+ * back to the device geocoder then.
+ *
+ * @returns {Promise<{ place: { name: string, area: string|null, kind: 'point'|'street'|'area', distanceMeters: number|null }|null }>}
+ */
+export async function reverseGeocodePlace(lat, lng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'reverse-geocode', lat, lng },
+  });
+  if (error) return { place: null };
+  return { place: data?.place ?? null };
+}
+
+/**
  * Road-following route geometry for the pickup → dropoff leg, for drawing an
  * actual routed line on a map (track-order.js) rather than a straight geodesic.
  * Same `directions` action / proxy as getRouteDuration — just also reads back

@@ -93,6 +93,80 @@ async function withinNavRouteQuota(userId: string): Promise<boolean> {
   }
 }
 
+// Reverse geocoding answers with the nearest thing Google has a name for,
+// which can be a building or estate hundreds of metres from the point asked
+// about. So alongside the name this reports how far that named thing is
+// (point results only — a street's or area's location is just its centre),
+// and the client words the pickup label as "Near X" unless it is right there.
+const POINT_PLACE_TYPES = ['premise', 'subpremise', 'establishment', 'point_of_interest', 'street_address'];
+const STREET_PLACE_TYPES = ['route', 'intersection'];
+const AREA_PLACE_TYPES = ['neighborhood', 'sublocality', 'sublocality_level_1', 'sublocality_level_2'];
+// Past this a building is no longer a useful landmark for the point.
+const LANDMARK_MAX_METERS = 300;
+
+function metersBetween(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLng = (lng2 - lng1) * rad;
+  const a =
+    Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.asin(Math.sqrt(a));
+}
+
+type NamedPlace = { name: string; area: string | null; kind: 'point' | 'street' | 'area'; distanceMeters: number | null };
+
+function nearestNamedPlace(results: any[], lat: number, lng: number): NamedPlace | null {
+  const points: NamedPlace[] = [];
+  let street: NamedPlace | null = null;
+  let area: NamedPlace | null = null;
+
+  for (const result of results ?? []) {
+    const types: string[] = result.types ?? [];
+    if (types.includes('plus_code')) continue;
+    const components: any[] = result.address_components ?? [];
+    const find = (type: string) => components.find((c) => c.types?.includes(type))?.long_name ?? null;
+    // Google's placeholder for a road it has no name for — useless as a label.
+    const route = /^unnamed road$/i.test(find('route') ?? '') ? null : find('route');
+    const context = find('sublocality_level_1') ?? find('sublocality') ?? find('locality');
+    const withArea = (name: string) => (context && context !== name ? context : null);
+
+    if (types.some((t) => POINT_PLACE_TYPES.includes(t))) {
+      const number = find('street_number');
+      const name =
+        find('premise') ??
+        find('establishment') ??
+        find('point_of_interest') ??
+        (number && route ? `${number} ${route}` : null);
+      const loc = result.geometry?.location;
+      if (name && typeof loc?.lat === 'number' && typeof loc?.lng === 'number') {
+        points.push({
+          name,
+          area: withArea(name),
+          kind: 'point',
+          distanceMeters: Math.round(metersBetween(lat, lng, loc.lat, loc.lng)),
+        });
+        continue;
+      }
+      // A numberless street address is only as good as its street.
+      if (route && !street) street = { name: route, area: withArea(route), kind: 'street', distanceMeters: null };
+      continue;
+    }
+    if (types.some((t) => STREET_PLACE_TYPES.includes(t))) {
+      if (route && !street) street = { name: route, area: withArea(route), kind: 'street', distanceMeters: null };
+      continue;
+    }
+    if (types.some((t) => AREA_PLACE_TYPES.includes(t)) && !area) {
+      const name = find('neighborhood') ?? find('sublocality_level_2') ?? find('sublocality_level_1') ?? find('sublocality');
+      if (name) area = { name, area: find('locality') !== name ? find('locality') : null, kind: 'area', distanceMeters: null };
+    }
+  }
+
+  points.sort((a, b) => (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0));
+  const nearest = points[0] ?? null;
+  if (nearest && (nearest.distanceMeters ?? 0) <= LANDMARK_MAX_METERS) return nearest;
+  return street ?? area ?? nearest;
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: CORS_HEADERS });
@@ -399,7 +473,7 @@ Deno.serve(async (req) => {
     if (data.status !== 'OK' || !data.results?.length) {
       // A non-OK status (ZERO_RESULTS etc.) isn't a hard error — dropoff_zone
       // is nullable/optional, so callers just omit it.
-      return jsonResponse({ ok: true, zone: null });
+      return jsonResponse({ ok: true, zone: null, place: null });
     }
 
     // Prefer the most specific "neighbourhood" component (dropoff_zone is a
@@ -426,7 +500,7 @@ Deno.serve(async (req) => {
       zone = primary ?? secondary ?? null;
     }
 
-    return jsonResponse({ ok: true, zone });
+    return jsonResponse({ ok: true, zone, place: nearestNamedPlace(data.results, lat, lng) });
   }
 
   return jsonResponse({

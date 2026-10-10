@@ -10,9 +10,11 @@ import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
+import PickupLabelModal from '../../components/PickupLabelModal';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import { cargoRedirectFor } from '../../lib/deliveryOptions';
+import { resolvePickupLabel } from '../../lib/pickupLabel';
 
 // Nigeria-wide fallback for the very first paint, before we know where the
 // user actually is (permission not yet granted/resolved, or GPS still
@@ -47,6 +49,7 @@ export default function PickupScreen() {
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
+  const [labelEditorOpen, setLabelEditorOpen] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null); // e.g. "using your business address"
   // Map is full screen with the sheet floating over it (mirrors the rider
@@ -80,7 +83,8 @@ export default function PickupScreen() {
   const applyPoint = useCallback(
     // presetLabel: skip reverse geocoding when the label is already known
     // (e.g. the customer's saved business address text).
-    async (latitude, longitude, presetLabel) => {
+    // accuracyMeters: GPS accuracy when the point came from a location fix.
+    async (latitude, longitude, presetLabel, accuracyMeters) => {
       setPin({ latitude, longitude });
       mapRef.current?.animateToRegion(
         { latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 },
@@ -89,16 +93,11 @@ export default function PickupScreen() {
       setError(null);
       setCheckingNode(true);
 
+      // Best-effort — keeps the coordinate label when nothing resolves. Worded
+      // as "Near …" unless the named place is right at the pin (lib/pickupLabel.js).
       let label = presetLabel || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       if (!presetLabel) {
-        try {
-          const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
-          if (place) {
-            label = [place.street, place.district || place.city].filter(Boolean).join(', ') || label;
-          }
-        } catch {
-          // Reverse geocoding is best-effort — keep the coordinate label on failure.
-        }
+        label = (await resolvePickupLabel(latitude, longitude, accuracyMeters).catch(() => null)) || label;
       }
 
       // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md (historical
@@ -235,7 +234,7 @@ export default function PickupScreen() {
         }
         return;
       }
-      await applyPoint(position.coords.latitude, position.coords.longitude);
+      await applyPoint(position.coords.latitude, position.coords.longitude, null, position.coords.accuracy);
     } catch {
       setError('Could not get your location. Try dropping a pin manually.');
     } finally {
@@ -401,7 +400,23 @@ export default function PickupScreen() {
                       {draft.pickupLabel || 'Drop a pin on the map'}
                     </Text>
                   </View>
+                  {/* The looked-up name can be the wrong place — let the sender put their own. */}
+                  {pin && !checkingNode ? (
+                    <Pressable
+                      style={({ pressed }) => [styles.editLabelBtn, pressed && styles.pillBtnPressed]}
+                      onPress={() => setLabelEditorOpen(true)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Edit pickup point name"
+                    >
+                      <Ionicons name="pencil" size={14} color={colors.blue} />
+                      <Text style={styles.editLabelText}>Edit</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
+                {pin && !checkingNode ? (
+                  <Text style={styles.labelHint}>Wrong name? Tap Edit to type the place or a nearby landmark.</Text>
+                ) : null}
 
                 {error ? <Text style={styles.error}>{error}</Text> : null}
                 {notice ? <Text style={styles.notice}>{notice}</Text> : null}
@@ -463,6 +478,16 @@ export default function PickupScreen() {
           </>
         )}
       </View>
+
+      <PickupLabelModal
+        visible={labelEditorOpen}
+        initialValue={draft.pickupLabel}
+        onCancel={() => setLabelEditorOpen(false)}
+        onSave={(text) => {
+          patch({ pickupLabel: text });
+          setLabelEditorOpen(false);
+        }}
+      />
 
       <DeliveryOptionSheet
         visible={optionSheetOpen}
@@ -623,6 +648,19 @@ const styles = StyleSheet.create({
   addressTextCol: { flex: 1 },
   addressLabel: { ...typography.micro, color: colors.muted, letterSpacing: 0.6 },
   addr: { color: colors.charcoal, fontSize: 14, fontWeight: '700', marginTop: 2 },
+  editLabelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderRadius: radius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  editLabelText: { color: colors.blue, fontSize: 12, fontWeight: '700' },
+  labelHint: { color: colors.muted, fontSize: 12, marginTop: -6 },
   error: { color: colors.orange, fontSize: 13 },
   notice: { color: colors.muted, fontSize: 13 },
   statusBox: {
