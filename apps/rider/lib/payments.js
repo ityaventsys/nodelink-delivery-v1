@@ -31,7 +31,8 @@ export function debtWarningKobo(limitKobo) {
   return Math.round(debtLimitKobo(limitKobo) * WARNING_DEBT_RATIO);
 }
 
-const REMITTANCES_CACHE_KEY = 'nodelink_rider_remittances_v1';
+// v2: v1 held records the app invented locally and that never reached the server.
+const REMITTANCES_CACHE_KEY = 'nodelink_rider_remittances_v2';
 const EARNINGS_SUMMARY_CACHE_KEY = 'nodelink_earnings_summary_cache_v1';
 
 /**
@@ -139,7 +140,7 @@ export function getDebtCapStatus(outstandingDebtKobo, cashSuspendedAt = null, li
 /**
  * Fetches the rider's earnings summary from portal RPC 'rider_earnings_summary()'.
  * Returns this week's earnings, lifetime earnings, cash debt, and cash suspension status.
- * Gracefully falls back to local aggregation if the RPC is still deploying.
+ * Falls back to the last cached server summary, then to local aggregation.
  *
  * @returns {Promise<{
  *   lifetime_earned_kobo: number,
@@ -181,12 +182,18 @@ export async function fetchRiderEarningsSummary() {
     console.warn('[Payments] rider_earnings_summary RPC error, falling back:', rpcErr?.message);
   }
 
-  // 2. Fallback: Aggregate from local trips & remittances
+  // 2. Fallback to the last summary the server gave us: debt is only ever
+  // settled server-side (staff clearing a remittance), so it beats local maths.
   try {
-    const [trips, remittances] = await Promise.all([
-      fetchTripHistory().catch(() => []),
-      getLocalRemittances().catch(() => []),
-    ]);
+    const cached = await SecureStore.getItemAsync(EARNINGS_SUMMARY_CACHE_KEY);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch (_) {}
+
+  // 3. Fallback: Aggregate from local trips
+  try {
+    const trips = await fetchTripHistory().catch(() => []);
 
     const mondayStr = getMondayDateString();
     const mondayTs = new Date(mondayStr).getTime();
@@ -194,8 +201,6 @@ export async function fetchRiderEarningsSummary() {
     let lifetimeEarnedKobo = 0;
     let weekEarnedKobo = 0;
     let openCashDebtKobo = 0;
-
-    const isCleared = remittances.some((r) => r.status === 'cleared');
 
     trips.forEach((t) => {
       const isDelivered = t.order_status === 'delivered';
@@ -210,7 +215,7 @@ export async function fetchRiderEarningsSummary() {
           weekEarnedKobo += split.riderEarningKobo;
         }
 
-        if (isCash && !isCleared) {
+        if (isCash) {
           openCashDebtKobo += split.platformFeeKobo;
         }
       }
@@ -229,14 +234,6 @@ export async function fetchRiderEarningsSummary() {
     };
 
     return computed;
-  } catch (_) {}
-
-  // 3. Fallback to cached summary
-  try {
-    const cached = await SecureStore.getItemAsync(EARNINGS_SUMMARY_CACHE_KEY);
-    if (cached) {
-      return JSON.parse(cached);
-    }
   } catch (_) {}
 
   return {
@@ -315,24 +312,62 @@ export function formatTripTime(isoString) {
 }
 
 /**
- * Loads cached remittances from SecureStore.
+ * Loads the last remittance list the server returned for this rider.
  */
-export async function getLocalRemittances() {
+async function getCachedRemittances(riderId) {
   try {
     const raw = await SecureStore.getItemAsync(REMITTANCES_CACHE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const cached = raw ? JSON.parse(raw) : null;
+    return cached && cached.riderId === riderId && Array.isArray(cached.rows) ? cached.rows : [];
   } catch {
     return [];
   }
 }
 
-/**
- * Saves cached remittances to SecureStore.
- */
-async function saveLocalRemittances(list) {
+async function saveCachedRemittances(riderId, rows) {
   try {
-    await SecureStore.setItemAsync(REMITTANCES_CACHE_KEY, JSON.stringify(list));
+    await SecureStore.setItemAsync(REMITTANCES_CACHE_KEY, JSON.stringify({ riderId, rows }));
   } catch (_) {}
+}
+
+function mapRemittanceRow(row) {
+  return {
+    id: row.id,
+    amount_kobo: Number(row.amount_kobo) || 0,
+    receipt_path: row.receipt_path || null,
+    notes: row.notes || '',
+    status: row.status || 'pending', // 'pending' | 'cleared' | 'rejected'
+    review_note: row.review_note || '',
+    created_at: row.created_at || null,
+    reviewed_at: row.reviewed_at || null,
+  };
+}
+
+/**
+ * Fetches the rider's remittances, newest first, from portal RPC
+ * 'rider_remittances_history' (0076). The server row is the source of truth
+ * for `status`; the cache is only what we last saw, for when the call fails.
+ *
+ * @returns {Promise<{ rows: Array<object>, stale: boolean }>}
+ */
+export async function fetchRemittances() {
+  await ensureRiderSession().catch(() => {});
+  const sess = await session.get();
+  const riderId = sess?.riderId;
+
+  try {
+    const { data, error } = await supabase.rpc('rider_remittances_history', {
+      p_from: null,
+      p_to: null,
+    });
+    if (error) throw error;
+    const rows = (data || []).map(mapRemittanceRow);
+    await saveCachedRemittances(riderId, rows);
+    return { rows, stale: false };
+  } catch (err) {
+    console.warn('[Payments] rider_remittances_history error, using cache:', err?.message);
+    return { rows: await getCachedRemittances(riderId), stale: true };
+  }
 }
 
 /**
@@ -499,6 +534,10 @@ export async function submitRemittanceProof({
   await ensureRiderSession().catch(() => {});
   const sess = await session.get();
   const riderId = sess?.riderId;
+  // The server only accepts receipts under the caller's own folder.
+  if (!riderId) {
+    throw new Error('Please sign in again to submit a remittance.');
+  }
 
   const amountKobo = Math.round(Number(amountNaira) * 100);
   if (!amountKobo || amountKobo <= 0) {
@@ -508,12 +547,12 @@ export async function submitRemittanceProof({
     throw new Error('Please upload a screenshot or photo of your payment receipt.');
   }
 
-  let receiptUrl = null;
-  try {
-    const ext = receiptName?.includes('.') ? receiptName.split('.').pop() : 'jpg';
-    const cleanFileName = `remit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const storagePath = `remittances/${riderId || 'general'}/${cleanFileName}`;
+  const ext = receiptName?.includes('.') ? receiptName.split('.').pop() : 'jpg';
+  const cleanFileName = `remit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const storagePath = `remittances/${riderId}/${cleanFileName}`;
 
+  let receiptPath = null;
+  try {
     const base64 = await FileSystem.readAsStringAsync(receiptUri, {
       encoding: FileSystem.EncodingType.Base64,
     });
@@ -529,35 +568,31 @@ export async function submitRemittanceProof({
     });
 
     if (!uploadRes.error && uploadRes.data?.ok) {
-      receiptUrl = uploadRes.data.signedUrl || uploadRes.data.path;
+      receiptPath = uploadRes.data.path || storagePath;
+    } else {
+      console.warn('[Payments] Receipt upload failed:', uploadRes.error?.message || uploadRes.data?.error);
     }
   } catch (upErr) {
-    console.warn('[Payments] Receipt upload notice:', upErr.message);
+    console.warn('[Payments] Receipt upload failed:', upErr?.message);
+  }
+  if (!receiptPath) {
+    throw new Error('Could not upload your receipt. Please check your connection and try again.');
   }
 
-  const remittanceRecord = {
-    id: `rem_${Date.now()}`,
-    rider_id: riderId,
-    amount_kobo: amountKobo,
-    receipt_url: receiptUrl || receiptUri,
-    receipt_name: receiptName,
-    notes: notes.trim(),
-    status: 'pending', // 'pending' | 'cleared'
-    created_at: new Date().toISOString(),
-  };
+  const { data, error } = await supabase.rpc('rider_submit_remittance', {
+    p_amount_kobo: amountKobo,
+    p_receipt_path: receiptPath,
+    p_notes: notes.trim(),
+  });
+  if (error) {
+    throw new Error(error.message || 'Could not submit remittance. Please try again.');
+  }
 
-  try {
-    await supabase.from('rider_remittances').insert({
-      rider_id: riderId,
-      amount_kobo: amountKobo,
-      receipt_url: receiptUrl,
-      notes: notes.trim(),
-      status: 'pending',
-    });
-  } catch (_) {}
+  const row = Array.isArray(data) ? data[0] : data;
+  const remittanceRecord = mapRemittanceRow({ ...row, receipt_path: row?.receipt_path || receiptPath });
 
-  const localList = await getLocalRemittances();
-  await saveLocalRemittances([remittanceRecord, ...localList]);
+  const cached = await getCachedRemittances(riderId);
+  await saveCachedRemittances(riderId, [remittanceRecord, ...cached]);
 
   return remittanceRecord;
 }

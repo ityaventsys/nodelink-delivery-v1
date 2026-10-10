@@ -27,7 +27,7 @@ import {
   confirmOrderPayment,
   reportPaymentDelay,
   submitRemittanceProof,
-  getLocalRemittances,
+  fetchRemittances,
   formatNaira,
   formatTripDate,
   formatTripTime,
@@ -35,6 +35,7 @@ import {
   debtLimitKobo,
   debtWarningKobo,
   NODELINK_BANK_DETAILS,
+  isCashOrder,
 } from '../lib/payments';
 import {
   getDeclinedAndCancelledTrips,
@@ -45,11 +46,17 @@ import {
 } from '../lib/orders';
 import { findActiveTicketForOrder, resolveTicketsForOrder } from '../lib/tickets';
 import { ReturnClaimCard } from '../components/ReturnClaimCard';
+import { CashShortfallCard } from '../components/CashShortfallCard';
+import { fetchCashShortfalls } from '../lib/cashShortfall';
 import KeyboardAvoider from '../components/KeyboardAvoider';
 
 // Claims stay visible a while after the 48h filing window so the rider can
 // still read the decision.
 const isRecentReturn = (iso) => Date.now() - new Date(iso || 0).getTime() < 14 * 24 * 60 * 60 * 1000;
+
+// Shortfall reports are filed within 24h of delivery; they are looked up for a
+// while longer so the rider can still read the decision.
+const SHORTFALL_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 
 const MAIN_TABS = [
   { key: 'completed', label: 'Completed' },
@@ -57,6 +64,12 @@ const MAIN_TABS = [
   { key: 'ignored', label: 'Ignored' },
   { key: 'remittances', label: 'Remittances' },
 ];
+
+const REMITTANCE_STATUS = {
+  pending: { label: 'UNDER REVIEW', icon: 'time', bg: '#FEF3C7', text: '#92400E', iconColor: '#D97706' },
+  cleared: { label: 'CONFIRMED', icon: 'checkmark-circle', bg: '#DCFCE7', text: '#065F46', iconColor: '#059669' },
+  rejected: { label: 'REJECTED', icon: 'close-circle', bg: '#FEE2E2', text: '#991B1B', iconColor: '#DC2626' },
+};
 
 const COMPLETED_FILTERS = [
   { key: 'all', label: 'All Completed' },
@@ -67,7 +80,10 @@ const COMPLETED_FILTERS = [
 export default function TripsScreen() {
   const [summary, setSummary] = useState(null);
   const [trips, setTrips] = useState([]);
+  const [shortfalls, setShortfalls] = useState({}); // { [orderId]: order_cash_shortfalls row }
   const [remittances, setRemittances] = useState([]);
+  // True when the list is the last cached copy, not a fresh server read.
+  const [remittancesStale, setRemittancesStale] = useState(false);
   const [declinedTrips, setDeclinedTrips] = useState([]);
   const [ignoredTrips, setIgnoredTrips] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -106,12 +122,13 @@ export default function TripsScreen() {
       const [sumData, tripsData, remData, declinedData, serverHistory] = await Promise.all([
         fetchRiderEarningsSummary().catch(() => null),
         fetchTripHistory().catch(() => []),
-        getLocalRemittances().catch(() => []),
+        fetchRemittances().catch(() => ({ rows: [], stale: true })),
         getDeclinedAndCancelledTrips().catch(() => []),
         fetchRiderOrderHistory().catch(() => []),
       ]);
       if (sumData) setSummary(sumData);
-      setRemittances(remData);
+      setRemittances(remData.rows);
+      setRemittancesStale(remData.stale);
 
       const sCompleted = (serverHistory || []).filter((x) => x.outcome === 'completed');
       // A customer's own pick the rider declined / let expire lands in the
@@ -289,6 +306,8 @@ export default function TripsScreen() {
       const newRemittance = await submitRemittanceProof({
         amountNaira: amountVal,
         receiptUri: receiptFile.uri,
+        receiptName: receiptFile.name,
+        receiptMime: receiptFile.mimeType,
         notes: remitNote.trim(),
       });
       setRemittances((prev) => [newRemittance, ...prev]);
@@ -404,6 +423,25 @@ export default function TripsScreen() {
     );
   }, [trips]);
 
+  // Where the rider's cash shortfall reports stand, for recent cash deliveries.
+  useEffect(() => {
+    const ids = completedTrips
+      .filter(
+        (t) =>
+          isCashOrder(t) &&
+          Date.now() - new Date(t.delivered_at || t.created_at || 0).getTime() < SHORTFALL_LOOKBACK_MS
+      )
+      .map((t) => t.order_id);
+    if (ids.length === 0) return undefined;
+    let cancelled = false;
+    fetchCashShortfalls(ids).then((byOrder) => {
+      if (!cancelled) setShortfalls(byOrder);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [completedTrips]);
+
   const filteredCompletedTrips = useMemo(() => {
     if (completedFilter === 'cod') {
       return completedTrips.filter(
@@ -476,6 +514,10 @@ export default function TripsScreen() {
   const lifetimeEarnedFormatted = summary ? formatNaira(summary.lifetime_earned_kobo) : formatNaira(0);
   const cashDebtKobo = summary ? summary.cash_debt_kobo : 0;
   const cashDebtFormatted = formatNaira(cashDebtKobo);
+  // A debt below zero is money NodeLink owes the rider (an accepted cash
+  // shortfall report). It is used up by the commission on their next cash trips.
+  const cashCreditKobo = Math.max(0, -cashDebtKobo);
+  const cashCreditFormatted = formatNaira(cashCreditKobo);
   const isCashSuspended = Boolean(summary?.cash_suspended_at);
   // The limit is a portal setting, sent with the summary.
   const cashDebtLimitKobo = debtLimitKobo(summary?.cash_debt_limit_kobo);
@@ -606,10 +648,10 @@ export default function TripsScreen() {
                 <View style={styles.heroGridCard}>
                   <View style={styles.heroMetricHeader}>
                     <Ionicons name="cash-outline" size={14} color={cashDebtKobo > 0 ? '#DC2626' : '#64748B'} />
-                    <Text style={styles.heroSubLabel}>COD Cash Debt</Text>
+                    <Text style={styles.heroSubLabel}>{cashCreditKobo > 0 ? 'Cash Credit' : 'COD Cash Debt'}</Text>
                   </View>
                   <Text style={[styles.heroSubValue, cashDebtKobo > 0 ? { color: '#DC2626' } : { color: '#059669' }]}>
-                    {cashDebtFormatted}
+                    {cashCreditKobo > 0 ? cashCreditFormatted : cashDebtFormatted}
                   </Text>
                 </View>
 
@@ -868,6 +910,16 @@ export default function TripsScreen() {
                         </View>
                       ) : null}
                     </View>
+
+                    {/* Paid short on a cash delivery: report it (24h), then its status */}
+                    {isCash ? (
+                      <CashShortfallCard
+                        trip={trip}
+                        report={shortfalls[trip.order_id]}
+                        // Reporting lowers the cash debt at once, so reload the lot.
+                        onReported={loadData}
+                      />
+                    ) : null}
                   </View>
                 );
               })
@@ -1052,16 +1104,24 @@ export default function TripsScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.remitTitle, { color: cashDebtKobo > 0 ? '#92400E' : '#065F46' }]}>
-                    {cashDebtKobo > 0 ? 'Commission Due to NodeLink' : 'Commissions Fully Cleared'}
+                    {cashDebtKobo > 0
+                      ? 'Commission Due to NodeLink'
+                      : cashCreditKobo > 0
+                      ? 'NodeLink Owes You'
+                      : 'Commissions Fully Cleared'}
                   </Text>
                   <Text style={styles.remitSub}>
                     {cashDebtKobo > 0
                       ? 'From cash deliveries you completed' 
+                      : cashCreditKobo > 0
+                      ? 'Credit from a cash shortfall. It comes off the commission on your next cash trips.'
                       : 'No outstanding commission debt. Good standing.'}
                   </Text>
                 </View>
                 {cashDebtKobo > 0 ? (
                   <Text style={styles.remitDueAmount}>{cashDebtFormatted}</Text>
+                ) : cashCreditKobo > 0 ? (
+                  <Text style={[styles.remitDueAmount, { color: '#059669' }]}>{cashCreditFormatted}</Text>
                 ) : null}
               </View>
 
@@ -1101,7 +1161,11 @@ export default function TripsScreen() {
               ) : (
                 <View style={styles.allClearBadge}>
                   <Ionicons name="checkmark-circle-outline" size={16} color="#059669" />
-                  <Text style={styles.allClearText}>All commissions cleared · No remittance needed</Text>
+                  <Text style={styles.allClearText}>
+                    {cashCreditKobo > 0
+                      ? `${cashCreditFormatted} credit · No remittance needed`
+                      : 'All commissions cleared · No remittance needed'}
+                  </Text>
                 </View>
               )}
             </View>
@@ -1156,6 +1220,11 @@ export default function TripsScreen() {
 
             {/* 3. SUBMITTED REMITTANCE PROOFS LIST */}
             <Text style={styles.sectionHeading}>Submitted Payment Proofs</Text>
+            {remittancesStale && remittances.length > 0 ? (
+              <Text style={styles.remitStaleNote}>
+                Couldn't reach NodeLink. Showing the last statuses we received; pull down to refresh.
+              </Text>
+            ) : null}
             {remittances.length === 0 ? (
               <EmptyState
                 icon="receipt-outline"
@@ -1164,33 +1233,44 @@ export default function TripsScreen() {
                 body="Transfer receipts you submit will appear here with verification status."
               />
             ) : (
-              remittances.map((rem, idx) => (
-                <View key={rem.id || idx} style={styles.tripCard}>
-                  <View style={styles.tripCardHeader}>
-                    <View style={styles.remitBadgeIcon}>
-                      <Ionicons name="cloud-done" size={16} color="#059669" />
+              remittances.map((rem, idx) => {
+                const st = REMITTANCE_STATUS[rem.status] || REMITTANCE_STATUS.pending;
+                return (
+                  <View key={rem.id || idx} style={styles.tripCard}>
+                    <View style={styles.tripCardHeader}>
+                      <View style={[styles.remitBadgeIcon, { backgroundColor: st.bg }]}>
+                        <Ionicons name={st.icon} size={16} color={st.iconColor} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.tripCardTitle}>Commission Remittance</Text>
+                        <Text style={styles.tripCardDate}>
+                          {rem.created_at ? formatTripDate(rem.created_at) : 'Recent'}
+                        </Text>
+                      </View>
+                      <View style={[styles.statusTag, { backgroundColor: st.bg }]}>
+                        <Text style={[styles.statusTagText, { color: st.text }]}>{st.label}</Text>
+                      </View>
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.tripCardTitle}>Commission Remittance</Text>
-                      <Text style={styles.tripCardDate}>
-                        {rem.created_at ? formatTripDate(rem.created_at) : 'Recent'}
+                    <View style={styles.tripCardBody}>
+                      <Text style={styles.breakdownLabel}>Amount Remitted</Text>
+                      <Text style={styles.remitHighlight}>{formatNaira(rem.amount_kobo)}</Text>
+                    </View>
+                    {rem.notes ? (
+                      <Text style={styles.remitNote}>Note: {rem.notes}</Text>
+                    ) : null}
+                    {rem.status !== 'pending' && rem.reviewed_at ? (
+                      <Text style={styles.remitReviewed}>
+                        {rem.status === 'rejected' ? 'Rejected' : 'Confirmed'} {formatTripDate(rem.reviewed_at)}
                       </Text>
-                    </View>
-                    <View style={[styles.statusTag, rem.status === 'cleared' ? styles.statusTagGreen : styles.statusTagAmber]}>
-                      <Text style={[styles.statusTagText, rem.status === 'cleared' ? { color: '#065F46' } : { color: '#92400E' }]}>
-                        {rem.status === 'cleared' ? 'CONFIRMED' : 'UNDER REVIEW'}
+                    ) : null}
+                    {rem.review_note ? (
+                      <Text style={[styles.remitReviewNote, rem.status === 'rejected' && { color: '#B91C1C' }]}>
+                        NodeLink: {rem.review_note}
                       </Text>
-                    </View>
+                    ) : null}
                   </View>
-                  <View style={styles.tripCardBody}>
-                    <Text style={styles.breakdownLabel}>Amount Remitted</Text>
-                    <Text style={styles.remitHighlight}>{formatNaira(rem.amount_kobo)}</Text>
-                  </View>
-                  {rem.notes ? (
-                    <Text style={styles.remitNote}>Note: {rem.notes}</Text>
-                  ) : null}
-                </View>
-              ))
+                );
+              })
             )}
           </>
         )}
@@ -2179,6 +2259,22 @@ const styles = StyleSheet.create({
     marginTop: 4,
     fontStyle: 'italic',
   },
+  remitReviewed: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 4,
+  },
+  remitReviewNote: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.muted,
+    marginTop: 4,
+  },
+  remitStaleNote: {
+    fontSize: 11,
+    color: '#92400E',
+    marginBottom: 8,
+  },
   statusTag: {
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -2186,9 +2282,6 @@ const styles = StyleSheet.create({
   },
   statusTagGreen: {
     backgroundColor: '#DCFCE7',
-  },
-  statusTagAmber: {
-    backgroundColor: '#FEF3C7',
   },
   statusTagText: {
     fontSize: 10,
