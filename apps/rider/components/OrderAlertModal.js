@@ -49,6 +49,38 @@ const lapsedOrderIds = new Set();
 // When each offer was first seen, so its countdown survives being queued.
 const offerFirstSeen = new Map();
 
+// An address clamped to `lines`, with a "View more" link only when it really
+// is cut off. The first pass renders unclamped to count the lines, because
+// onTextLayout on a clamped Text doesn't report the hidden ones on every
+// platform. Key it by order + text so a new offer measures afresh.
+function ExpandableAddress({ text, lines = 1, style }) {
+  const [lineCount, setLineCount] = useState(null);
+  const [expanded, setExpanded] = useState(false);
+  const isLong = lineCount != null && lineCount > lines;
+
+  return (
+    <View>
+      <Text
+        style={style}
+        numberOfLines={lineCount == null || expanded ? undefined : lines}
+        onTextLayout={lineCount == null ? (e) => setLineCount(e.nativeEvent.lines.length) : undefined}
+      >
+        {text}
+      </Text>
+      {isLong ? (
+        <Pressable
+          onPress={() => setExpanded((v) => !v)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? 'Show less of the address' : 'Show the full address'}
+        >
+          <Text style={styles.viewMoreLink}>{expanded ? 'View less' : 'View more'}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 const formatCountdown = (secs) =>
   `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
@@ -569,9 +601,12 @@ export function OrderAlertModal() {
                   📞 {assignedOrder.sender_display_phone}
                 </Text>
               ) : null}
-              <Text style={styles.customerNote} numberOfLines={2}>
-                📍 {assignedOrder.pickup_label || assignedOrder.customer_address || 'Inside the service node'}
-              </Text>
+              <ExpandableAddress
+                key={`sender-${assignedOrder.id}`}
+                style={styles.customerNote}
+                lines={2}
+                text={`📍 ${assignedOrder.pickup_label || assignedOrder.customer_address || 'Inside the service node'}`}
+              />
             </View>
           </View>
 
@@ -591,9 +626,7 @@ export function OrderAlertModal() {
               </View>
               <View style={styles.routeCopy}>
                 <Text style={styles.routeLabel}>PICKUP LOCATION</Text>
-                <Text style={styles.routeAddress} numberOfLines={1}>
-                  {pickup}
-                </Text>
+                <ExpandableAddress key={`pickup-${assignedOrder.id}`} style={styles.routeAddress} text={pickup} />
               </View>
             </View>
             <View style={styles.routeConnectorLine} />
@@ -614,9 +647,11 @@ export function OrderAlertModal() {
                   <Text style={styles.routeRecipientName} numberOfLines={1}>
                     👤 To: <Text style={{ fontWeight: '800', color: colors.charcoal }}>{recipientName}</Text>
                   </Text>
-                  <Text style={styles.routeAddress} numberOfLines={1}>
-                  📍 {dropoff}
-                </Text>
+                  <ExpandableAddress
+                    key={`dropoff-${assignedOrder.id}`}
+                    style={styles.routeAddress}
+                    text={`📍 ${dropoff}`}
+                  />
               </View>
             </View>
           </View>
@@ -961,6 +996,12 @@ const styles = StyleSheet.create({
     color: colors.charcoal,
     fontWeight: '600',
     marginTop: 1,
+  },
+  viewMoreLink: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.green,
+    marginTop: 2,
   },
   routeConnectorLine: {
     width: 2,
