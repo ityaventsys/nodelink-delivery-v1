@@ -18,6 +18,7 @@ export const RETURN_REASON_LABELS = {
   receiver_unreachable: 'The receiver could not be reached',
   wrong_address: 'The address was wrong or incomplete',
   receiver_refused: 'The receiver refused the package',
+  receiver_refused_to_pay: 'The receiver refused to pay',
   other: 'Other',
 };
 

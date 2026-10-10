@@ -1,5 +1,6 @@
 import { supabase } from './supabaseClient';
 import { ensureRiderSession } from './authSession';
+import { isCashOrder } from './payments';
 
 // Order returns and return claims (portal 0094 / 0095).
 //
@@ -15,8 +16,17 @@ export const RETURN_REASONS = [
   { code: 'receiver_unreachable', label: 'Receiver not answering calls' },
   { code: 'wrong_address', label: 'Wrong or incomplete address' },
   { code: 'receiver_refused', label: 'Receiver refused the package' },
+  // Portal 0108. Only for cash the rider has not been paid: the server refuses
+  // it on a card or POS order, and while someone is recorded as having paid.
+  { code: 'receiver_refused_to_pay', label: 'Receiver refused to pay', cashOnly: true },
   { code: 'other', label: 'Other reason' },
 ];
+
+/** The reasons that apply to this order. */
+export function returnReasonsFor(order) {
+  const unpaidCash = isCashOrder(order) && !order?.customer_paid_at;
+  return RETURN_REASONS.filter((reason) => !reason.cashOnly || unpaidCash);
+}
 
 export function isReturning(order) {
   return order?.return_status === 'in_progress' || order?.return_status === 'rejected';
@@ -26,6 +36,9 @@ const HINT_MESSAGES = {
   reason_code_invalid: 'Choose a reason for the return.',
   note_required: 'Explain why the order is being returned.',
   return_exists: 'A return is already under way for this order.',
+  not_cash_order: 'This order is not paid to you in cash, so that reason does not apply.',
+  cash_already_confirmed:
+    'You recorded that you were paid for this order. Clear that on the order first, then start the return.',
   return_not_open: 'This return can no longer be withdrawn.',
   message_too_short: 'Explain your claim in at least 10 characters.',
   no_return: 'This order was not returned.',

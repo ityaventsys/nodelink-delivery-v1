@@ -80,6 +80,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   // Already paid to NodeLink (card in the app, or POS at the node): nothing
   // is collected at the handover, the return closes as 'prepaid' (0096).
   const alreadyPaid = !!order.customer_paid_at;
+  // The rider recorded that the sender paid them in cash up front (portal
+  // 0108): the sender is not asked to pay again for the return.
+  const paidRiderInCash = !alreadyPaid && order.cash_received_from === 'sender';
 
   // Pay NodeLink for a won claim (Paystack, purpose 'return_claim').
   async function handlePayClaim() {
@@ -198,14 +201,16 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           {reason ? <Text style={styles.reason}>Rider's reason: {reason}</Text> : null}
           <View style={styles.cashBox}>
             <Ionicons
-              name={alreadyPaid ? 'checkmark-circle-outline' : 'cash-outline'}
+              name={alreadyPaid || paidRiderInCash ? 'checkmark-circle-outline' : 'cash-outline'}
               size={16}
               color={colors.charcoal}
             />
             <Text style={styles.cashText}>
               {alreadyPaid
                 ? 'Already paid. You pay the rider nothing when you receive it.'
-                : `You pay the rider ${price} in cash when you receive it.`}
+                : paidRiderInCash
+                  ? `Your rider confirmed you already paid ${price} in cash. You pay nothing more when you receive it.`
+                  : `You pay the rider ${price} in cash when you receive it.`}
             </Text>
           </View>
         </>

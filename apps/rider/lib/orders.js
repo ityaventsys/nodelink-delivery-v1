@@ -41,7 +41,7 @@ export const ORDER_COLUMNS =
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
-  'return_status, return_settlement, customer_paid_at';
+  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -123,6 +123,7 @@ export function compactOrderForCache(norm) {
     rider_arrived_at: norm.rider_arrived_at,
     payment_method: norm.payment_method,
     customer_paid_at: norm.customer_paid_at,
+    cash_received_from: norm.cash_received_from,
   };
 }
 
@@ -495,16 +496,18 @@ const ACTIVE_ORDERS_CACHE_KEY = 'nodelink_active_orders_cache_v1';
  *   server). Falls back to a direct query, then a local cache, when offline.
  */
 // rider_available_orders returns a fixed column list that predates returns
-// (portal 0094) and card payments (0096), so the return state, pickup-arrival
-// stamp and whether the customer has paid are read from `orders` and merged
-// in. Best-effort: on failure the rows go through as-is.
+// (portal 0094), card payments (0096) and the cash record (0108), so the
+// return state, pickup-arrival stamp, whether the customer has paid and who
+// the rider says paid them in cash are read from `orders` and merged in. Best-effort: on failure the rows go through as-is.
 async function withReturnState(rows) {
   const ids = (rows || []).map((o) => o.order_id || o.id).filter(Boolean);
   if (ids.length === 0) return rows;
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at')
+      .select(
+        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from'
+      )
       .in('id', ids);
     if (error || !Array.isArray(data)) return rows;
     const byId = new Map(data.map((r) => [r.id, r]));
@@ -523,6 +526,7 @@ async function withReturnState(rows) {
               ? { payment_mode: extra.payment_method === 'cash' ? 'cod' : 'prepay' }
               : null),
             customer_paid_at: extra.customer_paid_at ?? null,
+            cash_received_from: extra.cash_received_from ?? null,
           }
         : o;
     });

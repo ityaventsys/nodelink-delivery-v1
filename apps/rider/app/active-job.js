@@ -56,6 +56,7 @@ import {
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
 import { formatKobo, getOrderMoney } from '../lib/payments';
 import { CashBreakdown } from '../components/CashBreakdown';
+import { CashReceivedCheck } from '../components/CashReceivedCheck';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
 import { session } from '../lib/session';
 import { getDirectionsRoute } from '../lib/directions';
@@ -67,7 +68,15 @@ import { checkArrival, hasArrived, subscribeArrival } from '../lib/arrivalWatch'
 import { ArrivedButton } from '../components/ArrivedButton';
 import { getJobTarget, targetPoint } from '../lib/jobTarget';
 import { showBlockedIfDisciplined } from '../lib/disciplineNav';
-import { RETURN_REASONS, isReturning, initiateReturn, withdrawReturn, fetchReturnOutcome } from '../lib/returns';
+import {
+  RETURN_REASONS,
+  returnReasonsFor,
+  isReturning,
+  initiateReturn,
+  withdrawReturn,
+  fetchReturnOutcome,
+} from '../lib/returns';
+import { useCashReceived } from '../lib/cashReceived';
 import { ReturnClaimCard } from '../components/ReturnClaimCard';
 
 import { fetchActiveNodes } from '../lib/nodes';
@@ -345,6 +354,7 @@ export default function ActiveJobScreen() {
   }, [localOrder?.id, state.activeOrder?.id]);
 
   const order = localOrder || state.activeOrder;
+  const { paidBy: cashPaidBy } = useCashReceived(order);
   const status = order?.status || null;
 
   const pickup = useMemo(() => pointFrom(order, 'pickup'), [order]);
@@ -654,9 +664,13 @@ export default function ActiveJobScreen() {
   // A card trip the customer hasn't paid for yet — pickup is refused until
   // they pay or switch to cash (portal 0096).
   const cardUnpaid = isAssigned && order?.payment_method === 'online' && !order?.customer_paid_at;
-  // Already paid to NodeLink (card or POS): a return collects no cash.
+  // Already paid to NodeLink (card or POS): a return collects no cash. Nor
+  // does one where the rider recorded that the sender paid them up front.
+  const senderPaidCash = !order?.customer_paid_at && cashPaidBy === 'sender';
   const returnCashNote = order?.customer_paid_at
     ? 'This order is already paid, so you collect nothing. NodeLink pays you your share.'
+    : senderPaidCash
+    ? 'the sender has already paid you, so you collect nothing more.'
     : `collect ${formatNaira(order?.price_kobo)} in cash from them.`;
 
   // Actions
@@ -1596,7 +1610,11 @@ export default function ActiveJobScreen() {
 
           {/* Payment: COD shows the full amount to collect and how it splits */}
           {isCash ? (
-            <CashBreakdown order={order} />
+            <>
+              <CashBreakdown order={order} />
+              {/* The sender may pay up front, so this is offered for the whole trip. */}
+              {returning ? null : <CashReceivedCheck order={order} />}
+            </>
           ) : (
             // Card trip (portal 0096): it must be paid before pickup.
             <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
@@ -2219,13 +2237,15 @@ export default function ActiveJobScreen() {
                 <Text style={styles.cancelSub}>
                   {order.customer_paid_at
                     ? 'You take the package back to the pickup address. The sender is notified. The order is already paid, so you collect nothing and NodeLink pays you your share.'
+                    : senderPaidCash
+                    ? 'You take the package back to the pickup address. The sender is notified. You recorded that the sender already paid you, so you collect nothing more.'
                     : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(order.price_kobo)} in cash when they receive it.`}
                 </Text>
               </View>
             </View>
 
             <Text style={styles.cancelReasonHeader}>WHY IS THE ORDER BEING RETURNED? (REQUIRED):</Text>
-            {RETURN_REASONS.map((reason) => {
+            {returnReasonsFor(order).map((reason) => {
               const isSelected = selectedReturnReason === reason.code;
               return (
                 <Pressable

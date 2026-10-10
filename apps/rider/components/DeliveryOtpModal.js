@@ -5,6 +5,7 @@ import {
   StyleSheet,
   Modal,
   Pressable,
+  ScrollView,
   ActivityIndicator,
   Alert,
 } from 'react-native';
@@ -19,6 +20,8 @@ import { supabase } from '../lib/supabaseClient';
 import { ensureRiderSession, forceSignOut } from '../lib/authSession';
 import { setActiveOrder } from '../lib/riderState';
 import { CashBreakdown } from './CashBreakdown';
+import { CashReceivedCheck, needsCashConfirmation } from './CashReceivedCheck';
+import { clearCashReceived, useCashReceived } from '../lib/cashReceived';
 import KeyboardAvoider from './KeyboardAvoider';
 
 const RESEND_COOLDOWN_SEC = 60;
@@ -30,6 +33,7 @@ const RESEND_COOLDOWN_SEC = 60;
  * - Rider enters the 6-digit code collected from receiver
  * - Uses rider_complete_delivery RPC for verification
  * - Supports resend via rider_request_pin_resend RPC
+ * - On a cash order, the rider must first confirm they have the cash
  */
 export function DeliveryOtpModal({
   visible,
@@ -45,6 +49,9 @@ export function DeliveryOtpModal({
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const cooldownTimerRef = useRef(null);
+  const cash = useCashReceived(order);
+  // Still saving counts as not confirmed: the server checks its own record.
+  const awaitingCash = needsCashConfirmation(order) && (!cash.paidBy || cash.saving);
 
   const rawReceiverPhone =
     order?.receiver_phone ||
@@ -153,7 +160,7 @@ export function DeliveryOtpModal({
   };
 
   const handleVerifyDeliveryOtp = async () => {
-    if (code.length < 6 || verifying || !order?.id) return;
+    if (code.length < 6 || verifying || !order?.id || awaitingCash) return;
     setVerifying(true);
     setError('');
 
@@ -174,7 +181,16 @@ export function DeliveryOtpModal({
 
       if (error) {
         const errorMsg = error.message.toLowerCase();
-        
+
+        // The server has nobody recorded as having paid, whatever this phone
+        // believed. Checked before the PIN, so no PIN attempt was used.
+        if (error.hint === 'cash_not_confirmed') {
+          clearCashReceived(order.id);
+          setError('Confirm who paid you the cash above, then enter the code again.');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+          return;
+        }
+
         if (errorMsg.includes('incorrect') || errorMsg.includes('invalid') || errorMsg.includes('wrong')) {
           setError('Incorrect code. Please verify the code with the receiver.');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -255,8 +271,13 @@ export function DeliveryOtpModal({
           </View>
 
           {/* PIN Entry Content */}
-          <View style={styles.stepContent}>
+          <ScrollView
+            style={styles.stepContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
             <CashBreakdown order={order} />
+            <CashReceivedCheck order={order} />
             <View style={styles.infoBox}>
               <Ionicons name="chatbox-ellipses" size={18} color="#059669" />
               <Text style={styles.infoText}>
@@ -294,7 +315,7 @@ export function DeliveryOtpModal({
 
             <Button
               onPress={handleVerifyDeliveryOtp}
-              disabled={code.length < 6 || verifying}
+              disabled={code.length < 6 || verifying || awaitingCash}
               loading={verifying}
               size="lg"
               variant="primary"
@@ -304,6 +325,11 @@ export function DeliveryOtpModal({
             >
               Confirm Delivery
             </Button>
+            {awaitingCash ? (
+              <Text style={styles.cashHint}>
+                Confirm who paid you above before completing this cash delivery.
+              </Text>
+            ) : null}
 
             <View style={styles.resendRow}>
               <Text style={styles.resendLabel}>Receiver didn't receive the SMS?</Text>
@@ -326,7 +352,7 @@ export function DeliveryOtpModal({
                 </Text>
               </Pressable>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </KeyboardAvoider>
     </Modal>
@@ -345,6 +371,8 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: spacing.lg,
     paddingBottom: 36,
+    // Taller than the space above the keyboard on small phones: the body scrolls.
+    maxHeight: '92%',
   },
   header: {
     flexDirection: 'row',
@@ -375,6 +403,7 @@ const styles = StyleSheet.create({
   },
   stepContent: {
     width: '100%',
+    flexGrow: 0,
   },
   infoBox: {
     flexDirection: 'row',
@@ -433,6 +462,12 @@ const styles = StyleSheet.create({
   ctaBtn: {
     marginTop: 12,
     borderRadius: 14,
+  },
+  cashHint: {
+    fontSize: 12,
+    color: '#92400E',
+    textAlign: 'center',
+    marginTop: 8,
   },
   resendRow: {
     alignItems: 'center',
