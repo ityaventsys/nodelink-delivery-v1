@@ -75,8 +75,9 @@ export function ReturnClaimCard({ orderId, onFiled }) {
     );
   }
 
-  // Only a rejected return can be claimed for.
-  if (!claim && !ret?.rejected_at) return null;
+  // Only a rejected return can be claimed for, and never the rider's own
+  // trip cancel (portal 0113).
+  if (!claim && (!ret?.rejected_at || ret.reason_code === 'rider_cancelled')) return null;
 
   if (claim) {
     const won = claim.status === 'won';

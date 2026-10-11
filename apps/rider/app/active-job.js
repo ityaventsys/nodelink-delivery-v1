@@ -72,12 +72,14 @@ import {
   RETURN_REASONS,
   returnReasonsFor,
   isReturning,
+  isTripCancelled,
   initiateReturn,
   withdrawReturn,
   fetchReturnOutcome,
 } from '../lib/returns';
 import { useCashReceived } from '../lib/cashReceived';
 import { ReturnClaimCard } from '../components/ReturnClaimCard';
+import { CancelTripSheet } from '../components/CancelTripSheet';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import KeyboardAvoider from '../components/KeyboardAvoider';
@@ -184,6 +186,7 @@ export default function ActiveJobScreen() {
   const [selectedReturnReason, setSelectedReturnReason] = useState(RETURN_REASONS[0].code);
   const [returnNote, setReturnNote] = useState('');
   const [returnBusy, setReturnBusy] = useState(false);
+  const [cancelTripVisible, setCancelTripVisible] = useState(false);
   const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
   const [activeOrderTicket, setActiveOrderTicket] = useState(null);
   const [vehicleType, setVehicleType] = useState('motorcycle');
@@ -308,6 +311,15 @@ export default function ActiveJobScreen() {
     fetchReturnOutcome(returnedId).then((row) => {
       if (!isMounted || row?.status !== 'returned' || returningIdRef.current !== returnedId) return;
       returningIdRef.current = null;
+      // The rider's own trip cancel (portal 0113): nothing to collect or claim.
+      if (isTripCancelled(row)) {
+        Alert.alert(
+          'Trip closed',
+          'The package is back with the sender. You are not paid for this trip, and the commission was added to what you owe NodeLink.',
+          [{ text: 'OK', onPress: () => router.replace('/(main)') }]
+        );
+        return;
+      }
       const cashTrip = row.return_settlement === 'cash_trip';
       // 'prepaid' (portal 0096): already paid to NodeLink — nothing to collect.
       const prepaid = row.return_settlement === 'prepaid';
@@ -658,6 +670,8 @@ export default function ActiveJobScreen() {
   // the package is going (portal 0094).
   const returnStatus = order?.return_status || null;
   const returning = isReturning(order);
+  // The rider's own trip cancel (portal 0113): no resuming, no claim.
+  const tripCancelled = returning && isTripCancelled(order);
   // Cancelling after arriving at the pickup is a release with no strike;
   // before arriving it counts as one.
   const atPickup = isAssigned && (arrived || Boolean(order?.rider_arrived_at));
@@ -936,6 +950,23 @@ export default function ActiveJobScreen() {
     } finally {
       setReturnBusy(false);
     }
+  };
+
+  const handleTripCancelled = (row) => {
+    const nextOrder = {
+      ...order,
+      status: row?.status || 'in_transit',
+      return_status: row?.return_status || 'in_progress',
+      status_reason: row?.status_reason || 'Trip cancelled by the rider',
+    };
+    setLocalOrder(nextOrder);
+    setActiveOrder(nextOrder);
+    setCancelTripVisible(false);
+    setNavigating(true);
+    Alert.alert(
+      'Trip cancelled',
+      'Take the package back to the sender. The sender and NodeLink support have been notified.'
+    );
   };
 
   const handleWithdrawReturn = () => {
@@ -1762,12 +1793,20 @@ export default function ActiveJobScreen() {
                       color={returnStatus === 'rejected' ? '#DC2626' : '#B45309'}
                     />
                     <Text style={styles.returnNoticeTitle}>
-                      {returnStatus === 'rejected' ? 'Sender did not accept the package' : 'Returning to sender'}
+                      {returnStatus === 'rejected'
+                        ? 'Sender did not accept the package'
+                        : tripCancelled
+                        ? 'You cancelled this trip'
+                        : 'Returning to sender'}
                     </Text>
                   </View>
                   <Text style={styles.returnNoticeBody}>
                     {returnStatus === 'rejected'
                       ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
+                      : tripCancelled
+                      ? senderPaidCash
+                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(order.price_kobo)} they paid you. You are not paid for this trip.`
+                        : 'Take the package back to the pickup address and have the sender confirm they have it. Collect nothing from the sender. You are not paid for this trip.'
                       : order.customer_paid_at
                       ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
                       : `Take the package back to the pickup address. When the sender confirms they have it, ${returnCashNote}`}
@@ -1776,7 +1815,7 @@ export default function ActiveJobScreen() {
 
                 {returnStatus === 'rejected' ? (
                   <ReturnClaimCard orderId={order.id} />
-                ) : (
+                ) : tripCancelled ? null : (
                   <Pressable
                     onPress={handleWithdrawReturn}
                     disabled={returnBusy}
@@ -1827,6 +1866,18 @@ export default function ActiveJobScreen() {
                   <Ionicons name="return-up-back" size={14} color="#EF4444" />
                   <Text style={styles.cancelLinkText}>Return to sender</Text>
                 </Pressable>
+
+                {/* The rider's own choice: he pays the commission (portal 0113) */}
+                <Pressable
+                  onPress={() => setCancelTripVisible(true)}
+                  disabled={updatingStatus || returnBusy}
+                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel this trip"
+                >
+                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Cancel trip</Text>
+                </Pressable>
               </View>
             ) : status === 'picked_up' ? (
               <View style={styles.assignedActionCol}>
@@ -1853,6 +1904,18 @@ export default function ActiveJobScreen() {
                 >
                   <Ionicons name="return-up-back" size={14} color="#EF4444" />
                   <Text style={styles.cancelLinkText}>Return to sender</Text>
+                </Pressable>
+
+                {/* The rider's own choice: he pays the commission (portal 0113) */}
+                <Pressable
+                  onPress={() => setCancelTripVisible(true)}
+                  disabled={updatingStatus || returnBusy}
+                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel this trip"
+                >
+                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                  <Text style={styles.cancelLinkText}>Cancel trip</Text>
                 </Pressable>
               </View>
             ) : (
@@ -2393,11 +2456,20 @@ export default function ActiveJobScreen() {
         </KeyboardAvoider>
       </Modal>
 
+      <CancelTripSheet
+        visible={cancelTripVisible}
+        order={order}
+        coords={riderLocation}
+        onClose={() => setCancelTripVisible(false)}
+        onCancelled={handleTripCancelled}
+      />
+
       {/* Delivery Verification OTP Modal */}
       <DeliveryOtpModal
         visible={deliveryOtpModalVisible}
         onClose={() => setDeliveryOtpModalVisible(false)}
         order={order}
+        coords={riderLocation}
         onDeliveryVerified={handleCompleteDeliveryAction}
       />
 
