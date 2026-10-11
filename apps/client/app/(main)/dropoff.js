@@ -10,7 +10,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
-import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
+import { dropoffLabelFor, isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
 import {
@@ -508,7 +508,7 @@ export default function DropoffScreen() {
     applyDropoffPoint(
       latitude,
       longitude,
-      formattedAddress || suggestion.mainText,
+      dropoffLabelFor(suggestion.mainText, formattedAddress, suggestion.secondaryText),
       city,
       isAreaLevelPlace(suggestion.types, hasStreetLevel)
     );
