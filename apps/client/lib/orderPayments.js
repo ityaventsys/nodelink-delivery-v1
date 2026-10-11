@@ -145,6 +145,23 @@ export async function fetchOrderPayment(orderId) {
   return error ? null : data;
 }
 
+/**
+ * How the customer paid NodeLink for an order: 'paystack' (card in the app),
+ * 'pos' (at the NodeLink point), or null when unknown.
+ */
+export async function fetchOrderPaymentProvider(orderId) {
+  const { data, error } = await supabase
+    .from('customer_payments')
+    .select('provider')
+    .eq('order_id', orderId)
+    .eq('purpose', 'order')
+    .eq('status', 'success')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return error ? null : data?.provider || null;
+}
+
 /** What to tell the customer about a refund, or null if there isn't one. */
 export function refundStatusText(payment) {
   switch (payment?.refund_status) {

@@ -49,6 +49,7 @@ import { ReturnClaimCard } from '../components/ReturnClaimCard';
 import { CashShortfallCard } from '../components/CashShortfallCard';
 import { fetchCashShortfalls } from '../lib/cashShortfall';
 import KeyboardAvoider from '../components/KeyboardAvoider';
+import { SupportLines } from '../components/SupportLines';
 
 // Claims stay visible a while after the 48h filing window so the rider can
 // still read the decision.
@@ -762,6 +763,8 @@ export default function TripsScreen() {
               </View>
             ) : null}
 
+            <SupportLines title="Something wrong with your earnings? Call NodeLink support" />
+
             {/* 3. SUB-FILTER CHIPS FOR COMPLETED TRIPS */}
             <View style={styles.subFilterRow}>
               {COMPLETED_FILTERS.map((f) => {
@@ -1217,6 +1220,8 @@ export default function TripsScreen() {
                 </View>
               </View>
             ) : null}
+
+            <SupportLines title="Something wrong with a remittance? Call NodeLink support" />
 
             {/* 3. SUBMITTED REMITTANCE PROOFS LIST */}
             <Text style={styles.sectionHeading}>Submitted Payment Proofs</Text>

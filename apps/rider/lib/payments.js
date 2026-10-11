@@ -9,7 +9,6 @@ export const NODELINK_BANK_DETAILS = {
   bankName: 'Moniepoint Microfinance Bank',
   accountName: 'NodeLink Logistics Ltd',
   accountNumber: '8210349912',
-  supportPhone: '+234 800 NODELINK',
 };
 
 export const PLATFORM_FEE_PERCENT = 20; // NodeLink 20% commission
