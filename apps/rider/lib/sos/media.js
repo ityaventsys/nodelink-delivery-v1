@@ -1,9 +1,10 @@
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
-import { Audio } from 'expo-av';
+import { getRecordingPermissionsAsync } from 'expo-audio';
 import { supabase } from '../supabaseClient';
 import { ensureRiderSession } from '../authSession';
 import { base64ToArrayBuffer } from '../pickupPhoto';
+import { VOICE_NOTE_PRESET, speechPreset, startRecorder, stopRecorder } from '../audio';
 import { classifySosError, postSosMedia } from './api';
 import { SOS_DIR, readMediaQueue, readState, updateMediaQueue } from './storage';
 
@@ -172,21 +173,7 @@ export async function processMediaQueue() {
 
 // ---------- audio recording ----------
 
-const AUDIO_PRESET = {
-  ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-  android: {
-    ...Audio.RecordingOptionsPresets.HIGH_QUALITY.android,
-    numberOfChannels: 1,
-    sampleRate: 22050,
-    bitRate: 48000,
-  },
-  ios: {
-    ...Audio.RecordingOptionsPresets.HIGH_QUALITY.ios,
-    numberOfChannels: 1,
-    sampleRate: 22050,
-    bitRate: 48000,
-  },
-};
+const AUDIO_PRESET = speechPreset(VOICE_NOTE_PRESET, { sampleRate: 22050, bitRate: 48000 });
 
 let recording = null;
 let segmentTimer = null;
@@ -198,10 +185,7 @@ async function finishSegment() {
   recording = null;
   if (!rec) return;
   try {
-    const status = await rec.getStatusAsync();
-    await rec.stopAndUnloadAsync();
-    const uri = rec.getURI();
-    const durationMs = status?.durationMillis ?? 0;
+    const { uri, durationMs } = await stopRecorder(rec);
     const { ticketId } = await readState();
     if (uri && ticketId && durationMs >= MIN_SEGMENT_MS) {
       await enqueueSosMedia({ ticketId, uri, kind: 'audio', durationMs });
@@ -215,19 +199,13 @@ async function startSegment() {
   if (!recordingActive) return;
   try {
     // Never prompt: a permission dialog is exactly what we must not show.
-    const perm = await Audio.getPermissionsAsync();
+    const perm = await getRecordingPermissionsAsync();
     if (perm.status !== 'granted') {
       recordingActive = false;
       return;
     }
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: true,
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: false,
-    });
-    const { recording: rec } = await Audio.Recording.createAsync(AUDIO_PRESET);
-    recording = rec;
+    // Background recording is switched on for the 'sos' holder in lib/audio.js.
+    recording = await startRecorder(AUDIO_PRESET, 'sos');
     segmentTimer = setTimeout(async () => {
       await finishSegment();
       startSegment();
@@ -253,5 +231,4 @@ export async function stopAudioRecording() {
   recordingActive = false;
   clearTimeout(segmentTimer);
   await finishSegment();
-  Audio.setAudioModeAsync({ allowsRecordingIOS: false, staysActiveInBackground: false }).catch(() => {});
 }

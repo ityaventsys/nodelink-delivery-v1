@@ -37,6 +37,7 @@ import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
 import ReturnPanel from '../../components/ReturnPanel';
+import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
 import ReasonModal from '../../components/ReasonModal';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
@@ -1132,6 +1133,9 @@ export default function TrackOrderScreen() {
           />
         ) : null}
 
+        {/* The rider reported being paid short on this cash delivery (portal 0108) */}
+        {selected ? <CashShortfallPanel order={selected} /> : null}
+
         {riderAtPickup ? (
           <View style={styles.arrivedBanner}>
             <View style={styles.arrivedIconWrap}>
@@ -1153,11 +1157,18 @@ export default function TrackOrderScreen() {
               <Ionicons name="cash-outline" size={18} color="#B45309" />
             </View>
             <View style={styles.flex}>
-              <Text style={styles.codTitle}>Cash on delivery</Text>
+              <Text style={styles.codTitle}>
+                {selected.cash_received_from === 'sender' ? 'Paid in cash' : 'Cash on delivery'}
+              </Text>
+              {/* Who the rider says paid them (portal 0108) */}
               <Text style={styles.codText}>
-                {selected.price_kobo != null
-                  ? `The receiver pays ${naira(selected.price_kobo)} in cash to the courier on delivery.`
-                  : 'The receiver pays the courier in cash on delivery.'}
+                {selected.cash_received_from === 'sender'
+                  ? `Your rider confirmed you paid ${naira(selected.price_kobo)} in cash. The receiver pays nothing. Contact support if that is not right.`
+                  : selected.cash_received_from === 'receiver'
+                    ? `Your rider confirmed the receiver paid ${naira(selected.price_kobo)} in cash.`
+                    : selected.price_kobo != null
+                      ? `The receiver pays ${naira(selected.price_kobo)} in cash to the courier on delivery.`
+                      : 'The receiver pays the courier in cash on delivery.'}
               </Text>
             </View>
           </View>
@@ -1448,7 +1459,11 @@ export default function TrackOrderScreen() {
                 <Text style={styles.detailsLabel}>Payment</Text>
                 <Text style={styles.detailsValue}>
                   {selected.payment_method === 'cash'
-                    ? 'Cash on delivery'
+                    ? selected.cash_received_from === 'sender'
+                      ? 'Cash, paid by you'
+                      : selected.cash_received_from === 'receiver'
+                        ? 'Cash, paid by the receiver'
+                        : 'Cash on delivery'
                     : selected.customer_paid_at
                       ? 'Card, paid'
                       : 'Card, not paid yet'}

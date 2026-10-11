@@ -141,7 +141,11 @@ What happens for these two accounts, with **no app change**:
   in the last 15 minutes, a demo order is kept on offer to him. One he
   declines or lets expire is offered again within a minute.
 - Not triggered by demo activity: SOS SMS and the portal alarm, late-delivery
-  alerts, sanctions, cash-commission debt.
+  alerts, sanctions.
+- **Cash debt (changed 2026-10-09, migration 0109).** A demo cash trip now
+  adds its commission to the demo rider's cash debt, so the earnings screen
+  shows it. The demo rider is never suspended from cash trips, however large
+  the debt gets. See `PORTAL_NOTE_demo_rider_cash_debt.md`.
 - Deleting the demo customer's account works like any other. Signing in
   again with the same number gives a demo account again.
 

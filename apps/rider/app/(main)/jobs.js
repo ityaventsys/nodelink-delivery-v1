@@ -36,7 +36,7 @@ import {
   isActiveJobStatus,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
-import { getRiderDebtStatus } from '../../lib/payments';
+import { getRiderDebtStatus, formatNaira } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
 import { showBlockedIfDisciplined } from '../../lib/disciplineNav';
 import { useOpeningHours, formatOpeningTime } from '../../lib/openingHours';
@@ -166,7 +166,7 @@ export default function JobsScreen() {
       if (debtCap.isBlocked) {
         Alert.alert(
           'Job Dispatch Blocked',
-          'Your outstanding COD commission debt has reached ₦10,000. Please remit your commission in Earnings & Settlements to continue claiming cash delivery jobs.',
+          `Your outstanding COD commission debt has reached ${formatNaira(debtCap.maxDebtKobo)}. Please remit your commission in Earnings & Settlements to continue claiming cash delivery jobs.`,
           [
             { text: 'Later', style: 'cancel' },
             { text: 'View Remittance', onPress: () => router.push('/trips') },

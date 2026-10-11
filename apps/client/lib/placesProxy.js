@@ -48,7 +48,7 @@ export async function getPlaceDetails(placeId, sessionToken) {
 }
 
 /**
- * Road-time estimate for the pickup-node → dropoff leg, for quote_price()'s
+ * Road-time estimate for the pickup → dropoff leg, for quote_price()'s
  * p_duration_seconds. Best-effort — callers should fall back to 0 on error
  * rather than block pricing on it (the portal's guide confirms 0 is a safe,
  * documented fallback: route-matched quotes ignore duration entirely, and
@@ -91,6 +91,23 @@ export async function reverseGeocodeZone(lat, lng) {
     return { zone: null, error: error.message ?? 'Could not resolve dropoff zone' };
   }
   return { zone: data?.zone ?? null, error: data?.ok === false ? data?.error ?? null : null };
+}
+
+/**
+ * The nearest thing Google has a name for at a point, and (for a building or
+ * landmark) how far from the point it actually is — same `reverse-geocode`
+ * action as reverseGeocodeZone. `place` is null on any error, and on a
+ * places-proxy deployed before it returned `place`; lib/pickupLabel.js falls
+ * back to the device geocoder then.
+ *
+ * @returns {Promise<{ place: { name: string, area: string|null, kind: 'point'|'street'|'area', distanceMeters: number|null }|null }>}
+ */
+export async function reverseGeocodePlace(lat, lng) {
+  const { data, error } = await supabase.functions.invoke('places-proxy', {
+    body: { action: 'reverse-geocode', lat, lng },
+  });
+  if (error) return { place: null };
+  return { place: data?.place ?? null };
 }
 
 /**

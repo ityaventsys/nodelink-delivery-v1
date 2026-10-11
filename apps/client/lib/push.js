@@ -15,10 +15,24 @@ import {
 } from './riderArrived';
 
 const ORDER_STATUS_TYPES = ['order_delivered', 'order_failed'];
+// Cash notices to the sender (portal 0108): the rider says the sender paid
+// them, took that back, reported being paid short, or NodeLink accepted that
+// report and the sender owes the difference. Each opens the order.
+const ORDER_CASH_TYPES = [
+  'order_cash_received',
+  'order_cash_received_withdrawn',
+  'order_cash_shortfall_reported',
+  'order_cash_shortfall_charge',
+];
 // Pushes whose tap opens the order (tracking, or rating for delivered).
 // A new message from the rider on an order's chat (portal 0091).
 const CHAT_MESSAGE_PUSH_TYPE = 'chat_message';
-const ORDER_TAP_TYPES = [...ORDER_STATUS_TYPES, RIDER_ARRIVED_PUSH_TYPE, CHAT_MESSAGE_PUSH_TYPE];
+const ORDER_TAP_TYPES = [
+  ...ORDER_STATUS_TYPES,
+  ...ORDER_CASH_TYPES,
+  RIDER_ARRIVED_PUSH_TYPE,
+  CHAT_MESSAGE_PUSH_TYPE,
+];
 
 // Tap on an order push that FCM itself displayed (app backgrounded/killed —
 // notifee never sees these, so lib/orderWatcher.js can't route them).
@@ -108,7 +122,10 @@ export async function initPush() {
       await handleForegroundRiderArrived(remoteMessage);
       return;
     }
-    if (ORDER_STATUS_TYPES.includes(type) && remoteMessage?.notification) {
+    if (
+      (ORDER_STATUS_TYPES.includes(type) || ORDER_CASH_TYPES.includes(type)) &&
+      remoteMessage?.notification
+    ) {
       await showOrderStatusNotification(
         remoteMessage.data,
         remoteMessage.notification.title,

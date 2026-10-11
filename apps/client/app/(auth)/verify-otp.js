@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -15,6 +15,7 @@ import { extractOtp, useSmsOtp } from '../../lib/otpInput';
 const RESEND_COOLDOWN_SECONDS = 30;
 
 export default function VerifyOtpScreen() {
+  const scrollRef = useRef(null);
   const { phone } = useLocalSearchParams();
   const router = useRouter();
   const [code, setCode] = useState('');
@@ -84,8 +85,8 @@ export default function VerifyOtpScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <KeyboardAvoider style={styles.flex}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.badge}>
             <Ionicons name="shield-checkmark" size={14} color={colors.green} />
             <Text style={styles.kicker}>SECURE VERIFICATION</Text>

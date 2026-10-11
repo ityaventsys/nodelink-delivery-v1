@@ -1,4 +1,4 @@
-import { Audio } from 'expo-av';
+import { disposePlayer, setRiderAudioMode, startPlayer } from './audio';
 import * as Haptics from 'expo-haptics';
 
 let arrivalSound = null;
@@ -13,23 +13,10 @@ export async function playArrivalChime() {
   } catch (_) {}
 
   try {
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
-    });
+    await setRiderAudioMode({ duck: true });
 
-    if (arrivalSound) {
-      await arrivalSound.unloadAsync().catch(() => {});
-      arrivalSound = null;
-    }
-
-    const { sound } = await Audio.Sound.createAsync(
-      require('../assets/sounds/arrival_chime.wav'),
-      { shouldPlay: true, volume: 1.0 }
-    );
-    arrivalSound = sound;
+    disposePlayer(arrivalSound);
+    arrivalSound = startPlayer(require('../assets/sounds/arrival_chime.wav'));
   } catch (err) {
     console.warn('[ArrivalChime] Arrival alert audio error:', err?.message);
   }

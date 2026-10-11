@@ -12,21 +12,38 @@ import { supabase } from './supabaseClient';
 //   prepaid   — the order was already paid to NodeLink (card / POS, 0096);
 //               nothing was collected at the handover
 //   none      — a rejected return; no money moved (the rider may file a claim)
+//   rider_cancelled — the rider cancelled the trip himself (0113); the sender
+//               pays nothing and a card payment is refunded
 
 export const RETURN_REASON_LABELS = {
   receiver_not_found: 'The receiver was not at the address',
   receiver_unreachable: 'The receiver could not be reached',
   wrong_address: 'The address was wrong or incomplete',
   receiver_refused: 'The receiver refused the package',
+  receiver_refused_to_pay: 'The receiver refused to pay',
   other: 'Other',
 };
 
 /** "The receiver could not be reached — phone switched off" */
 export function returnReasonText(ret) {
   if (!ret) return null;
+  // A trip the rider cancelled carries only his own words.
+  if (ret.reason_code === 'rider_cancelled') return ret.reason_note || null;
   const label = RETURN_REASON_LABELS[ret.reason_code];
   if (ret.reason_code === 'other') return ret.reason_note || label;
   return ret.reason_note ? `${label} — ${ret.reason_note}` : label;
+}
+
+/**
+ * The rider cancelled the trip by his own choice (portal 0113): the sender
+ * pays nothing. `ret` is the order's latest return, when it has loaded.
+ */
+export function isTripCancelled(order, ret) {
+  return (
+    ret?.reason_code === 'rider_cancelled' ||
+    order?.return_settlement === 'rider_cancelled' ||
+    /^trip cancelled by the rider/i.test(order?.status_reason || '')
+  );
 }
 
 /** The latest return on an order (the rider's reason, the sender's rejection). */

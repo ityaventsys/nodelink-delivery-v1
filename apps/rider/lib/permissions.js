@@ -1,6 +1,6 @@
 import { Alert, Linking } from 'react-native';
 import * as Location from 'expo-location';
-import { Audio } from 'expo-av';
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import * as Notifications from 'expo-notifications';
 
 /**
@@ -90,11 +90,11 @@ export async function ensureMicrophonePermission({
   purpose = 'in-app voice calls',
 } = {}) {
   try {
-    const { status: existingStatus, canAskAgain } = await Audio.getPermissionsAsync();
+    const { status: existingStatus, canAskAgain } = await getRecordingPermissionsAsync();
     let finalStatus = existingStatus;
 
     if (existingStatus !== 'granted' && canAskAgain) {
-      const { status } = await Audio.requestPermissionsAsync();
+      const { status } = await requestRecordingPermissionsAsync();
       finalStatus = status;
     }
 
@@ -216,11 +216,11 @@ export async function requestAllAppPermissions() {
 
   // 3. Audio / Microphone (for in-app VoIP WebRTC customer calls and voice notes)
   try {
-    const { status: micExisting, canAskAgain: micCanAsk } = await Audio.getPermissionsAsync();
+    const { status: micExisting, canAskAgain: micCanAsk } = await getRecordingPermissionsAsync();
     if (micExisting === 'granted') {
       results.microphone = true;
     } else if (micCanAsk) {
-      const { status } = await Audio.requestPermissionsAsync();
+      const { status } = await requestRecordingPermissionsAsync();
       results.microphone = status === 'granted';
     }
   } catch (err) {

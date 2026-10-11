@@ -9,6 +9,7 @@ import {
   acknowledgeReturn,
   fetchLatestReturn,
   fetchReturnClaim,
+  isTripCancelled,
   rejectReturn,
   returnReasonText,
 } from '../lib/orderReturns';
@@ -80,6 +81,17 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   // Already paid to NodeLink (card in the app, or POS at the node): nothing
   // is collected at the handover, the return closes as 'prepaid' (0096).
   const alreadyPaid = !!order.customer_paid_at;
+  // The rider recorded that the sender paid them in cash up front (portal
+  // 0108): the sender is not asked to pay again for the return.
+  const paidRiderInCash = !alreadyPaid && order.cash_received_from === 'sender';
+  // The rider cancelled the trip himself (portal 0113): the sender pays
+  // nothing, and gets back whatever they already paid.
+  const tripCancelled = isTripCancelled(order, ret);
+  const cancelledMoneyNote = paidRiderInCash
+    ? `The rider gives you back the ${price} you paid in cash.`
+    : alreadyPaid && order.payment_method === 'online'
+      ? 'Your card payment will be refunded.'
+      : 'You will not be charged.';
 
   // Pay NodeLink for a won claim (Paystack, purpose 'return_claim').
   async function handlePayClaim() {
@@ -107,7 +119,13 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
     onChanged?.({
       status: 'returned',
       return_status: null,
-      return_settlement: wasRejected ? 'none' : alreadyPaid ? 'prepaid' : 'cash_trip',
+      return_settlement: wasRejected
+        ? 'none'
+        : tripCancelled
+          ? 'rider_cancelled'
+          : alreadyPaid
+            ? 'prepaid'
+            : 'cash_trip',
     });
   }
 
@@ -133,7 +151,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           <Text style={styles.title}>Package returned</Text>
         </View>
         <Text style={styles.body}>
-          {order.return_settlement === 'cash_trip'
+          {order.return_settlement === 'rider_cancelled'
+            ? `Your rider cancelled the trip and you have the package back. ${cancelledMoneyNote}`
+            : order.return_settlement === 'cash_trip'
             ? `You have the package back. The return trip was paid to the rider in cash (${price}).`
             : order.return_settlement === 'prepaid'
               ? 'You have the package back. The order was already paid, so nothing more was due.'
@@ -141,7 +161,11 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
               ? 'The package was not accepted back and is held at the pickup point.'
               : 'This order was returned to the sender.'}
         </Text>
-        {reason ? <Text style={styles.reason}>Why it was returned: {reason}</Text> : null}
+        {reason ? (
+          <Text style={styles.reason}>
+            {tripCancelled ? "Rider's reason" : 'Why it was returned'}: {reason}
+          </Text>
+        ) : null}
 
         {paymentDue ? (
           <View style={styles.dueBox}>
@@ -178,7 +202,11 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           color={colors.orange}
         />
         <Text style={styles.title}>
-          {wasRejected ? 'You rejected the returned package' : 'Your package is being returned'}
+          {wasRejected
+            ? 'You rejected the returned package'
+            : tripCancelled
+              ? 'Your rider cancelled this trip'
+              : 'Your package is being returned'}
         </Text>
       </View>
 
@@ -192,20 +220,25 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
       ) : (
         <>
           <Text style={styles.body}>
-            The rider could not complete the delivery and is bringing the package back to the pickup point. Check
-            it when it arrives, then confirm below.
+            {tripCancelled
+              ? 'Your rider cancelled this trip and is bringing the package back. Check it when it arrives, then confirm below.'
+              : 'The rider could not complete the delivery and is bringing the package back to the pickup point. Check it when it arrives, then confirm below.'}
           </Text>
           {reason ? <Text style={styles.reason}>Rider's reason: {reason}</Text> : null}
           <View style={styles.cashBox}>
             <Ionicons
-              name={alreadyPaid ? 'checkmark-circle-outline' : 'cash-outline'}
+              name={tripCancelled || alreadyPaid || paidRiderInCash ? 'checkmark-circle-outline' : 'cash-outline'}
               size={16}
               color={colors.charcoal}
             />
             <Text style={styles.cashText}>
-              {alreadyPaid
+              {tripCancelled
+                ? `You will not pay for this delivery. ${paidRiderInCash || (alreadyPaid && order.payment_method === 'online') ? cancelledMoneyNote : 'Pay the rider nothing when you receive it.'}`
+                : alreadyPaid
                 ? 'Already paid. You pay the rider nothing when you receive it.'
-                : `You pay the rider ${price} in cash when you receive it.`}
+                : paidRiderInCash
+                  ? `Your rider confirmed you already paid ${price} in cash. You pay nothing more when you receive it.`
+                  : `You pay the rider ${price} in cash when you receive it.`}
             </Text>
           </View>
         </>
@@ -239,7 +272,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
         message={
           wasRejected
             ? 'This closes the order as returned.'
-            : alreadyPaid
+            : tripCancelled
+              ? `This closes the order as returned. You pay the rider nothing. ${cancelledMoneyNote}`
+              : alreadyPaid
               ? 'This closes the order as returned. It is already paid, so you pay the rider nothing.'
               : `This closes the order as returned. You pay the rider ${price} in cash.`
         }

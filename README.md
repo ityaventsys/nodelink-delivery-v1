@@ -47,6 +47,8 @@ See `supabase/README.md`.
 ## Run COmmand
 > npx expo prebuild --clean --platform android
 > npx expo start --dev-client --clear
-> npx expo start --dev-client
+REACT_NATIVE_PACKAGER_HOSTNAME=192.168.x.x npx expo start --host lan
+> npx expo start --dev-client 
+> npx expo start --host lan
 > npx expo run:android
 

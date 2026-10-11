@@ -67,6 +67,12 @@
         }
       ],
       [
+        "expo-audio",
+        {
+          "microphonePermission": "NodeLink Rider uses your microphone for voice notes, calls with customers and emergency recordings."
+        }
+      ],
+      [
         "@config-plugins/react-native-webrtc",
         {
           "cameraPermission": false,

@@ -1,4 +1,4 @@
-import { Audio } from 'expo-av';
+import { disposePlayer, setRiderAudioMode, startPlayer } from './audio';
 
 class CallSoundManager {
   constructor() {
@@ -10,12 +10,7 @@ class CallSoundManager {
   async _configureAudio() {
     if (this.isConfigured) return;
     try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-        playThroughEarpieceAndroid: false,
-      });
+      await setRiderAudioMode({ duck: true });
       this.isConfigured = true;
     } catch (err) {
       console.warn('[CallSoundManager] Audio mode config error:', err.message);
@@ -30,12 +25,10 @@ class CallSoundManager {
     await this._configureAudio();
 
     try {
-      const { sound } = await Audio.Sound.createAsync(
-        require('../assets/sounds/phone_dialing.wav'),
-        { isLooping: true, volume: 0.8 }
-      );
-      this.dialingSound = sound;
-      await sound.playAsync();
+      this.dialingSound = startPlayer(require('../assets/sounds/phone_dialing.wav'), {
+        loop: true,
+        volume: 0.8,
+      });
     } catch (err) {
       console.warn('[CallSoundManager] playDialing error:', err.message);
     }
@@ -49,12 +42,10 @@ class CallSoundManager {
     await this._configureAudio();
 
     try {
-      const { sound } = await Audio.Sound.createAsync(
-        require('../assets/sounds/phone_ringing.wav'),
-        { isLooping: true, volume: 1.0 }
-      );
-      this.ringtoneSound = sound;
-      await sound.playAsync();
+      this.ringtoneSound = startPlayer(require('../assets/sounds/phone_ringing.wav'), {
+        loop: true,
+        volume: 1.0,
+      });
     } catch (err) {
       console.warn('[CallSoundManager] playRingtone error:', err.message);
     }
@@ -64,21 +55,11 @@ class CallSoundManager {
    * Stops and unloads any active sound.
    */
   async stopAll() {
-    if (this.dialingSound) {
-      try {
-        await this.dialingSound.stopAsync();
-        await this.dialingSound.unloadAsync();
-      } catch (_) {}
-      this.dialingSound = null;
-    }
+    disposePlayer(this.dialingSound);
+    this.dialingSound = null;
 
-    if (this.ringtoneSound) {
-      try {
-        await this.ringtoneSound.stopAsync();
-        await this.ringtoneSound.unloadAsync();
-      } catch (_) {}
-      this.ringtoneSound = null;
-    }
+    disposePlayer(this.ringtoneSound);
+    this.ringtoneSound = null;
   }
 }
 

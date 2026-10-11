@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,7 @@ const PROMPTS = ['', 'Poor', 'Fair', 'Good', 'Very good', 'Excellent'];
 // rider" prompt land. Skippable by design — the header back button is always
 // available and nothing here blocks ordering again.
 export default function RateOrderScreen() {
+  const scrollRef = useRef(null);
   const { orderId } = useLocalSearchParams();
   const router = useRouter();
   const { showToast } = useToast();
@@ -143,9 +144,9 @@ export default function RateOrderScreen() {
   }
 
   return (
-    <KeyboardAvoider style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: 'Rate your rider' }} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {body}
       </ScrollView>
     </KeyboardAvoider>

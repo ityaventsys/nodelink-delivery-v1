@@ -19,7 +19,6 @@ import { useLocalSearchParams, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as DocumentPicker from 'expo-document-picker';
-import { Audio } from 'expo-av';
 import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { StatusPill } from '../components/StatusPill';
 import { ChatDoodleBackground } from '../components/ChatDoodleBackground';
@@ -35,6 +34,14 @@ import {
 import { supabase } from '../lib/supabaseClient';
 import { setActiveTicketId } from '../lib/globalMessageWatcher';
 import { ensureMicrophonePermission } from '../lib/permissions';
+import {
+  VOICE_NOTE_PRESET,
+  disposePlayer,
+  setRiderAudioMode,
+  startPlayer,
+  startRecorder,
+  stopRecorder,
+} from '../lib/audio';
 
 function formatDuration(ms) {
   const total = Math.round(ms / 1000);
@@ -60,9 +67,7 @@ function VoiceBubblePlayer({ payload, isRider }) {
 
   useEffect(() => {
     return () => {
-      if (sound) {
-        sound.unloadAsync().catch(() => {});
-      }
+      disposePlayer(sound);
     };
   }, [sound]);
 
@@ -88,13 +93,13 @@ function VoiceBubblePlayer({ payload, isRider }) {
   const togglePlay = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (isPlaying && sound) {
-      await sound.pauseAsync();
+      sound.pause();
       setIsPlaying(false);
       return;
     }
 
     if (sound) {
-      await sound.playAsync();
+      sound.play();
       setIsPlaying(true);
       return;
     }
@@ -108,23 +113,20 @@ function VoiceBubblePlayer({ payload, isRider }) {
         return;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      });
+      await setRiderAudioMode();
 
-      const { sound: newSound } = await Audio.Sound.createAsync(
+      const newSound = startPlayer(
         { uri: url },
-        { shouldPlay: true },
-        (status) => {
-          if (status.isLoaded) {
-            setPositionMs(status.positionMillis);
+        {
+          onStatus: (status) => {
+            if (!status.isLoaded) return;
+            setPositionMs(Math.round((status.currentTime || 0) * 1000));
             if (status.didJustFinish) {
               setIsPlaying(false);
               setPositionMs(0);
-              newSound.setPositionAsync(0).catch(() => {});
+              newSound.seekTo(0).catch(() => {});
             }
-          }
+          },
         }
       );
 
@@ -417,16 +419,9 @@ export default function TicketDetailScreen() {
       });
       if (!granted) return;
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-      });
-
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
-      const recording = new Audio.Recording();
-      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
-      await recording.startAsync();
+      const recording = await startRecorder(VOICE_NOTE_PRESET, 'voice-note');
 
       recordingRef.current = recording;
       setIsRecording(true);
@@ -451,8 +446,9 @@ export default function TicketDetailScreen() {
 
     try {
       if (recordingRef.current) {
-        await recordingRef.current.stopAndUnloadAsync();
+        const recording = recordingRef.current;
         recordingRef.current = null;
+        await stopRecorder(recording);
       }
     } catch (_) {}
   };
@@ -470,9 +466,9 @@ export default function TicketDetailScreen() {
     setSending(true);
 
     try {
-      await recordingRef.current.stopAndUnloadAsync();
-      const uri = recordingRef.current.getURI();
+      const recording = recordingRef.current;
       recordingRef.current = null;
+      const { uri } = await stopRecorder(recording);
 
       if (!uri || duration < 800) {
         setSending(false);

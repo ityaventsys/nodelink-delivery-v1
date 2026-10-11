@@ -30,7 +30,9 @@ import { openDiscipline } from '../lib/disciplineNav';
 import { restoreOverlay } from '../lib/overlayBubble';
 
 LogBox.ignoreLogs([
-  '[expo-av]: Expo AV has been deprecated',
+  // Dev-only: Expo's withDevTools keep-awake hook rejects when it runs before
+  // the Activity is attached (first launch). Not present in release builds.
+  'Unable to activate keep awake',
   'expo-notifications: Android Push notifications',
   '`expo-notifications` functionality is not fully supported in Expo Go',
 ]);

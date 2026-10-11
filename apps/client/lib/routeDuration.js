@@ -35,8 +35,8 @@ export function routeMinsFromSeconds(seconds) {
 const wholeOrNull = (n) => (Number.isFinite(n) && n >= 0 ? Math.round(n) : null);
 
 /**
- * One route lookup for an Instant quote (portal 0092): pickup NODE → drop-off,
- * giving the three values quote_price() is charged on. Retried once; anything
+ * One route lookup for a quote (portal 0092, 0110): pickup position →
+ * drop-off, giving the three values quote_price() is charged on. Retried once; anything
  * still missing comes back null — never 0 — so the server falls back to the
  * straight line × 1.3 instead of charging nothing for it.
  *
@@ -59,6 +59,41 @@ export async function lookupQuoteRoute(originLat, originLng, destLat, destLng) {
   };
 }
 
+/** True when the draft has a pickup position to measure the trip from. */
+export function hasPickupPosition(draft) {
+  return draft.pickupLat != null && draft.pickupLng != null;
+}
+
+/**
+ * Where the quoted route starts (portal 0110): the pickup position. The node
+ * centre only when there is no pickup position, which is also when
+ * pickupPositionArgs() sends nothing and the server measures from the node.
+ */
+export function quoteRouteOrigin(draft) {
+  return hasPickupPosition(draft)
+    ? { lat: draft.pickupLat, lng: draft.pickupLng }
+    : { lat: draft.nodeLat, lng: draft.nodeLng };
+}
+
+/**
+ * p_pickup_lat/p_pickup_lng for every quote function (portal 0110), so the
+ * trip is priced pickup position → drop-off. Both or neither: the server
+ * refuses one alone.
+ */
+export function pickupPositionArgs(draft) {
+  return hasPickupPosition(draft)
+    ? { p_pickup_lat: draft.pickupLat, p_pickup_lng: draft.pickupLng }
+    : {};
+}
+
+/**
+ * create_order()'s p_priced_from_pickup (portal 0110). Sent exactly when the
+ * quotes were given the pickup position; a mismatch is refused.
+ */
+export function createOrderPricedFromPickupArg(draft) {
+  return hasPickupPosition(draft) ? { p_priced_from_pickup: true } : {};
+}
+
 /**
  * quote_price()/quote_price_details() arguments for an Instant quote, built
  * the same way on Dropoff and Confirm so both screens get the same price.
@@ -66,6 +101,7 @@ export async function lookupQuoteRoute(originLat, originLng, destLat, destLng) {
 export function instantQuoteArgs(draft, weightKg) {
   return {
     p_pickup_node_id: draft.nodeId,
+    ...pickupPositionArgs(draft),
     p_dropoff_lat: draft.dropoffLat,
     p_dropoff_lng: draft.dropoffLng,
     p_package_weight_kg: weightKg,
@@ -93,6 +129,7 @@ export function instantQuoteArgs(draft, weightKg) {
 export function distanceQuoteArgs(draft) {
   return {
     p_pickup_node_id: draft.nodeId,
+    ...pickupPositionArgs(draft),
     p_dropoff_lat: draft.dropoffLat,
     p_dropoff_lng: draft.dropoffLng,
     ...createOrderDistanceArg(draft),

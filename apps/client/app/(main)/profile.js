@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -48,6 +48,7 @@ function SettingsRow({ icon, iconColor = colors.green, label, subtitle, value, o
 }
 
 export default function ProfileScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const { showToast } = useToast();
   const [userId, setUserId] = useState(null);
@@ -204,8 +205,9 @@ export default function ProfileScreen() {
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <Stack.Screen options={{ title: 'Profile' }} />
 
-      <KeyboardAvoider style={styles.keyboardAvoider}>
+      <KeyboardAvoider style={styles.keyboardAvoider} scrollRef={scrollRef}>
       <ScrollView
+        ref={scrollRef}
         style={styles.container}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}

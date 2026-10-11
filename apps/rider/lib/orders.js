@@ -41,7 +41,7 @@ export const ORDER_COLUMNS =
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
-  'return_status, return_settlement, customer_paid_at';
+  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -123,6 +123,7 @@ export function compactOrderForCache(norm) {
     rider_arrived_at: norm.rider_arrived_at,
     payment_method: norm.payment_method,
     customer_paid_at: norm.customer_paid_at,
+    cash_received_from: norm.cash_received_from,
   };
 }
 
@@ -313,6 +314,11 @@ export function normalizeOrder(row) {
     assigned_rider_id: row.assigned_rider_id || null,
     accepted_by_rider_at: row.accepted_by_rider_at || null,
     distance_meters: row.distance_meters != null ? Number(row.distance_meters) : null,
+    // Portal 0111, last three columns of rider_available_orders(): the road
+    // trip pickup → drop-off. Null on an order with no drop-off position.
+    trip_km: row.trip_km != null ? Number(row.trip_km) : null,
+    trip_mins: row.trip_mins != null ? Number(row.trip_mins) : null,
+    trip_estimated: row.trip_estimated === true,
     package_weight_kg:
       row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
     package_type: (row.package_type || 'dry').toLowerCase(), // 'wet' | 'dry'
@@ -336,6 +342,27 @@ export function normalizeOrder(row) {
     // listed and claimable by hand; auto-match won't offer it to them again.
     missed_offer: row.missed_offer === true,
   };
+}
+
+/**
+ * The trip line on a job card (portal 0111): "3.4 km · 12 min", or
+ * "About 3.4 km · about 12 min" when the server estimated it from the
+ * straight line. Null when the order has no trip numbers: show nothing.
+ *
+ * @param {{ trip_km?: number|null, trip_mins?: number|null, trip_estimated?: boolean }} order
+ * @returns {string|null}
+ */
+export function formatTripLine(order) {
+  const km = order?.trip_km;
+  const mins = order?.trip_mins;
+  if (km == null || mins == null || !Number.isFinite(km) || !Number.isFinite(mins)) return null;
+  const wholeMins = Math.max(0, Math.round(mins));
+  const time =
+    wholeMins >= 60
+      ? `${Math.floor(wholeMins / 60)} h ${String(wholeMins % 60).padStart(2, '0')} min`
+      : `${wholeMins} min`;
+  const distance = `${km.toFixed(1)} km`;
+  return order.trip_estimated ? `About ${distance} · about ${time}` : `${distance} · ${time}`;
 }
 
 /**
@@ -469,16 +496,18 @@ const ACTIVE_ORDERS_CACHE_KEY = 'nodelink_active_orders_cache_v1';
  *   server). Falls back to a direct query, then a local cache, when offline.
  */
 // rider_available_orders returns a fixed column list that predates returns
-// (portal 0094) and card payments (0096), so the return state, pickup-arrival
-// stamp and whether the customer has paid are read from `orders` and merged
-// in. Best-effort: on failure the rows go through as-is.
+// (portal 0094), card payments (0096) and the cash record (0108), so the
+// return state, pickup-arrival stamp, whether the customer has paid and who
+// the rider says paid them in cash are read from `orders` and merged in. Best-effort: on failure the rows go through as-is.
 async function withReturnState(rows) {
   const ids = (rows || []).map((o) => o.order_id || o.id).filter(Boolean);
   if (ids.length === 0) return rows;
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at')
+      .select(
+        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from'
+      )
       .in('id', ids);
     if (error || !Array.isArray(data)) return rows;
     const byId = new Map(data.map((r) => [r.id, r]));
@@ -497,6 +526,7 @@ async function withReturnState(rows) {
               ? { payment_mode: extra.payment_method === 'cash' ? 'cod' : 'prepay' }
               : null),
             customer_paid_at: extra.customer_paid_at ?? null,
+            cash_received_from: extra.cash_received_from ?? null,
           }
         : o;
     });

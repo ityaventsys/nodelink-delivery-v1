@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -38,6 +38,7 @@ export default function SignIn() {
   const [error, setError] = useState('');
   const [lockoutUntil, setLockoutUntil] = useState(0);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
+  const scrollRef = useRef(null);
 
   // Normalize Nigerian phone: user inputs digits (e.g. 08114129349 or 8114129349)
   const digits = String(phone || '').replace(/\D/g, '');
@@ -205,8 +206,9 @@ export default function SignIn() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <KeyboardAvoider style={styles.flex}>
+      <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}

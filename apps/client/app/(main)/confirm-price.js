@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -13,6 +13,8 @@ import {
   instantQuoteArgs,
   distanceQuoteArgs,
   createOrderDistanceArg,
+  createOrderPricedFromPickupArg,
+  pickupPositionArgs,
   isEstimatedQuote,
   routeMinsFromSeconds,
 } from '../../lib/routeDuration';
@@ -41,6 +43,7 @@ const POLICY_CHECKBOX_TEXT =
   'fee, whichever is higher, and that delivery may require a receiver OTP.';
 
 export default function ConfirmPriceScreen() {
+  const scrollRef = useRef(null);
   const router = useRouter();
   const { draft, patch, reset } = useOrderDraft();
   const [creating, setCreating] = useState(false);
@@ -116,6 +119,7 @@ export default function ConfirmPriceScreen() {
     // Not fatal if the check itself fails — create_order applies the same rules.
     const { data: optionRows, error: optionsError } = await supabase.rpc('quote_delivery_options', {
       p_pickup_node_id: draft.nodeId,
+      ...pickupPositionArgs(draft),
       p_dropoff_lat: draft.dropoffLat,
       p_dropoff_lng: draft.dropoffLng,
       p_duration_seconds: draft.routeDurationSeconds,
@@ -233,6 +237,8 @@ export default function ConfirmPriceScreen() {
       p_vehicle_type: vehicleType,
       // Portal 0104: the road distance every quote above was given.
       ...createOrderDistanceArg(draft),
+      // Portal 0110: that distance and the drive time are pickup → drop-off.
+      ...createOrderPricedFromPickupArg(draft),
       // Portal 0084 route rules: the Directions drive time. Left out when the
       // lookup failed, so the server estimates it from straight-line distance.
       ...(draft.routeDurationSeconds != null
@@ -307,9 +313,9 @@ export default function ConfirmPriceScreen() {
   }
 
   return (
-    <KeyboardAvoider style={styles.wrap}>
+    <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: 'Review & Confirm' }} />
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} style={styles.sheet} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Route Card */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>DELIVERY ROUTE</Text>

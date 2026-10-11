@@ -1,6 +1,10 @@
 # Portal request — let riders read back their remittance status
 
-Status: **draft, not yet sent**.
+Status: **answered and implemented.** The portal replied in
+`PORTAL_REPLY_rider_remittance_status.md` (migrations 0076/0077, live
+2026-09-23); the rider app switched to `rider_submit_remittance` and
+`rider_remittances_history` on 2026-10-08. The text below is the original
+request, kept for context.
 
 The rider app's Earnings & Remittance screen has a "Remittances" tab where
 riders submit proof of paying down their COD cash debt (screenshot/photo of

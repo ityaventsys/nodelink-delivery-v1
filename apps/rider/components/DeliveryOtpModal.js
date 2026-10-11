@@ -5,6 +5,7 @@ import {
   StyleSheet,
   Modal,
   Pressable,
+  ScrollView,
   ActivityIndicator,
   Alert,
 } from 'react-native';
@@ -19,9 +20,18 @@ import { supabase } from '../lib/supabaseClient';
 import { ensureRiderSession, forceSignOut } from '../lib/authSession';
 import { setActiveOrder } from '../lib/riderState';
 import { CashBreakdown } from './CashBreakdown';
+import { CashReceivedCheck, needsCashConfirmation } from './CashReceivedCheck';
+import { clearCashReceived, useCashReceived } from '../lib/cashReceived';
 import KeyboardAvoider from './KeyboardAvoider';
 
 const RESEND_COOLDOWN_SEC = 60;
+const ZONE_CHECK_INTERVAL_MS = 20000;
+
+function formatZoneDistance(metres) {
+  const m = Number(metres);
+  if (!Number.isFinite(m)) return null;
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+}
 
 /**
  * DeliveryOtpModal
@@ -30,11 +40,15 @@ const RESEND_COOLDOWN_SEC = 60;
  * - Rider enters the 6-digit code collected from receiver
  * - Uses rider_complete_delivery RPC for verification
  * - Supports resend via rider_request_pin_resend RPC
+ * - On a cash order, the rider must first confirm they have the cash
+ * - The trip can only be ended inside the drop zone around the drop-off point
+ *   (portal 0113); the server enforces it, this sheet shows it up front
  */
 export function DeliveryOtpModal({
   visible,
   onClose,
   order,
+  coords,
   onDeliveryVerified,
 }) {
   const insets = useSafeAreaInsets();
@@ -45,6 +59,16 @@ export function DeliveryOtpModal({
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const cooldownTimerRef = useRef(null);
+  const [zone, setZone] = useState(null);
+  const coordsRef = useRef(coords);
+  coordsRef.current = coords;
+  const cash = useCashReceived(order);
+  // Still saving counts as not confirmed: the server checks its own record.
+  const awaitingCash = needsCashConfirmation(order) && (!cash.paidBy || cash.saving);
+  // Only a definite "outside" blocks the button. No answer (offline, older
+  // server) leaves it open: rider_complete_delivery makes the real check.
+  const outsideZone = !!zone?.enforced && zone.within === false;
+  const zoneNeedsLocation = !!zone?.enforced && zone.has_position === false;
 
   const rawReceiverPhone =
     order?.receiver_phone ||
@@ -66,6 +90,48 @@ export function DeliveryOtpModal({
       setResending(false);
     }
   }, [visible]);
+
+  // Without a position the server falls back to the rider's last delivery ping.
+  const checkZone = async () => {
+    if (!order?.id) return null;
+    try {
+      const { data, error } = await supabase.rpc('rider_dropoff_zone_status', {
+        p_order_id: order.id,
+        p_lat: coordsRef.current?.latitude ?? null,
+        p_lng: coordsRef.current?.longitude ?? null,
+      });
+      if (error) return null;
+      return (Array.isArray(data) ? data[0] : data) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  // Re-checked while the sheet is open, which also picks up staff lifting the
+  // check for this order in the portal.
+  useEffect(() => {
+    if (!visible || !order?.id) {
+      setZone(null);
+      return undefined;
+    }
+    let active = true;
+    const run = () => {
+      checkZone().then((z) => {
+        if (active) setZone(z);
+      });
+    };
+    run();
+    const timer = setInterval(run, ZONE_CHECK_INTERVAL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [visible, order?.id]);
+
+  const handleContactSupport = () => {
+    onClose();
+    router.push({ pathname: '/support', params: { orderId: order?.id } });
+  };
 
   useEffect(() => {
     if (cooldown > 0) {
@@ -153,7 +219,7 @@ export function DeliveryOtpModal({
   };
 
   const handleVerifyDeliveryOtp = async () => {
-    if (code.length < 6 || verifying || !order?.id) return;
+    if (code.length < 6 || verifying || !order?.id || awaitingCash || outsideZone) return;
     setVerifying(true);
     setError('');
 
@@ -170,11 +236,45 @@ export function DeliveryOtpModal({
       const { data, error } = await supabase.rpc('rider_complete_delivery', {
         p_order_id: order.id,
         p_pin: code.trim(),
+        p_lat: coordsRef.current?.latitude ?? null,
+        p_lng: coordsRef.current?.longitude ?? null,
       });
 
       if (error) {
         const errorMsg = error.message.toLowerCase();
-        
+
+        // The server has nobody recorded as having paid, whatever this phone
+        // believed. Checked before the PIN, so no PIN attempt was used.
+        if (error.hint === 'cash_not_confirmed') {
+          clearCashReceived(order.id);
+          setError('Confirm who paid you the cash above, then enter the code again.');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+          return;
+        }
+
+        // Drop zone (portal 0113). Also checked before the PIN.
+        if (error.hint === 'outside_dropoff_zone') {
+          const z = await checkZone();
+          setZone(z);
+          // The zone notice says it; fall back to the server's own wording.
+          if (!(z?.enforced && z.within === false)) {
+            const raw = (error.message || '').replace(/^[a-z_]+:\s*/i, '');
+            setError(
+              raw
+                ? raw.charAt(0).toUpperCase() + raw.slice(1)
+                : 'You are too far from the drop-off point to end the trip.'
+            );
+          }
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+          return;
+        }
+
+        if (error.hint === 'location_required') {
+          setError('Your location is needed to end the trip. Turn on location and try again.');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+          return;
+        }
+
         if (errorMsg.includes('incorrect') || errorMsg.includes('invalid') || errorMsg.includes('wrong')) {
           setError('Incorrect code. Please verify the code with the receiver.');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -255,8 +355,13 @@ export function DeliveryOtpModal({
           </View>
 
           {/* PIN Entry Content */}
-          <View style={styles.stepContent}>
+          <ScrollView
+            style={styles.stepContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
             <CashBreakdown order={order} />
+            <CashReceivedCheck order={order} />
             <View style={styles.infoBox}>
               <Ionicons name="chatbox-ellipses" size={18} color="#059669" />
               <Text style={styles.infoText}>
@@ -264,6 +369,28 @@ export function DeliveryOtpModal({
                 {'\n'}Ask {receiverName} for the code to complete delivery.
               </Text>
             </View>
+
+            {outsideZone ? (
+              <View style={styles.zoneBox}>
+                <Ionicons name="location-outline" size={18} color="#92400E" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.zoneText}>
+                    You are {formatZoneDistance(zone.distance_m) || 'too far'} from the drop-off point.
+                    {' '}Get within {formatZoneDistance(zone.radius_m) || 'the drop zone'} to end the trip.
+                  </Text>
+                  <Pressable onPress={handleContactSupport} hitSlop={8}>
+                    <Text style={styles.zoneLink}>Map pin wrong? Contact support</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : zoneNeedsLocation ? (
+              <View style={styles.zoneBox}>
+                <Ionicons name="location-outline" size={18} color="#92400E" />
+                <Text style={styles.zoneText}>
+                  Your location is needed to end the trip. Turn on location.
+                </Text>
+              </View>
+            ) : null}
 
             <View style={styles.inputWrap}>
               <PinField
@@ -294,7 +421,7 @@ export function DeliveryOtpModal({
 
             <Button
               onPress={handleVerifyDeliveryOtp}
-              disabled={code.length < 6 || verifying}
+              disabled={code.length < 6 || verifying || awaitingCash || outsideZone}
               loading={verifying}
               size="lg"
               variant="primary"
@@ -304,6 +431,11 @@ export function DeliveryOtpModal({
             >
               Confirm Delivery
             </Button>
+            {awaitingCash ? (
+              <Text style={styles.cashHint}>
+                Confirm who paid you above before completing this cash delivery.
+              </Text>
+            ) : null}
 
             <View style={styles.resendRow}>
               <Text style={styles.resendLabel}>Receiver didn't receive the SMS?</Text>
@@ -326,7 +458,7 @@ export function DeliveryOtpModal({
                 </Text>
               </Pressable>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </KeyboardAvoider>
     </Modal>
@@ -345,6 +477,8 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: spacing.lg,
     paddingBottom: 36,
+    // Taller than the space above the keyboard on small phones: the body scrolls.
+    maxHeight: '92%',
   },
   header: {
     flexDirection: 'row',
@@ -375,6 +509,7 @@ const styles = StyleSheet.create({
   },
   stepContent: {
     width: '100%',
+    flexGrow: 0,
   },
   infoBox: {
     flexDirection: 'row',
@@ -392,6 +527,30 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     color: '#166534',
     lineHeight: 18,
+  },
+  zoneBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+  },
+  zoneText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: '#92400E',
+    lineHeight: 18,
+  },
+  zoneLink: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#92400E',
+    textDecorationLine: 'underline',
+    marginTop: 6,
   },
   inputWrap: {
     marginVertical: 4,
@@ -433,6 +592,12 @@ const styles = StyleSheet.create({
   ctaBtn: {
     marginTop: 12,
     borderRadius: 14,
+  },
+  cashHint: {
+    fontSize: 12,
+    color: '#92400E',
+    textAlign: 'center',
+    marginTop: 8,
   },
   resendRow: {
     alignItems: 'center',
