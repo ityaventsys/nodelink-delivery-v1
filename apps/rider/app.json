@@ -29,7 +29,7 @@
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",
-        "backgroundColor": "#172033"
+        "backgroundColor": "#008551"
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
