@@ -82,6 +82,12 @@ export default function ConfirmPriceScreen() {
   }, [paymentMethod, payTotalKobo]);
 
   const isNodesend = draft.vehicleType === 'NODESEND';
+  // Dropoff's one route lookup (pickup → drop-off). Time in traffic when the
+  // lookup had it, else the plain drive time; null when the lookup failed.
+  const tripKm =
+    draft.routeDistanceMeters != null ? (draft.routeDistanceMeters / 1000).toFixed(1) : null;
+  const tripSeconds = draft.routeTrafficSeconds ?? draft.routeDurationSeconds;
+  const tripMins = tripSeconds != null ? Math.max(1, Math.ceil(tripSeconds / 60)) : null;
   const extraCapKobo = maxExtraKobo(draft.quoteKobo);
   const extraOverCap = extraKobo > extraCapKobo;
 
@@ -389,6 +395,23 @@ export default function ConfirmPriceScreen() {
               </Text>
             </View>
           </View>
+
+          {tripKm != null || tripMins != null ? (
+            <>
+              <View style={styles.divider} />
+              <View style={styles.gridRow}>
+                <View style={styles.gridCol}>
+                  <Text style={styles.k}>Distance</Text>
+                  <Text style={styles.v}>{tripKm != null ? `${tripKm} km` : '—'}</Text>
+                </View>
+
+                <View style={styles.gridCol}>
+                  <Text style={styles.k}>Travel time</Text>
+                  <Text style={styles.v}>{tripMins != null ? formatRbtDuration(tripMins) : '—'}</Text>
+                </View>
+              </View>
+            </>
+          ) : null}
 
           {draft.packageDescription ? (
             <>
