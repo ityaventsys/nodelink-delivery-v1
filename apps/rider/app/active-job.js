@@ -25,6 +25,7 @@ import { OrderStepper } from '../components/OrderStepper';
 import { StatusPill } from '../components/StatusPill';
 import { EmptyState } from '../components/EmptyState';
 import { ContactCallModal } from '../components/ContactCallModal';
+import { ReportCustomerSheet } from '../components/ReportCustomerSheet';
 import { JobSwitcher } from '../components/JobSwitcher';
 import { OtherJobMarkers } from '../components/OtherJobMarkers';
 import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
@@ -187,6 +188,7 @@ export default function ActiveJobScreen() {
   const [returnNote, setReturnNote] = useState('');
   const [returnBusy, setReturnBusy] = useState(false);
   const [cancelTripVisible, setCancelTripVisible] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
   const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
   const [activeOrderTicket, setActiveOrderTicket] = useState(null);
   const [vehicleType, setVehicleType] = useState('motorcycle');
@@ -1779,6 +1781,18 @@ export default function ActiveJobScreen() {
               </Pressable>
             </View>
           </View>
+
+          {/* Report the customer to NodeLink support (portal 0118) */}
+          <Pressable
+            onPress={() => setReportVisible(true)}
+            style={({ pressed }) => [styles.reportLink, pressed && styles.btnPressed]}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Report customer"
+          >
+            <Ionicons name="flag-outline" size={13} color={colors.muted} />
+            <Text style={styles.reportLinkText}>Report customer</Text>
+          </Pressable>
           </ScrollView>
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
@@ -2456,6 +2470,12 @@ export default function ActiveJobScreen() {
         </KeyboardAvoider>
       </Modal>
 
+      <ReportCustomerSheet
+        visible={reportVisible}
+        orderId={order?.id}
+        onClose={() => setReportVisible(false)}
+      />
+
       <CancelTripSheet
         visible={cancelTripVisible}
         order={order}
@@ -2801,6 +2821,16 @@ const styles = StyleSheet.create({
   expandedRouteText: { fontSize: 12, fontWeight: '600', color: colors.charcoal, marginTop: 1 },
   expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
 
+  reportLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    marginTop: 4,
+    marginBottom: 6,
+    paddingVertical: 2,
+  },
+  reportLinkText: { fontSize: 12, fontWeight: '600', color: colors.muted },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import ChatThread from '../../components/ChatThread';
+import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { openRiderThread, useChatThread } from '../../lib/chat';
 import { fetchAssignedRider } from '../../lib/calls';
 import { supabase } from '../../lib/supabaseClient';
@@ -28,6 +29,8 @@ export default function RiderChatScreen() {
   const [order, setOrder] = useState(null);
   const [riderName, setRiderName] = useState(riderNameParam || null);
   const { startCall } = useCall();
+  // null = closed; { messageId } — messageId null reports the rider as a whole.
+  const [report, setReport] = useState(null);
 
   const currentStatus = order?.status || orderStatusParam;
   const isDeliveryDone =
@@ -90,21 +93,39 @@ export default function RiderChatScreen() {
       : undefined;
 
   return (
-    <ChatThread
-      {...chat}
-      peerTitle={riderName || 'Your Courier'}
-      peerSubtitle={isClosed ? 'Delivery completed · View-only' : 'Live Delivery Chat · Active'}
-      peerRole="COURIER"
-      onCall={handleCall}
-      incomingLabel={riderName || 'Courier'}
-      emptyText={
-        isClosed
-          ? 'No messages were exchanged on this delivery.'
-          : 'Say hello to your courier — messages appear here in real time.'
-      }
-      starters={isClosed ? [] : STARTERS}
-      closed={isClosed || Boolean(chat.closed)}
-      closedNote="This delivery is complete. You can read the conversation but can't send new messages."
-    />
+    <>
+      <ChatThread
+        {...chat}
+        peerTitle={riderName || 'Your Courier'}
+        peerSubtitle={isClosed ? 'Delivery completed · View-only' : 'Live Delivery Chat · Active'}
+        peerRole="COURIER"
+        onCall={handleCall}
+        incomingLabel={riderName || 'Courier'}
+        emptyText={
+          isClosed
+            ? 'No messages were exchanged on this delivery.'
+            : 'Say hello to your courier — messages appear here in real time.'
+        }
+        starters={isClosed ? [] : STARTERS}
+        closed={isClosed || Boolean(chat.closed)}
+        closedNote="This delivery is complete. You can read the conversation but can't send new messages."
+        reportLabel="Report rider"
+        onReport={orderId ? () => setReport({ messageId: null }) : undefined}
+        onReportMessage={
+          orderId
+            ? (msg) => {
+                // Only a message the rider sent can be reported (portal 0118).
+                if (msg.sender_role === 'rider') setReport({ messageId: msg.id });
+              }
+            : undefined
+        }
+      />
+      <ReportRiderSheet
+        visible={Boolean(report)}
+        orderId={orderId}
+        chatMessageId={report?.messageId ?? null}
+        onClose={() => setReport(null)}
+      />
+    </>
   );
 }

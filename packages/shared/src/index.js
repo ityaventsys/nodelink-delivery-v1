@@ -23,3 +23,11 @@ export {
   callReducer,
 } from './calls';
 export { compareVersions, isVersionBelow } from './appVersion';
+export {
+  REPORT_REASONS,
+  REPORT_NOTE_MIN,
+  REPORT_NOTE_MAX,
+  REPORT_THANKS,
+  reportErrorMessage,
+  reportNoteProblem,
+} from './userReports';

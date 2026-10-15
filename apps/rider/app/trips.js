@@ -50,6 +50,7 @@ import { CashShortfallCard } from '../components/CashShortfallCard';
 import { fetchCashShortfalls } from '../lib/cashShortfall';
 import KeyboardAvoider from '../components/KeyboardAvoider';
 import { SupportLines } from '../components/SupportLines';
+import { ReportCustomerSheet } from '../components/ReportCustomerSheet';
 
 // Claims stay visible a while after the 48h filing window so the rider can
 // still read the decision.
@@ -113,6 +114,7 @@ export default function TripsScreen() {
 
   // Report delay modal state
   const [delayModalOrder, setDelayModalOrder] = useState(null);
+  const [reportOrderId, setReportOrderId] = useState(null);
   const [delayNote, setDelayNote] = useState('');
   const [delaySubmitting, setDelaySubmitting] = useState(false);
   const [delayError, setDelayError] = useState('');
@@ -923,6 +925,18 @@ export default function TripsScreen() {
                         onReported={loadData}
                       />
                     ) : null}
+
+                    {/* Report the customer to NodeLink support (portal 0118) */}
+                    <Pressable
+                      onPress={() => setReportOrderId(trip.order_id)}
+                      style={styles.reportCustomerLink}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Report customer"
+                    >
+                      <Ionicons name="flag-outline" size={12} color={colors.muted} />
+                      <Text style={styles.reportCustomerText}>Report customer</Text>
+                    </Pressable>
                   </View>
                 );
               })
@@ -1280,6 +1294,12 @@ export default function TripsScreen() {
           </>
         )}
       </ScrollView>
+
+      <ReportCustomerSheet
+        visible={Boolean(reportOrderId)}
+        orderId={reportOrderId}
+        onClose={() => setReportOrderId(null)}
+      />
 
       {/* REMITTANCE PROOF SUBMISSION MODAL */}
       <Modal
@@ -2293,6 +2313,14 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
+  reportCustomerLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 4,
+    marginTop: 8,
+  },
+  reportCustomerText: { fontSize: 11.5, fontWeight: '600', color: colors.muted },
   /* Modals */
   modalSafe: {
     flex: 1,

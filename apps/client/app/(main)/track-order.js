@@ -40,6 +40,7 @@ import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
 import ReasonModal from '../../components/ReasonModal';
+import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
 import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
 import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
@@ -681,6 +682,7 @@ export default function TrackOrderScreen() {
 
   // Assigned courier info (name, bike/van, plate)
   const [riderInfo, setRiderInfo] = useState(null);
+  const [reportingRiderId, setReportingRiderId] = useState(null); // order id
   const [pickupPhotoUrl, setPickupPhotoUrl] = useState(null);
   const [loadingPhoto, setLoadingPhoto] = useState(false);
 
@@ -1323,6 +1325,22 @@ export default function TrackOrderScreen() {
                 <CallButton order={selected} compact style={styles.courierCallBtn} />
               </View>
             ) : null}
+
+            {/* Report the rider to NodeLink support (portal 0118) */}
+            <Pressable
+              style={styles.reportRiderLink}
+              onPress={() => setReportingRiderId(selected.id)}
+              hitSlop={6}
+              accessibilityRole="button"
+            >
+              <Ionicons name="flag-outline" size={13} color={colors.muted} />
+              <Text style={styles.reportRiderText}>Report rider</Text>
+            </Pressable>
+            <ReportRiderSheet
+              visible={reportingRiderId === selected.id}
+              orderId={selected.id}
+              onClose={() => setReportingRiderId(null)}
+            />
           </View>
         ) : null}
 
@@ -2183,6 +2201,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BFDBFE',
   },
+  reportRiderLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    gap: 5,
+    marginTop: 12,
+    paddingVertical: 2,
+  },
+  reportRiderText: { color: colors.muted, fontSize: 12, fontWeight: '600' },
   cancelBtn: {
     alignItems: 'center',
     backgroundColor: '#FEECEC',
