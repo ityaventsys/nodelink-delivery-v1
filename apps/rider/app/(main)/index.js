@@ -851,8 +851,13 @@ export default function Home() {
     } catch (error) {
       if (isRiderBlockedError(error)) {
         // Suspended / on hold / deactivated: the discipline card that replaces
-        // this button explains it, so don't show a generic error.
-        await refreshDiscipline({ force: true });
+        // this button explains it, so don't show a generic error. If the
+        // re-read doesn't come back with a block, the card never appears, so
+        // show the server's message rather than leaving the tap silent.
+        const data = await refreshDiscipline({ force: true }).catch(() => null);
+        if (!data?.block) {
+          setPresenceError(error?.message || 'Your account is not allowed to check in right now.');
+        }
       } else {
         setPresenceError(error?.message || 'Could not check in at this service node.');
       }
