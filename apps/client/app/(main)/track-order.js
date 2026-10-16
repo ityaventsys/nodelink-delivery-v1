@@ -1253,13 +1253,13 @@ export default function TrackOrderScreen() {
               </View>
 
               <View style={styles.flex}>
-                <View style={styles.courierNameRow}>
-                  <View style={styles.courierNameLeft}>
-                    <Text style={styles.courierName} numberOfLines={1}>
-                      {riderInfo?.name || 'Assigned Courier'}
-                    </Text>
-                    <StatusPill label="COURIER" variant="green" size="sm" />
-                  </View>
+                {/* Name gets its own line: sharing a row with the pills let
+                    them squeeze it to "D…" or nothing on large font sizes. */}
+                <Text style={styles.courierName} numberOfLines={1}>
+                  {riderInfo?.name || 'Assigned Courier'}
+                </Text>
+                <View style={styles.courierPillRow}>
+                  <StatusPill label="COURIER" variant="green" size="sm" />
                   {formatRiderRating(riderInfo?.rating) ? (
                     <View style={styles.courierRatingPill}>
                       <Ionicons name="star" size={11} color="#F59E0B" />
@@ -2099,23 +2099,17 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
   },
-  courierNameRow: {
+  courierPillRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  courierNameLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
-    flex: 1,
+    marginTop: 4,
   },
   courierName: {
     fontSize: 15,
     fontWeight: '700',
     color: colors.charcoal,
-    flexShrink: 1,
   },
   courierRatingPill: {
     flexDirection: 'row',
