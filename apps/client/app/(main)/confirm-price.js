@@ -7,7 +7,7 @@ import Button from '../../components/Button';
 import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
-import { fetchCardFee, setPaymentMethod } from '../../lib/orderPayments';
+import { fetchCardFee, setPaymentMethod, useCardPaymentsEnabled } from '../../lib/orderPayments';
 import { supabase } from '../../lib/supabaseClient';
 import {
   instantQuoteArgs,
@@ -61,7 +61,9 @@ export default function ConfirmPriceScreen() {
   // the rider on delivery; 'online' — the customer pays by card, which must
   // happen before the rider can pick up. Chosen here so the customer can pay
   // straight away instead of when the rider is already waiting.
-  const [paymentMethod, setPaymentMethodChoice] = useState('cash');
+  const [paymentMethodChoice, setPaymentMethodChoice] = useState('cash');
+  const cardEnabled = useCardPaymentsEnabled();
+  const paymentMethod = cardEnabled ? paymentMethodChoice : 'cash';
   const [cardFeeKobo, setCardFeeKobo] = useState(null);
   const payTotalKobo = draft.quoteKobo != null ? draft.quoteKobo + extraKobo : null;
 
@@ -559,13 +561,14 @@ export default function ConfirmPriceScreen() {
               title: 'Cash on delivery',
               sub: 'The receiver pays the rider in cash when the package arrives.',
             },
-            {
+            // Hidden while card payments are switched off (portal 0120).
+            cardEnabled && {
               key: 'online',
               icon: 'card-outline',
               title: 'Pay by card now',
               sub: 'You pay in the app after confirming. The rider can only pick up once it is paid.',
             },
-          ].map((opt) => {
+          ].filter(Boolean).map((opt) => {
             const active = paymentMethod === opt.key;
             return (
               <Pressable

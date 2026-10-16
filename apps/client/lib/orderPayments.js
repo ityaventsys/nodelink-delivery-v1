@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 
 // Card payments with Paystack (portal migration 0096, edge function
@@ -38,6 +39,9 @@ export async function setPaymentMethod(orderId, method) {
   if (error.hint === 'rider_cash_suspended') {
     return { ok: false, error: "Your rider can't take cash right now. Please pay by card." };
   }
+  if (error.hint === 'card_payments_off') {
+    return { ok: false, error: 'Card payments are not available yet. Please pay cash on delivery.' };
+  }
   if (/before pickup/i.test(error.message || '')) {
     return { ok: false, error: 'The payment method can only be changed before pickup.' };
   }
@@ -50,7 +54,40 @@ const INIT_ERRORS = {
   order_closed: 'This order can no longer be paid for in the app.',
   not_found: 'Order not found.',
   no_claim: 'There is nothing to pay for this order.',
+  card_payments_off: 'Card payments are not available yet. Please pay cash.',
 };
+
+// Card payments can be switched off on the server (portal 0120) until
+// Paystack is live. Read once per app session; anything but a clear "on"
+// (including an error) counts as off, so a card button never shows for a
+// checkout the server would refuse.
+let cardEnabledPromise = null;
+export function fetchCardPaymentsEnabled() {
+  if (!cardEnabledPromise) {
+    cardEnabledPromise = supabase
+      .rpc('card_payments_enabled')
+      .then(({ data, error }) => {
+        if (error) cardEnabledPromise = null; // try again next time
+        return !error && data === true;
+      });
+  }
+  return cardEnabledPromise;
+}
+
+/** True once the server says card payments are on; false until then. */
+export function useCardPaymentsEnabled() {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetchCardPaymentsEnabled().then((on) => {
+      if (!cancelled) setEnabled(on);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return enabled;
+}
 
 // functions.invoke puts a non-2xx body on error.context (a Response).
 async function invokePaystack(body) {

@@ -13,7 +13,7 @@ import {
   rejectReturn,
   returnReasonText,
 } from '../lib/orderReturns';
-import { fetchOrderPaymentProvider, payByCard } from '../lib/orderPayments';
+import { fetchOrderPaymentProvider, payByCard, useCardPaymentsEnabled } from '../lib/orderPayments';
 
 // Everything the sender sees about a return (portal 0094 / 0095), shown on
 // the Track screen:
@@ -47,6 +47,7 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [paying, setPaying] = useState(false);
+  const cardEnabled = useCardPaymentsEnabled();
   const [payNotice, setPayNotice] = useState(null);
   const [paidVia, setPaidVia] = useState(null);
 
@@ -197,12 +198,16 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           <View style={styles.dueBox}>
             <Text style={styles.dueTitle}>Payment due to NodeLink: {naira(claim.amount_kobo)}</Text>
             <Text style={styles.dueBody}>
-              NodeLink reviewed this return and the delivery fee is owed. Pay by card here (a card charge is
-              added), or on the POS at the node.
+              {cardEnabled
+                ? 'NodeLink reviewed this return and the delivery fee is owed. Pay by card here (a card charge is added), or on the POS at the node.'
+                : 'NodeLink reviewed this return and the delivery fee is owed. Pay it on the POS at the node.'}
             </Text>
             {claim.decision_note ? <Text style={styles.dueBody}>Note: {claim.decision_note}</Text> : null}
             {payNotice ? <Text style={styles.error}>{payNotice}</Text> : null}
-            <Button label="Pay now" loading={paying} disabled={paying} onPress={handlePayClaim} style={styles.action} />
+            {/* No in-app card payment while it is switched off (portal 0120). */}
+            {cardEnabled ? (
+              <Button label="Pay now" loading={paying} disabled={paying} onPress={handlePayClaim} style={styles.action} />
+            ) : null}
           </View>
         ) : null}
 

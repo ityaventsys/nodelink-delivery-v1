@@ -9,6 +9,7 @@ import {
   payByCard,
   refundStatusText,
   setPaymentMethod,
+  useCardPaymentsEnabled,
 } from '../lib/orderPayments';
 
 // How an order is paid for (portal 0096), on the Track screen:
@@ -43,6 +44,7 @@ export default function PaymentCard({ order, onChanged, autoPay = false }) {
   const [payment, setPayment] = useState(null);
   const [busy, setBusy] = useState(null); // 'pay' | 'switch'
   const [notice, setNotice] = useState(null); // { tone: 'ok'|'warn', text }
+  const cardEnabled = useCardPaymentsEnabled();
 
   // Card charge for the breakdown — re-read when the price changes (an
   // "extra for the rider" raises it).
@@ -128,6 +130,8 @@ export default function PaymentCard({ order, onChanged, autoPay = false }) {
   if (!beforePickup) return null;
 
   if (!isCard) {
+    // Nothing to offer while card payments are switched off (portal 0120).
+    if (!cardEnabled) return null;
     return (
       <View style={styles.switchRow}>
         <Pressable
