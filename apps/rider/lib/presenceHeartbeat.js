@@ -206,11 +206,15 @@ export async function requestBackgroundPresencePermission() {
   }
 
   const accepted = await new Promise((resolve) => {
+    // Google Play's "prominent disclosure" for background location: it must
+    // name every use declared in Play Console and say "even when the app is
+    // closed or not in use", before the system prompt.
     Alert.alert(
       'Stay first in line for orders',
-      Platform.OS === 'android'
-        ? 'While you are checked in, NodeLink needs your location even when the app is closed. Riders whose location stops updating are offered orders last.\n\nOn the next screen, choose "Allow all the time".'
-        : 'While you are checked in, NodeLink needs your location even when the app is closed. Riders whose location stops updating are offered orders last.\n\nChoose "Change to Always Allow" when asked.',
+      'NodeLink Rider collects your location to offer you nearby delivery jobs, show customers where their parcel is, detect when you arrive at a pickup, and send your position to NodeLink if you press SOS. This happens while you are checked in or on a delivery, even when the app is closed or not in use. Riders whose location stops updating are offered orders last.\n\n' +
+        (Platform.OS === 'android'
+          ? 'On the next screen, choose "Allow all the time".'
+          : 'Choose "Change to Always Allow" when asked.'),
       [
         { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
         { text: 'Continue', onPress: () => resolve(true) },
