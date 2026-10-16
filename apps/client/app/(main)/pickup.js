@@ -30,6 +30,16 @@ const NIGERIA_WIDE_REGION = {
   longitudeDelta: 8,
 };
 
+// The map zooms out to show the pin AND the nearest node (with its zone)
+// whenever that node is within this distance, so a customer just outside a
+// zone can see where it is, like the rider home screen. Farther than this,
+// the map stays on the pin rather than zooming out across the city.
+const MAX_FRAMED_NODE_DISTANCE_M = 30000;
+// The app-review demo node's geofence covers the whole globe (portal 0100);
+// a circle that size doesn't render, and framing it would zoom out to the
+// planet. Drawing/framing only — the geofence check is server-side.
+const MAX_DRAWN_RADIUS_M = 50000;
+
 function ridersLabel(count) {
   if (count == null) return null;
   if (count <= 0) return 'No riders currently at this node';
@@ -95,10 +105,11 @@ export default function PickupScreen() {
 
       // Best-effort — keeps the coordinate label when nothing resolves. Worded
       // as "Near …" unless the named place is right at the pin (lib/pickupLabel.js).
-      let label = presetLabel || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-      if (!presetLabel) {
-        label = (await resolvePickupLabel(latitude, longitude, accuracyMeters).catch(() => null)) || label;
-      }
+      // Started now but awaited after the node lookup, so the map zooms to the
+      // node without first waiting on reverse geocoding.
+      const labelPromise = presetLabel
+        ? Promise.resolve(presetLabel)
+        : resolvePickupLabel(latitude, longitude, accuracyMeters).catch(() => null);
 
       // Real portal data — see MOBILE_GEOFENCE_DISPLAY_GUIDE.md (historical
       // snapshot — verified against live calls, see DEVELOPMENT.md). Read-only,
@@ -113,6 +124,7 @@ export default function PickupScreen() {
       setCheckingNode(false);
 
       if (rpcError) {
+        const label = (await labelPromise) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
         setError('Could not check service nodes. Check your connection and try again.');
         setNode(null);
         setRiderCount(null);
@@ -126,23 +138,22 @@ export default function PickupScreen() {
 
       setNode(found ?? null);
 
-      // Zoom so the whole geofence circle (plus the pin) is on screen —
-      // at the default street-level zoom a small radius is only a few dozen
-      // px wide and the pins swallow it. Skipped when the nearest node is
-      // far away, so the map stays on the pin rather than zooming out to
-      // a distant node.
+      // Zoom so the pin, the node and its whole zone are on screen, whether
+      // the pin is inside the zone or not. Was gated on the pin being within
+      // 2 km of the node centre, so anyone a little outside a zone (or deep
+      // inside a big one) stayed zoomed on the pin with the node off-screen.
       if (
         found &&
         found.latitude != null &&
         found.longitude != null &&
-        found.geofence_radius_meters > 0 &&
-        found.distance_meters <= 2000
+        found.distance_meters <= MAX_FRAMED_NODE_DISTANCE_M
       ) {
-        const r = found.geofence_radius_meters;
+        const r = found.geofence_radius_meters > MAX_DRAWN_RADIUS_M ? 0 : found.geofence_radius_meters || 0;
         const dLat = r / 111320;
         const dLng = r / (111320 * Math.cos((found.latitude * Math.PI) / 180));
         mapRef.current?.fitToCoordinates(
           [
+            { latitude: found.latitude, longitude: found.longitude },
             { latitude: found.latitude + dLat, longitude: found.longitude },
             { latitude: found.latitude - dLat, longitude: found.longitude },
             { latitude: found.latitude, longitude: found.longitude + dLng },
@@ -152,6 +163,8 @@ export default function PickupScreen() {
           { edgePadding: { top: 60, right: 60, bottom: 60, left: 60 }, animated: true }
         );
       }
+
+      const label = (await labelPromise) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
 
       // service_nodes.latitude/longitude are nullable on the portal side
       // (a node can exist before its geofence is set) — within_geofence
@@ -269,7 +282,7 @@ export default function PickupScreen() {
         {nodeHasGeofence ? (
           <Circle
             center={{ latitude: node.latitude, longitude: node.longitude }}
-            radius={node.geofence_radius_meters}
+            radius={Math.min(node.geofence_radius_meters, MAX_DRAWN_RADIUS_M)}
             strokeColor={colors.green}
             fillColor="rgba(0,135,81,0.18)"
             strokeWidth={2}
