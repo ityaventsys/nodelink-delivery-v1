@@ -16,7 +16,7 @@ const SECTIONS = [
     ],
     bullets: [
       'Maximum chargeable weight on Bike fleet: 25 kg. Heavier or bulkier packages must use Nodesend (Van/Truck fleet) or arrange cargo handling.',
-      'Cargo surcharge starts at 3.5 kg. Under 3.5 kg is included in the base option price.',
+      'Cargo surcharge starts above 5 kg. Up to 5 kg is included in the base option price.',
       'Parcel must be sealed and ready at pickup. Rider may refuse an open bag.',
       'You must give a true pickup address, drop-off address, receiver phone, and item category.',
     ],
