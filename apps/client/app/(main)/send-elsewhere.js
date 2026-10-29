@@ -13,6 +13,8 @@ import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { searchServiceNodes } from '../../lib/serviceNodeSearch';
+import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
+import { supabase } from '../../lib/supabaseClient';
 import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 const DEBOUNCE_MS = 350;
@@ -79,6 +81,16 @@ export default function SendElsewhereScreen() {
   const [selectedNodeId, setSelectedNodeId] = useState(null);
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
   const debounceRef = useRef(null);
+  // Address search, same as the drop-off screen: Google suggestions for what
+  // the customer typed; picking one checks whether that point falls inside a
+  // node's zone (nearby_service_node) and, if so, selects that node.
+  const [addressSuggestions, setAddressSuggestions] = useState([]);
+  const [addressSearching, setAddressSearching] = useState(false);
+  const [checkingAddress, setCheckingAddress] = useState(false);
+  // { label, found: true, nodeName } | { label, found: false } | { error }
+  const [addressResult, setAddressResult] = useState(null);
+  const sessionTokenRef = useRef(newSessionToken());
+  const searchSeqRef = useRef(0);
 
   // Start on the state the customer is in, listed first; without a location fix
   // nothing is preselected and they pick the state themselves.
@@ -116,27 +128,111 @@ export default function SendElsewhereScreen() {
     setSelectedState(state);
     setQuery('');
     setSelectedNodeId(null);
+    searchSeqRef.current += 1;
+    setAddressSuggestions([]);
+    setAddressSearching(false);
+    setAddressResult(null);
     runSearch(state.name, '');
+  }
+
+  async function runAddressSearch(text) {
+    if (text.trim().length < 3) {
+      setAddressSuggestions([]);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    setAddressSearching(true);
+    const { suggestions } = await autocompletePlaces(text, sessionTokenRef.current);
+    if (seq !== searchSeqRef.current) return; // a newer keystroke has taken over
+    setAddressSearching(false);
+    // A failed address search just shows no suggestions; the node search above still works.
+    setAddressSuggestions(suggestions);
   }
 
   function handleQueryChange(text) {
     setQuery(text);
+    setAddressResult(null);
     if (!selectedState) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => runSearch(selectedState.name, text), DEBOUNCE_MS);
+    if (text.trim().length < 3) {
+      searchSeqRef.current += 1;
+      setAddressSearching(false);
+      setAddressSuggestions([]);
+    }
+    debounceRef.current = setTimeout(() => {
+      runSearch(selectedState.name, text);
+      runAddressSearch(text);
+    }, DEBOUNCE_MS);
   }
 
-  function handleNodeSelect(node) {
+  // point: the exact pickup address when the node was found from an address
+  // search; otherwise the rider picks up at the node itself.
+  function handleNodeSelect(node, point) {
     setSelectedNodeId(node.id);
+    if (!point) setAddressResult(null);
     patch({
       nodeId: node.id,
       nodeName: node.name,
       nodeLat: node.lat,
       nodeLng: node.lng,
-      pickupLat: node.lat,
-      pickupLng: node.lng,
-      pickupLabel: node.address || node.name,
+      pickupLat: point ? point.lat : node.lat,
+      pickupLng: point ? point.lng : node.lng,
+      pickupLabel: point ? point.label : node.address || node.name,
     });
+  }
+
+  async function handleAddressSelect(suggestion) {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    searchSeqRef.current += 1;
+    setAddressSuggestions([]);
+    setAddressSearching(false);
+    setQuery(suggestion.mainText);
+    setAddressResult(null);
+    setCheckingAddress(true);
+    try {
+      const { formattedAddress, latitude, longitude, error } = await getPlaceDetails(
+        suggestion.placeId,
+        sessionTokenRef.current
+      );
+      sessionTokenRef.current = newSessionToken(); // session ends once details are fetched
+      if (error || latitude == null || longitude == null) {
+        setAddressResult({ error: 'Could not find that address on the map. Try another result.' });
+        return;
+      }
+      const label = formattedAddress || [suggestion.mainText, suggestion.secondaryText].filter(Boolean).join(', ');
+
+      const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
+        p_lat: latitude,
+        p_lng: longitude,
+      });
+      if (rpcError) {
+        setAddressResult({ error: 'Could not check service nodes. Check your connection and try again.' });
+        return;
+      }
+      const found = Array.isArray(data) ? data[0] : data;
+      const inside = found && found.latitude != null && found.longitude != null && found.within_geofence;
+      if (!inside) {
+        setAddressResult({ label, found: false });
+        return;
+      }
+
+      const node = {
+        id: found.node_id,
+        name: found.node_name,
+        address: found.location,
+        state: found.state,
+        lat: found.latitude,
+        lng: found.longitude,
+        rider_count: found.rider_count,
+      };
+      setNodes((current) => [node, ...current.filter((n) => n.id !== node.id)]);
+      handleNodeSelect(node, { lat: latitude, lng: longitude, label });
+      setAddressResult({ label, found: true, nodeName: node.name });
+    } catch {
+      setAddressResult({ error: 'Could not check that address. Try again.' });
+    } finally {
+      setCheckingAddress(false);
+    }
   }
 
   const ready =
@@ -184,10 +280,47 @@ export default function SendElsewhereScreen() {
           <>
             <Text style={[styles.sectionLabel, styles.spacingTop]}>SELECT SERVICE NODE</Text>
             <Field
-              placeholder="Search by node name or address"
+              placeholder="Search a node name, street or landmark"
               value={query}
               onChangeText={handleQueryChange}
+              editable={!checkingAddress}
             />
+
+            {addressSuggestions.length > 0 ? (
+              <View style={styles.suggestionList}>
+                {addressSuggestions.map((s) => (
+                  <Pressable key={s.placeId} style={styles.suggestionRow} onPress={() => handleAddressSelect(s)}>
+                    <Ionicons name="location-outline" size={18} color={colors.subtle} style={{ marginTop: 2 }} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.suggestionMain}>{s.mainText}</Text>
+                      {s.secondaryText ? <Text style={styles.suggestionSecondary}>{s.secondaryText}</Text> : null}
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            ) : addressSearching ? (
+              <ActivityIndicator style={{ marginTop: 8 }} size="small" color={colors.green} />
+            ) : null}
+
+            {checkingAddress ? (
+              <Text style={styles.addressNote}>Checking which service node covers this address…</Text>
+            ) : addressResult?.error ? (
+              <Text style={styles.error}>{addressResult.error}</Text>
+            ) : addressResult?.found ? (
+              <View style={styles.addressFound}>
+                <Ionicons name="checkmark-circle" size={16} color={colors.green} />
+                <Text style={styles.addressFoundText} numberOfLines={3}>
+                  {addressResult.label} is inside {addressResult.nodeName}. A rider checked in there will pick it up.
+                </Text>
+              </View>
+            ) : addressResult ? (
+              <View style={styles.addressMissing}>
+                <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                <Text style={styles.addressMissingText} numberOfLines={3}>
+                  No service node found for {addressResult.label}. Pick a node from the list instead.
+                </Text>
+              </View>
+            ) : null}
 
             {searching ? (
               <DotLoader color={colors.green} size={8} style={{ marginTop: 16, marginBottom: 8 }} />
@@ -196,7 +329,11 @@ export default function SendElsewhereScreen() {
             ) : nodes.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Ionicons name="business-outline" size={24} color={colors.muted} />
-                <Text style={styles.emptyText}>No service nodes found in {selectedState.name}.</Text>
+                <Text style={styles.emptyText}>
+                  {query.trim() && addressSuggestions.length > 0
+                    ? 'No node name matches. Pick an address above.'
+                    : `No service nodes found in ${selectedState.name}.`}
+                </Text>
               </View>
             ) : (
               <View style={styles.nodeList}>
@@ -386,4 +523,48 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   error: { color: colors.orange, fontSize: 12, marginTop: 4 },
+  suggestionList: {
+    marginTop: 4,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  suggestionMain: { color: colors.charcoal, fontSize: 13.5, fontWeight: '600' },
+  suggestionSecondary: { color: colors.muted, fontSize: 11.5, marginTop: 1 },
+  addressNote: { color: colors.muted, fontSize: 12, marginTop: 4 },
+  addressFound: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: colors.green,
+  },
+  addressFoundText: { flex: 1, color: colors.charcoal, fontSize: 12 },
+  addressMissing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: colors.orange,
+  },
+  addressMissingText: { flex: 1, color: colors.charcoal, fontSize: 12 },
 });
