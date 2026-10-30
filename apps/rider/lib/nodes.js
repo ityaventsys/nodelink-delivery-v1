@@ -47,7 +47,11 @@ export function normalizeNode(row) {
     status: row.status,
     lat,
     lng,
+    // radius_m is the check-in radius: the server generates it as
+    // geofence_radius_meters + 100 m grace. geofence_m is the node's own edge,
+    // only used to tell a rider they're in the grace band.
     radius_m: radius,
+    geofence_m: Math.min(radius, numberValue(row.geofence_radius_meters) ?? radius),
   };
 }
 

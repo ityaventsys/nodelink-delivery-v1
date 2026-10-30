@@ -472,9 +472,18 @@ export default function Home() {
     return nodes
       .map((node) => {
         const distance = distanceBetween(location, { latitude: node.lat, longitude: node.lng });
-        return { node, distance, inside: distance <= node.radius_m };
+        const inside = distance <= node.radius_m;
+        return {
+          node,
+          distance,
+          inside,
+          // Inside the check-in radius but past the node's own edge.
+          inGraceBand: inside && distance > node.geofence_m,
+        };
       })
-      .sort((a, b) => a.distance - b.distance)[0];
+      // Nearest edge, not nearest centre: the same rule rider_self_check_in uses
+      // to pick the node, so the app names the node the server will check into.
+      .sort((a, b) => (a.distance - a.node.radius_m) - (b.distance - b.node.radius_m))[0];
   }, [isOnActiveJob, location, nodes]);
 
   const checkedIn = Boolean(state.currentNode);
@@ -601,7 +610,9 @@ export default function Home() {
         ? 'Location needed'
         : nodesError
           ? 'Network Offline'
-          : nearest?.inside
+          : nearest?.inGraceBand
+            ? 'Close enough to check in'
+            : nearest?.inside
             ? 'Inside service node'
             : nearest
               ? 'Outside service node'
@@ -1506,7 +1517,9 @@ export default function Home() {
               </View>
             ) : !checkedIn && nearest ? (
               <Text style={[styles.boundaryText, { color: nearest.inside ? colors.green : colors.orange }]}>
-                {nearest.inside
+                {nearest.inGraceBand
+                  ? `✓ Close enough to check in (${Math.round(nearest.distance)}m to center)`
+                  : nearest.inside
                   ? `✓ Inside service node boundary (${Math.round(nearest.distance)}m to center)`
                   : `→ ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to enter boundary`}
               </Text>
