@@ -80,6 +80,7 @@ import {
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
+import { scheduleDocumentsReminder } from '../../lib/documentsExpiry';
 import { supabase } from '../../lib/supabaseClient';
 import { getRiderDebtStatus, formatKobo, calculateOrderSplit } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
@@ -187,6 +188,7 @@ export default function Home() {
       if (sess?.riderId || sess?.phone) {
         fetchRiderLiveProfile(sess?.riderId, sess?.phone)
           .then((prof) => {
+            if (prof?.documents_valid_until) scheduleDocumentsReminder(prof.documents_valid_until);
             if (prof && (prof.first_name || prof.full_name)) {
               const bestName = prof.first_name || prof.full_name;
               setRiderSession((prev) => ({ ...prev, name: bestName, first_name: prof.first_name }));

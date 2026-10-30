@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius, typography } from '../../lib/theme';
 import { JobCard } from '../../components/JobCard';
@@ -19,6 +19,7 @@ import { getActiveZone, subscribeActiveZone } from '../../lib/zones';
 import { Card } from '../../components/Card';
 import { EmptyState } from '../../components/EmptyState';
 import { JobsSearching } from '../../components/JobsSearching';
+import { NearbyWaitingJobs } from '../../components/NearbyWaitingJobs';
 import { JobCardSkeleton } from '../../components/Skeleton';
 import { useTabBarClearance } from '../../components/FloatingTabBar';
 import {
@@ -34,6 +35,7 @@ import {
   fetchActiveOrdersForRider,
   acceptOrder,
   isActiveJobStatus,
+  fetchNearbyWaitingJobs,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { getRiderDebtStatus, formatNaira } from '../../lib/payments';
@@ -52,6 +54,13 @@ export default function JobsScreen() {
   const [checking, setChecking] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState(null);
   const [checkFailed, setCheckFailed] = useState(false);
+  const [nearbyJobs, setNearbyJobs] = useState([]);
+
+  // A `nearby_jobs_waiting` push tap opens here with the node to show.
+  const { nearbyNodeId } = useLocalSearchParams();
+  const scrollRef = useRef(null);
+  const nearbySectionYRef = useRef(0);
+  const nearbyNodeYRef = useRef({});
 
   const [activeZone, setActiveZoneState] = useState(null);
   const [zoneModalVisible, setZoneModalVisible] = useState(false);
@@ -74,6 +83,9 @@ export default function JobsScreen() {
   // Room for more? The server also hides orders that can't join this batch
   // (rider_available_orders), so what's listed below is safe to try.
   const canTakeMore = activeJobs.length < MAX_RIDER_BATCH_JOBS;
+  // An Instant job closes the batch (portal 0123): the server lists nothing
+  // else until it is delivered, so say so instead of an empty list.
+  const onInstant = activeJobs.some((j) => j.delivery_option === 'INSTANT');
 
   useEffect(() => {
     session.get().then(setRiderSession);
@@ -116,6 +128,11 @@ export default function JobsScreen() {
       );
       setOpenOrders(availableUnclaimed);
       setLastCheckedAt(Date.now());
+
+      // 3. Jobs waiting at neighbouring nodes (portal 0142). Keep the last
+      // list if the call failed.
+      const nearby = await fetchNearbyWaitingJobs();
+      if (nearby) setNearbyJobs(nearby);
       setCheckFailed(false);
     } catch (err) {
       setCheckFailed(true);
@@ -148,6 +165,24 @@ export default function JobsScreen() {
   // rider_available_orders() can, hence the poll above. A `pickup_node_id`
   // subscription would only fire on the rider's OWN held orders, i.e. on
   // every GPS ping, and reload this list each time.)
+
+  // Scroll once per push tap, not again on every poll's re-layout.
+  const scrolledForRef = useRef(null);
+  const scrollToNearbyNode = useCallback(() => {
+    if (!nearbyNodeId || scrolledForRef.current === nearbyNodeId) return;
+    const nodeY = nearbyNodeYRef.current[nearbyNodeId];
+    if (nodeY == null) return;
+    scrolledForRef.current = nearbyNodeId;
+    // Next frame: the section's own onLayout may land after its children's.
+    requestAnimationFrame(() => {
+      const y = nearbySectionYRef.current + nodeY;
+      scrollRef.current?.scrollTo({ y: Math.max(0, y - spacing.md), animated: true });
+    });
+  }, [nearbyNodeId]);
+
+  useEffect(() => {
+    if (nearbyNodeId && nearbyJobs.length > 0) scrollToNearbyNode();
+  }, [nearbyNodeId, nearbyJobs.length, scrollToNearbyNode]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -200,6 +235,7 @@ export default function JobsScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
+        ref={scrollRef}
         style={styles.container}
         contentContainerStyle={[styles.content, { paddingBottom: tabBarClearance + spacing.lg }]}
         showsVerticalScrollIndicator={false}
@@ -293,8 +329,17 @@ export default function JobsScreen() {
           </View>
         ) : null}
 
+        {onInstant ? (
+          <View style={styles.instantNotice}>
+            <Ionicons name="flash" size={16} color={colors.blue} />
+            <Text style={styles.instantNoticeText}>
+              You're on an Instant delivery. New jobs show after you deliver it.
+            </Text>
+          </View>
+        ) : null}
+
         {/* 2. Open orders — hidden once the rider's batch is full */}
-        {activeJobs.length > 0 && !canTakeMore ? null : !currentNode ? (
+        {(activeJobs.length > 0 && !canTakeMore) || onInstant ? null : !currentNode ? (
           activeJobs.length > 0 ? null : (
             <Card variant="elevated">
               <EmptyState
@@ -340,6 +385,20 @@ export default function JobsScreen() {
             ))}
           </>
         )}
+
+        {/* 3. Jobs at neighbouring nodes: shown, not taken from here */}
+        {currentNode && nearbyJobs.length > 0 ? (
+          <View onLayout={(e) => { nearbySectionYRef.current = e.nativeEvent.layout.y; }}>
+            <NearbyWaitingJobs
+              jobs={nearbyJobs}
+              highlightNodeId={nearbyNodeId || undefined}
+              onNodeLayout={(nodeId, y) => {
+                nearbyNodeYRef.current[nodeId] = y;
+                if (nodeId === nearbyNodeId) scrollToNearbyNode();
+              }}
+            />
+          </View>
+        ) : null}
       </ScrollView>
       <ActiveZoneModal visible={zoneModalVisible} onClose={() => setZoneModalVisible(false)} />
     </SafeAreaView>
@@ -447,6 +506,22 @@ const styles = StyleSheet.create({
     borderColor: `${colors.orange}33`,
   },
   activeNoticeText: {
+    ...typography.caption,
+    color: colors.charcoal,
+    fontWeight: '600',
+    flex: 1,
+    lineHeight: 18,
+  },
+  instantNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.softBlue,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  instantNoticeText: {
     ...typography.caption,
     color: colors.charcoal,
     fontWeight: '600',

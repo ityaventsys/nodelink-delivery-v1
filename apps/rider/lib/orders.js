@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import { setActiveOrder, removeJob } from './riderState';
+import { setActiveOrder, removeJob, getState } from './riderState';
 import { ensureRiderSession, handleUnauthenticated } from './authSession';
 
 // rider-auth now requires the rider's own session token (portal 2026-09-23
@@ -55,6 +55,25 @@ export function isActiveJobStatus(order) {
   if (!order) return false;
   if (order.status === 'picked_up' || order.status === 'in_transit') return true;
   return order.status === 'assigned' && !!order.accepted_by_rider_at;
+}
+
+/**
+ * Who holds an order now and in what state, for a job that dropped out of
+ * the held list. Null when the row can't be read, which is also what a
+ * rider sees once the order is no longer assigned to them.
+ */
+export async function fetchHeldJobState(orderId) {
+  if (!orderId) return null;
+  try {
+    const { data } = await supabase
+      .from('orders')
+      .select('id, status, assigned_rider_id, accepted_by_rider_at')
+      .eq('id', orderId)
+      .maybeSingle();
+    return data || null;
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -389,6 +408,36 @@ export async function fetchAvailableOrders(nodeId) {
     return fetchOpenOrdersForNode(nodeId);
   }
   return [];
+}
+
+/**
+ * Jobs waiting 10+ minutes at other nodes within 5 km that this rider could
+ * do (portal 0142). Read-only: the rider takes one by riding there and
+ * checking in, which auto-offers the oldest waiting job. [] when not checked
+ * in, null when the call failed.
+ *
+ * @returns {Promise<Array|null>}
+ */
+export async function fetchNearbyWaitingJobs() {
+  try {
+    const { data, error } = await supabase.rpc('rider_nearby_waiting_jobs');
+    if (error || !Array.isArray(data)) return null;
+    return data.map((row) => ({
+      ...row,
+      node_lat: Number(row.node_lat),
+      node_lng: Number(row.node_lng),
+      distance_m: row.distance_m != null ? Number(row.distance_m) : null,
+      waiting_mins: Number(row.waiting_mins) || 0,
+      delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
+      package_weight_kg: row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
+      estimated_rider_earning_kobo: Number(row.estimated_rider_earning_kobo) || 0,
+      price_boost_kobo: Number(row.price_boost_kobo) || 0,
+      trip_km: row.trip_km != null ? Number(row.trip_km) : null,
+      trip_mins: row.trip_mins != null ? Number(row.trip_mins) : null,
+    }));
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -791,7 +840,7 @@ export async function startTrip(orderId) {
     updatedRow = fetched || { id: orderId, status: 'in_transit' };
   }
 
-  const norm = normalizeOrder({ ...updatedRow, status: 'in_transit' });
+  const norm = normalizeOrder({ ...withHeldCopy(orderId, updatedRow), status: 'in_transit' });
   setActiveOrder(norm);
 
   try {
@@ -800,6 +849,14 @@ export async function startTrip(orderId) {
   } catch (_) {}
 
   return norm;
+}
+
+// rider_mark_picked_up / rider_start_transit return the bare `orders` row,
+// which has no pickup_node_name (portal 0143), customer or receiver names.
+// Lay it over the copy already held so the job card keeps them.
+function withHeldCopy(orderId, row) {
+  const held = getState().activeJobs.find((j) => j.id === orderId);
+  return held ? { ...held, ...row } : row;
 }
 
 /**
@@ -897,7 +954,7 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
     updatedRow = fetchRow || { id: orderId, status: 'picked_up', package_pickup_photo_path: pickupPhotoPath };
   }
 
-  const norm = normalizeOrder({ ...updatedRow, status: 'picked_up' });
+  const norm = normalizeOrder({ ...withHeldCopy(orderId, updatedRow), status: 'picked_up' });
   setActiveOrder(norm);
 
   try {

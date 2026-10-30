@@ -27,6 +27,8 @@ import { watchPresenceHeartbeat } from '../lib/presenceHeartbeat';
 import { watchArrivals } from '../lib/arrivalWatch';
 import { watchDiscipline } from '../lib/discipline';
 import { openDiscipline } from '../lib/disciplineNav';
+import { markHandedOver, selectJob, setActiveJobs } from '../lib/riderState';
+import { fetchActiveOrdersForRider } from '../lib/orders';
 import { restoreOverlay } from '../lib/overlayBubble';
 
 LogBox.ignoreLogs([
@@ -77,6 +79,29 @@ export default function RootLayout() {
         session.get().then((sess) => {
           if (sess?.riderId) router.push('/(main)/jobs');
         });
+      },
+      onHandoverReceived: (orderId, { tapped }) => {
+        if (!orderId) return;
+        markHandedOver(orderId);
+        // The job may not be in the held list until the next sync; fetch it
+        // now so it can be selected straight away.
+        session.get().then(async (sess) => {
+          if (!sess?.riderId) return;
+          const jobs = await fetchActiveOrdersForRider(sess.riderId).catch(() => null);
+          if (jobs?.some((j) => j.id === orderId)) {
+            setActiveJobs(jobs);
+            markHandedOver(orderId);
+          }
+          if (tapped) router.push({ pathname: '/active-job', params: { orderId } });
+        });
+      },
+      onDeadlineTap: (orderId) => {
+        if (!orderId) return;
+        selectJob(orderId);
+        router.push({ pathname: '/active-job', params: { orderId } });
+      },
+      onNearbyJobsTap: (nodeId) => {
+        router.push({ pathname: '/(main)/jobs', params: { nearbyNodeId: nodeId || '' } });
       },
       onReceiverPhoneUpdated: (orderId) => {
         // Navigate to active job screen to trigger order refresh with new phone number

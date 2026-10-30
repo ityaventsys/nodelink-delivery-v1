@@ -16,6 +16,14 @@ let state = {
 
 const listeners = new Set();
 
+// Jobs a node agent handed to this rider (portal 0124). The server keeps the
+// handover record to itself, so the app knows from the
+// `order_handover_received` push, or from a job showing up already picked
+// up, which only a handover does once the list has been loaded.
+const handedOverIds = new Set();
+let jobsLoaded = false;
+const CARRIED_STATUSES = ['picked_up', 'in_transit'];
+
 function emit() {
   const snapshot = getState();
   listeners.forEach((fn) => fn(snapshot));
@@ -44,13 +52,17 @@ function syncSelected(preferredId) {
   state.activeOrder = selected ? { ...selected } : null;
 }
 
+function withHandoverFlag(job) {
+  return handedOverIds.has(job.id) ? { ...job, handed_over: true } : { ...job };
+}
+
 function upsertJob(order) {
   const idx = state.activeJobs.findIndex((j) => j.id === order.id);
   if (idx === -1) {
-    state.activeJobs = [...state.activeJobs, { ...order }];
+    state.activeJobs = [...state.activeJobs, withHandoverFlag(order)];
   } else {
     const next = state.activeJobs.slice();
-    next[idx] = { ...next[idx], ...order };
+    next[idx] = withHandoverFlag({ ...next[idx], ...order });
     state.activeJobs = next;
   }
 }
@@ -101,8 +113,28 @@ export function setOpenOrders(orders) {
  */
 export function setActiveJobs(jobs) {
   const list = Array.isArray(jobs) ? jobs.filter((j) => j && j.id) : [];
-  state.activeJobs = list.map((j) => ({ ...j }));
+  if (jobsLoaded) {
+    const heldIds = new Set(state.activeJobs.map((j) => j.id));
+    list.forEach((j) => {
+      if (!heldIds.has(j.id) && CARRIED_STATUSES.includes(j.status)) handedOverIds.add(j.id);
+    });
+  }
+  jobsLoaded = true;
+  state.activeJobs = list.map(withHandoverFlag);
   syncSelected();
+  emit();
+}
+
+/**
+ * The `order_handover_received` push named this job. Flags it (now, or when
+ * the next sync brings it in) and selects it if it's already held.
+ */
+export function markHandedOver(orderId) {
+  if (!orderId) return;
+  handedOverIds.add(orderId);
+  if (!state.activeJobs.some((j) => j.id === orderId)) return;
+  state.activeJobs = state.activeJobs.map(withHandoverFlag);
+  syncSelected(orderId);
   emit();
 }
 

@@ -39,6 +39,7 @@ import {
   setActiveOrder,
   removeJob,
   selectJob,
+  setActiveJobs,
   getJobsAwaitingPickup,
 } from '../lib/riderState';
 import {
@@ -53,6 +54,8 @@ import {
   stopOrderTracking,
   normalizeOrder,
   fetchActiveOrdersForRider,
+  fetchHeldJobState,
+  isActiveJobStatus,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
 import { formatKobo, getOrderMoney } from '../lib/payments';
@@ -340,11 +343,77 @@ export default function ActiveJobScreen() {
     };
   }, [state.activeJobs]);
 
+  // A held job can leave the list without this screen doing it: a node agent
+  // handed it to another rider (portal 0124) or it was cancelled. Every
+  // action on it would fail with "not assigned to you", so say what happened
+  // and move to the next held job, or back Home. Jobs this screen delivers,
+  // cancels or declines itself set leavingRef / justDelivered first; returns
+  // are told by the effect above.
+  const shownHeldRef = useRef(null);
+  const leavingRef = useRef(false);
+  useEffect(() => {
+    const ids = state.activeJobs.map((j) => j.id);
+    const gone = shownHeldRef.current;
+    const current = localOrder || state.activeOrder;
+    shownHeldRef.current = current?.id && ids.includes(current.id) ? current : null;
+    if (!gone || ids.includes(gone.id) || justDelivered || leavingRef.current) return;
+    if (returningIdRef.current === gone.id) return;
+    let isMounted = true;
+    fetchHeldJobState(gone.id).then((row) => {
+      if (!isMounted) return;
+      // Still ours and active: a sync hiccup, the next poll brings it back.
+      if (
+        row &&
+        isActiveJobStatus(row) &&
+        (!gone.assigned_rider_id || row.assigned_rider_id === gone.assigned_rider_id)
+      )
+        return;
+      if (row?.status === 'delivered' || row?.status === 'returned') return;
+      const ref = gone.reference || formatOrderRef(gone.id);
+      const cancelled = row?.status === 'cancelled';
+      const remaining = getState().activeJobs;
+      Alert.alert(
+        cancelled ? 'Order cancelled' : 'Job handed to another rider',
+        cancelled
+          ? `${ref} was cancelled. You don't need to deliver it.`
+          : `The node agent handed ${ref} to another rider. You don't need to deliver it.`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              if (remaining.length === 0) router.replace('/(main)');
+            },
+          },
+        ]
+      );
+      if (remaining.length > 0) setLocalOrder(getState().activeOrder);
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [state.activeJobs, localOrder?.id]);
+
   // Opened for a specific job (e.g. from the Jobs list while holding several):
   // make it the selected one so this screen, chat and calls all target it.
+  // A job just handed over may not be in the list until the next sync.
   useEffect(() => {
     const targetId = params?.orderId;
-    if (targetId && getState().activeOrder?.id !== targetId) selectJob(targetId);
+    if (!targetId || getState().activeOrder?.id === targetId) return;
+    if (getState().activeJobs.some((j) => j.id === targetId)) {
+      selectJob(targetId);
+      return;
+    }
+    let isMounted = true;
+    session.get().then(async (sess) => {
+      if (!sess?.riderId) return;
+      const jobs = await fetchActiveOrdersForRider(sess.riderId).catch(() => null);
+      if (!isMounted || !jobs?.some((j) => j.id === targetId)) return;
+      setActiveJobs(jobs);
+      selectJob(targetId);
+    });
+    return () => {
+      isMounted = false;
+    };
   }, [params?.orderId]);
 
   // Poll / check unread customer messages for active order
@@ -801,6 +870,7 @@ export default function ActiveJobScreen() {
     setLocalOrder(nextOrder);
     setNavigating(false);
     setJustDelivered(true);
+    leavingRef.current = true;
     removeJob(order.id);
     if (order?.id) {
       resolveTicketsForOrder(
@@ -1051,6 +1121,7 @@ export default function ActiveJobScreen() {
         }
       }
 
+      leavingRef.current = true;
       removeJob(order.id);
       setCancelCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -1090,6 +1161,7 @@ export default function ActiveJobScreen() {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       await rejectOrder(order.id, fullReason);
+      leavingRef.current = true;
       removeJob(order.id);
       setDeclineCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -1632,6 +1704,13 @@ export default function ActiveJobScreen() {
               </View>
             </View>
           </View>
+
+          {order?.handed_over ? (
+            <View style={styles.handoverBanner}>
+              <Ionicons name="swap-horizontal" size={16} color="#1D4ED8" />
+              <Text style={styles.handoverText}>Handed to you by the node agent</Text>
+            </View>
+          ) : null}
 
           <ScrollView
             style={styles.cardDetailsScroll}
@@ -2652,6 +2731,17 @@ const styles = StyleSheet.create({
   pulseDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.green },
   stagePillText: { fontSize: 10, fontWeight: '800', color: colors.charcoal, letterSpacing: 0.3 },
   orderRefText: { fontSize: 13, fontWeight: '700', color: colors.muted },
+  handoverBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#DBEAFE',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  handoverText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1D4ED8' },
   earningBadge: {
     alignItems: 'flex-end',
     flexShrink: 0,
