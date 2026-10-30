@@ -20,5 +20,5 @@ export const ORDER_COLUMNS =
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, price_boost_kobo, matching_mode, ' +
   'rider_arrived_at, return_status, return_settlement, reorder_of_order_id, customer_paid_at, ' +
-  'cash_received_at, cash_received_from';
+  'cash_received_at, cash_received_from, source, awaiting_confirmation_at, confirmed_at';
 

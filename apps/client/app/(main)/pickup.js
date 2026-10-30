@@ -455,8 +455,10 @@ export default function PickupScreen() {
                       color={ready ? colors.green : colors.orange}
                     />
                     <Text style={ready ? styles.statusBoxSuccessText : styles.statusBoxWarningText}>
+                      {/* within_geofence reaches 300 m past the drawn circle (portal
+                          0141), so a covered pin can sit just outside it. */}
                       {ready
-                        ? `Inside ${node.node_name} (${Math.round(node.distance_meters)}m)`
+                        ? `Covered by ${node.node_name}`
                         : `Outside ${node.node_name} (${Math.round(node.distance_meters)}m away)`}
                     </Text>
                   </View>

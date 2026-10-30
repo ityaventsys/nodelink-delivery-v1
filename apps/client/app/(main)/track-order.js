@@ -36,13 +36,14 @@ import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
+import ConfirmingOrderCard from '../../components/ConfirmingOrderCard';
 import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
 import ReasonModal from '../../components/ReasonModal';
 import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
-import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
+import { extraForRiderLine, isAwaitingConfirmation, isManualMatching } from '../../lib/riderChoice';
 import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
 import { formatRiderRating } from '../../lib/ratings';
 
@@ -591,7 +592,11 @@ export default function TrackOrderScreen() {
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
   // A return keeps the order `in_transit`, so the pill says what is really happening.
-  const statusLabel = isReturning ? 'Being returned' : ORDER_STATUS_LABELS[status] || status;
+  const statusLabel = isReturning
+    ? 'Being returned'
+    : isAwaitingConfirmation(selected)
+      ? 'Confirming'
+      : ORDER_STATUS_LABELS[status] || status;
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
 
   // Tracking link stays offered from creation until 7 days after the order
@@ -628,7 +633,13 @@ export default function TrackOrderScreen() {
   }, []);
 
   useEffect(() => {
-    if (!selected || selected.status !== 'created' || isManualMatching(selected)) return;
+    if (
+      !selected ||
+      selected.status !== 'created' ||
+      isAwaitingConfirmation(selected) ||
+      isManualMatching(selected)
+    )
+      return;
 
     const orderId = selected.id;
     // Try straight away too — this also runs the moment an offer lapses and
@@ -636,7 +647,7 @@ export default function TrackOrderScreen() {
     matchOrderNow(orderId);
     const interval = setInterval(() => matchOrderNow(orderId), ORDER_MATCH_POLL_MS);
     return () => clearInterval(interval);
-  }, [selected?.id, selected?.status, selected?.matching_mode, matchOrderNow]);
+  }, [selected?.id, selected?.status, selected?.matching_mode, selected?.awaiting_confirmation_at, matchOrderNow]);
 
   // assigned → created on the same order = the offered rider declined or let
   // the offer expire. Remembered per order so the search card can say so.
@@ -652,8 +663,14 @@ export default function TrackOrderScreen() {
     prevStatusRef.current = { orderId, status: nextStatus };
   }, [selected?.id, selected?.status]);
 
+  // Web order the node agent hasn't confirmed yet (portal 0137): checked
+  // before matching mode, which is 'manual' while it is held.
+  const confirmingOrder =
+    !!selected && selected.status === 'created' && isAwaitingConfirmation(selected);
+
   // Automatic order with no rider yet — show the live search card.
-  const findingRider = !!selected && selected.status === 'created' && !isManualMatching(selected);
+  const findingRider =
+    !!selected && selected.status === 'created' && !confirmingOrder && !isManualMatching(selected);
 
   // Unread rider messages for the Message button (live deliveries only).
   const riderChatUnread = useRiderChatUnread(
@@ -676,6 +693,7 @@ export default function TrackOrderScreen() {
   // replaces the courier card (spec "Screens by order state").
   const choosingRider =
     !!selected &&
+    !confirmingOrder &&
     isManualMatching(selected) &&
     !selected.accepted_by_rider_at &&
     (selected.status === 'created' || selected.status === 'assigned');
@@ -862,7 +880,9 @@ export default function TrackOrderScreen() {
                     {orderLabel(order)}
                   </Text>
                   <Text style={styles.pickerRowSub}>
-                    {ORDER_STATUS_LABELS[order.status] ?? order.status}
+                    {isAwaitingConfirmation(order)
+                      ? 'Confirming'
+                      : ORDER_STATUS_LABELS[order.status] ?? order.status}
                     {order.created_at ? ` · ${formatTimeAgo(order.created_at)}` : ''}
                   </Text>
                 </Pressable>
@@ -1214,6 +1234,8 @@ export default function TrackOrderScreen() {
             Your orders will show up here once you send a package.
           </Text>
         ) : null}
+
+        {confirmingOrder ? <ConfirmingOrderCard order={selected} /> : null}
 
         {findingRider ? (
           <FindingRiderCard
