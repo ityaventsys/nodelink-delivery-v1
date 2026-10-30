@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { NIGERIA_STATES, looksLikePhoneNumber } from '@nodelink/shared';
@@ -71,6 +72,7 @@ const COPY = {
 export default function SendElsewhereScreen() {
   const scrollRef = useRef(null);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { draft, patch } = useOrderDraft();
   const copy = COPY[draft.orderMode] || COPY.send;
   const [selectedState, setSelectedState] = useState(null);
@@ -243,7 +245,7 @@ export default function SendElsewhereScreen() {
   return (
     <KeyboardAvoider style={styles.wrap} scrollRef={scrollRef}>
       <Stack.Screen options={{ title: copy.title }} />
-      <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} contentContainerStyle={[styles.scroll, { paddingBottom: 40 + insets.bottom }]} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Text style={styles.title}>{copy.title}</Text>
           <Text style={styles.hint}>{copy.hint}</Text>
@@ -251,7 +253,14 @@ export default function SendElsewhereScreen() {
 
         {/* State Selector */}
         <Text style={styles.sectionLabel}>STATE</Text>
-        <View style={styles.stateRow}>
+        {/* One scrolling row, so more served states never wrap or run off screen. */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={styles.stateScroll}
+          contentContainerStyle={styles.stateRow}
+        >
           {states.map((state) => {
             const isSelected = selectedState?.name === state.name;
             return (
@@ -274,7 +283,7 @@ export default function SendElsewhereScreen() {
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
 
         {selectedState ? (
           <>
@@ -440,7 +449,9 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
   spacingTop: { marginTop: 10 },
-  stateRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
+  // Bleeds to the screen edges so pills scroll under the side padding.
+  stateScroll: { marginHorizontal: -16, flexGrow: 0 },
+  stateRow: { flexDirection: 'row', gap: 6, marginTop: 2, paddingHorizontal: 16 },
   statePill: {
     flexDirection: 'row',
     alignItems: 'center',
