@@ -160,6 +160,7 @@ export default function RootLayout() {
         <Stack.Screen name="ticket-detail" options={{ headerShown: false }} />
         <Stack.Screen name="order-chat" options={{ headerShown: false }} />
         <Stack.Screen name="discipline" options={{ headerShown: false }} />
+        <Stack.Screen name="rewards" options={{ headerShown: false }} />
       </Stack>
       <OrderAlertModal />
       <IncomingCallModal />

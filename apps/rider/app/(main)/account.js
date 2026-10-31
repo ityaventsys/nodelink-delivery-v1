@@ -616,6 +616,13 @@ export default function AccountScreen() {
             label="Earnings & Remittance"
             subtitle="Commission remittance, payouts & delivery history"
             onPress={() => router.push('/trips')}
+          />
+          <SettingsRow
+            icon="gift-outline"
+            iconColor="#F59E0B"
+            label="Rewards"
+            subtitle="Invite riders and earn credit"
+            onPress={() => router.push('/rewards')}
             isLast
           />
         </View>
