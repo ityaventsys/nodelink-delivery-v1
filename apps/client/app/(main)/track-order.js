@@ -37,6 +37,10 @@ import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
 import ConfirmingOrderCard from '../../components/ConfirmingOrderCard';
+import InterstateOrderCard from '../../components/InterstateOrderCard';
+import EtaBubble from '../../components/EtaBubble';
+import { formatLagosClockTime } from '../../lib/deliveryOptions';
+import { isHostHandled } from '../../lib/interstate';
 import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
@@ -507,7 +511,13 @@ export default function TrackOrderScreen() {
   const [batchInfo, setBatchInfo] = useState(null);
 
   useEffect(() => {
-    const trackable = selected && ['picked_up', 'in_transit'].includes(selected.status);
+    // Also while an accepted rider is on the way to the pickup: the rider app
+    // broadcasts on every held job's channel from acceptance (order_rider_location
+    // itself only answers from pickup, so that leg is broadcast-only).
+    const trackable =
+      selected &&
+      (['picked_up', 'in_transit'].includes(selected.status) ||
+        (selected.status === 'assigned' && !!selected.accepted_by_rider_at));
     if (!trackable) {
       setRiderLocation(null);
       setBatchInfo(null);
@@ -559,14 +569,15 @@ export default function TrackOrderScreen() {
       clearInterval(interval);
       supabase.removeChannel(channel);
     };
-  }, [selected?.id, selected?.status]);
+  }, [selected?.id, selected?.status, selected?.accepted_by_rider_at]);
 
   // Dynamic real-time remaining distance and minutes to arrive
-  // (During a return — portal 0094 — the rider is heading back to the pickup
-  // point, so that is what the distance is measured to.)
+  // (Before pickup, and during a return — portal 0094 — the rider is heading
+  // to the pickup point, so that is what the distance is measured to.)
   const isReturning = !!selected?.return_status;
-  const riderTargetLat = isReturning ? selected?.pickup_lat : selected?.dropoff_lat;
-  const riderTargetLng = isReturning ? selected?.pickup_lng : selected?.dropoff_lng;
+  const headingToPickup = isReturning || selected?.status === 'assigned';
+  const riderTargetLat = headingToPickup ? selected?.pickup_lat : selected?.dropoff_lat;
+  const riderTargetLng = headingToPickup ? selected?.pickup_lng : selected?.dropoff_lng;
   const remainingDropoffKm = useMemo(() => {
     if (!riderLocation?.lat || riderTargetLat == null) return null;
     const d = getHaversineDistanceKm(riderLocation.lat, riderLocation.lng, riderTargetLat, riderTargetLng);
@@ -591,6 +602,23 @@ export default function TrackOrderScreen() {
 
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
+
+  // Bubble over the pin the rider is heading to — the pickup until pickup,
+  // the drop-off after — with the live estimate above and its clock time.
+  // Hidden while the location is stale rather than showing an old guess.
+  const etaBubble = useMemo(() => {
+    if (!riderLocation || riderLocation.isStale || liveMinutesLeft == null) return null;
+    if (status === 'assigned' && selected?.rider_arrived_at) {
+      return { atPickup: true, title: 'Rider is here', subtitle: 'At the pickup', tone: 'green' };
+    }
+    const arrivesAt = new Date(Date.now() + liveMinutesLeft * 60000).toISOString();
+    const where = !headingToPickup ? 'Arrives' : isReturning ? 'Back at pickup' : 'At pickup';
+    return {
+      atPickup: headingToPickup,
+      title: `~${liveMinutesLeft} min${stopsAhead > 0 ? '+' : ''}`,
+      subtitle: `${where} ≈ ${formatLagosClockTime(arrivesAt)}`,
+    };
+  }, [riderLocation, liveMinutesLeft, status, selected?.rider_arrived_at, headingToPickup, isReturning, stopsAhead]);
   // A return keeps the order `in_transit`, so the pill says what is really happening.
   const statusLabel = isReturning
     ? 'Being returned'
@@ -637,7 +665,8 @@ export default function TrackOrderScreen() {
       !selected ||
       selected.status !== 'created' ||
       isAwaitingConfirmation(selected) ||
-      isManualMatching(selected)
+      isManualMatching(selected) ||
+      isHostHandled(selected)
     )
       return;
 
@@ -668,9 +697,17 @@ export default function TrackOrderScreen() {
   const confirmingOrder =
     !!selected && selected.status === 'created' && isAwaitingConfirmation(selected);
 
+  // Interstate order (portal 0158): hosts and a carrier, never a rider.
+  const hostOrder =
+    !!selected && isHostHandled(selected) && !TERMINAL_ORDER_STATUSES.includes(selected.status);
+
   // Automatic order with no rider yet — show the live search card.
   const findingRider =
-    !!selected && selected.status === 'created' && !confirmingOrder && !isManualMatching(selected);
+    !!selected &&
+    selected.status === 'created' &&
+    !confirmingOrder &&
+    !isManualMatching(selected) &&
+    !isHostHandled(selected);
 
   // Unread rider messages for the Message button (live deliveries only).
   const riderChatUnread = useRiderChatUnread(
@@ -917,6 +954,17 @@ export default function TrackOrderScreen() {
                 anchor={{ x: 0.5, y: 0.5 }}
                 zIndex={12}
               />
+              {etaBubble?.atPickup ? (
+                <Marker
+                  coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
+                  anchor={{ x: 0.5, y: 1.0 }}
+                  zIndex={20}
+                >
+                  <View style={styles.pickupBubbleWrap}>
+                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                  </View>
+                </Marker>
+              ) : null}
               <Marker
                 coordinate={{ latitude: selected.dropoff_lat, longitude: selected.dropoff_lng }}
                 title="Dropoff Destination"
@@ -925,6 +973,9 @@ export default function TrackOrderScreen() {
                 zIndex={15}
               >
                 <View style={styles.flagPinWrap}>
+                  {etaBubble && !etaBubble.atPickup ? (
+                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                  ) : null}
                   <View style={styles.flagPinBadge}>
                     <Ionicons name="flag" size={13} color="#FFFFFF" />
                   </View>
@@ -965,7 +1016,7 @@ export default function TrackOrderScreen() {
                     title="Your courier"
                     description={
                       liveMinutesLeft
-                        ? `Arriving in ~${liveMinutesLeft} mins${etaHedge} (${remainingDropoffKm || ''} km away)`
+                        ? `${headingToPickup ? 'At pickup' : 'Arriving'} in ~${liveMinutesLeft} mins${etaHedge} (${remainingDropoffKm || ''} km away)`
                         : riderLocation.isStale
                         ? 'Location may be out of date'
                         : 'Courier en route'
@@ -1236,6 +1287,8 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {confirmingOrder ? <ConfirmingOrderCard order={selected} /> : null}
+
+        {hostOrder ? <InterstateOrderCard order={selected} /> : null}
 
         {findingRider ? (
           <FindingRiderCard
@@ -2002,6 +2055,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Lifts the pickup bubble's tail clear of the node pin (anchored at its centre).
+  pickupBubbleWrap: { paddingBottom: 20 },
   flagPinBadge: {
     width: 28,
     height: 28,
