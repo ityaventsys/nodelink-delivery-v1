@@ -658,7 +658,7 @@ export async function submitRemittanceProof({
   return remittanceRecord;
 }
 
-// Lines on the rider's cash balance (portal 0160, rider_credit_history):
+// Lines on the rider's cash balance (portal 0160/0161, rider_credit_history):
 // positive = owed to NodeLink, negative = credit to the rider. Credits lower
 // cash_debt_kobo in rider_earnings_summary, so the remittance owed drops.
 export const CREDIT_KIND_LABELS = {
@@ -676,7 +676,8 @@ export const CREDIT_KIND_LABELS = {
 
 /**
  * rider_credit_history(): id, kind, amount_kobo, note, order_id,
- * order_reference, created_at — newest first. [] when it can't be read.
+ * order_reference, created_at, expires_at (0161) — newest first. [] when it
+ * can't be read.
  */
 export async function fetchCreditHistory(limit = 50) {
   await ensureRiderSession().catch(() => {});
@@ -688,13 +689,15 @@ export async function fetchCreditHistory(limit = 50) {
   return Array.isArray(data) ? data : [];
 }
 
-// Welcome credit (portal 0125): an 'adjustment' line noted "Welcome credit
-// (<campaign>), valid N days", given in the same moment as its expiry is set,
-// so created_at + N days is the expiry. Whatever is unused then is taken back
-// by a line noted "Welcome credit expired (unused part)".
+// Welcome credit (portal 0125): the grant's line carries `expires_at` (portal
+// 0161; null on every other line). Before 0161 the expiry is worked out from
+// the note, "Welcome credit (<campaign>), valid N days", written in the same
+// moment: created_at + N days. Whatever is unused then is taken back by a
+// line noted "Welcome credit expired (unused part)".
 const WELCOME_RE = /^Welcome credit \(.*\), valid (\d+) days?$/;
 
 function welcomeExpiresAt(line) {
+  if (line?.expires_at) return line.expires_at;
   const m = line?.kind === 'adjustment' && typeof line.note === 'string' ? line.note.match(WELCOME_RE) : null;
   const given = Date.parse(line?.created_at);
   if (!m || !Number.isFinite(given)) return null;

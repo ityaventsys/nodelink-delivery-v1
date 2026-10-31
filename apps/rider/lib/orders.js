@@ -244,9 +244,10 @@ export function normalizeOrder(row) {
   const paymentMethod =
     row.payment_method ||
     (row.payment_mode === 'cash' || row.payment_mode === 'pod' ? 'cash' : 'online');
-  // rider_available_orders() doesn't return payment_method, so the 'online'
-  // above can be a guess. Screens must not tell a rider "no cash collection"
-  // on a guess — see isPaymentKnown() in lib/payments.js.
+  // rider_available_orders() returns payment_method since portal 0161; older
+  // rows (other RPCs, the server before 0161) may not, and then the 'online'
+  // above is a guess. Screens must not tell a rider "no cash collection" on a
+  // guess — see isPaymentKnown() in lib/payments.js.
   const paymentKnown = row.payment_known ?? Boolean(row.payment_method || row.payment_mode);
 
   // Who the rider meets at pickup: the named pickup contact when the customer
@@ -331,7 +332,8 @@ export function normalizeOrder(row) {
     receiver_phone: receiverPhone,
     recipient_phone: receiverPhone,
     price_kobo: priceKobo,
-    // Null when the row doesn't carry it (offer RPCs) — see cashToCollectKobo().
+    // rider_available_orders() carries it since portal 0161, so offers show the
+    // discounted cash. Null when a row doesn't — see cashToCollectKobo().
     amount_to_collect_kobo: row.amount_to_collect_kobo != null ? Number(row.amount_to_collect_kobo) : null,
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
