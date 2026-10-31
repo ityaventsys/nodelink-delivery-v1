@@ -5,6 +5,7 @@ import {
   Image,
   StyleSheet,
   ScrollView,
+  Pressable,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,6 +23,9 @@ export default function SignUpScreen() {
   const [phone, setPhone] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
+  // A friend's invite code (portal 0159), applied once the phone is verified.
+  const [showInvite, setShowInvite] = useState(false);
+  const [inviteCode, setInviteCode] = useState('');
   const e164 = toE164Ng(phone);
   const validPhone = looksLikePhoneNumber(e164);
 
@@ -35,7 +39,8 @@ export default function SignUpScreen() {
       setError(sendError);
       return;
     }
-    router.push({ pathname: '/(auth)/verify-otp', params: { phone: e164 } });
+    const invite = inviteCode.trim();
+    router.push({ pathname: '/(auth)/verify-otp', params: invite ? { phone: e164, invite } : { phone: e164 } });
   }
 
   return (
@@ -80,6 +85,22 @@ export default function SignUpScreen() {
               <Text style={styles.hint}>{e164 || '+234 …'}</Text>
             </View>
 
+            {showInvite ? (
+              <Field
+                label="Invite code (optional)"
+                placeholder="e.g. NLQ9NRR3"
+                value={inviteCode}
+                onChangeText={(t) => setInviteCode(t.toUpperCase().replace(/\s/g, ''))}
+                autoCapitalize="characters"
+                editable={!sending}
+                style={{ marginTop: 6 }}
+              />
+            ) : (
+              <Pressable onPress={() => setShowInvite(true)} hitSlop={8} style={styles.inviteLink}>
+                <Text style={styles.inviteLinkText}>Have an invite code?</Text>
+              </Pressable>
+            )}
+
             {error ? (
               <View style={styles.errorBox}>
                 <Ionicons name="alert-circle" size={16} color={colors.orange} />
@@ -108,6 +129,8 @@ export default function SignUpScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
+  inviteLink: { alignSelf: 'flex-start', marginTop: 4, marginBottom: 4 },
+  inviteLinkText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
   flex: { flex: 1 },
   scroll: { padding: 24, paddingBottom: 36 },
   logoWrap: { alignItems: 'flex-start', marginTop: 12, marginBottom: 28 },

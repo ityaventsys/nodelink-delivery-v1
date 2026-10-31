@@ -41,6 +41,7 @@ import InterstateOrderCard from '../../components/InterstateOrderCard';
 import EtaBubble from '../../components/EtaBubble';
 import { formatLagosClockTime } from '../../lib/deliveryOptions';
 import { isHostHandled } from '../../lib/interstate';
+import { cashToPayKobo, orderDiscountKobo } from '../../lib/rewards';
 import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
@@ -1236,11 +1237,11 @@ export default function TrackOrderScreen() {
               {/* Who the rider says paid them (portal 0108) */}
               <Text style={styles.codText}>
                 {selected.cash_received_from === 'sender'
-                  ? `Your rider confirmed you paid ${naira(selected.price_kobo)} in cash. The receiver pays nothing. Contact support if that is not right.`
+                  ? `Your rider confirmed you paid ${naira(cashToPayKobo(selected))} in cash. The receiver pays nothing. Contact support if that is not right.`
                   : selected.cash_received_from === 'receiver'
-                    ? `Your rider confirmed the receiver paid ${naira(selected.price_kobo)} in cash.`
+                    ? `Your rider confirmed the receiver paid ${naira(cashToPayKobo(selected))} in cash.`
                     : selected.price_kobo != null
-                      ? `The receiver pays ${naira(selected.price_kobo)} in cash to the courier on delivery.`
+                      ? `The receiver pays ${naira(cashToPayKobo(selected))} in cash to the courier on delivery.`
                       : 'The receiver pays the courier in cash on delivery.'}
               </Text>
             </View>
@@ -1570,6 +1571,13 @@ export default function TrackOrderScreen() {
                     <Text style={styles.detailsPrice}>{naira(selected.price_kobo)}</Text>
                     {extraForRiderLine(selected, naira) ? (
                       <Text style={styles.detailsExtraNote}>{extraForRiderLine(selected, naira)}</Text>
+                    ) : null}
+                    {orderDiscountKobo(selected) > 0 ? (
+                      <Text style={styles.detailsExtraNote}>
+                        {`${selected.promo_code ? `Code ${selected.promo_code}` : 'Discount'} −${naira(
+                          orderDiscountKobo(selected)
+                        )} · you pay ${naira(cashToPayKobo(selected))}`}
+                      </Text>
                     ) : null}
                   </View>
                 </View>

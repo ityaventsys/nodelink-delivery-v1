@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView, Linking } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ScrollView, Linking, Alert } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius } from '../../lib/theme';
 import Button from '../../components/Button';
+import DiscountCard from '../../components/DiscountCard';
+import { applyOrderDiscounts } from '../../lib/rewards';
+import { cancelOrder } from '../../lib/orderCancel';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import {
@@ -42,6 +45,10 @@ export default function ConfirmInterstateScreen() {
   const [policyChecked, setPolicyChecked] = useState(false);
   const quote = draft.interstateQuote;
   const dims = dimsArgs(draft);
+  // Portal 0159: code / coupon accepted by the preview, applied after booking.
+  const [discount, setDiscount] = useState({ code: null, couponId: null, preview: null });
+  const youPayKobo =
+    discount.preview && quote && discount.preview.amount_kobo < quote.price_kobo ? discount.preview.amount_kobo : null;
 
   async function handleConfirm() {
     if (!policyChecked || !quote) return;
@@ -101,17 +108,42 @@ export default function ConfirmInterstateScreen() {
       p_dropoff_zone: draft.dropoffZone || null,
     });
 
-    setCreating(false);
-
+    // `creating` stays on until the screen leaves (see confirm-price.js).
     if (rpcError) {
+      setCreating(false);
       setError(friendlyInterstateError(rpcError));
       return;
     }
     const order = Array.isArray(data) ? data[0] : data;
     const orderId = order?.id ?? (typeof order === 'string' ? order : null);
     if (!orderId) {
+      setCreating(false);
       setError('Something went wrong creating the order. Try again.');
       return;
+    }
+
+    // Always, before anything else touches the order (portal 0159).
+    const applied = await applyOrderDiscounts(orderId, { code: discount.code, couponId: discount.couponId });
+    if (!applied.order && (discount.code || discount.couponId)) {
+      const keep = await new Promise((resolve) => {
+        Alert.alert(
+          'Discount not added',
+          `${applied.error} Your order is placed at the full price, ${naira(fresh.price_kobo)}.`,
+          [
+            { text: 'Cancel order', style: 'destructive', onPress: () => resolve(false) },
+            { text: 'Keep order', onPress: () => resolve(true) },
+          ],
+          { cancelable: false }
+        );
+      });
+      if (!keep) {
+        const cancelled = await cancelOrder(orderId, 'Discount could not be applied');
+        if (cancelled.ok) {
+          setCreating(false);
+          setError('Order cancelled. Nothing was charged.');
+          return;
+        }
+      }
     }
 
     router.replace({ pathname: '/(main)/track-order', params: { orderId } });
@@ -246,12 +278,17 @@ export default function ConfirmInterstateScreen() {
               <Text style={styles.partValue}>{naira(kobo)}</Text>
             </View>
           ))}
+          {youPayKobo != null ? (
+            <Text style={styles.youPay}>You pay {naira(youPayKobo)} after your discount</Text>
+          ) : null}
           <Text style={styles.payNote}>
             {draft.firstMile
               ? 'Pay the host’s driver when they collect the parcel.'
               : 'Pay the host when you hand over the parcel.'}
           </Text>
         </View>
+
+        <DiscountCard priceKobo={quote.price_kobo} interstate disabled={creating} onChange={setDiscount} />
 
         <Pressable
           style={[styles.agreeCard, policyChecked && styles.agreeCardActive]}
@@ -328,6 +365,7 @@ const styles = StyleSheet.create({
   partRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 },
   partLabel: { color: colors.muted, fontSize: 13, flex: 1 },
   partValue: { color: colors.charcoal, fontSize: 13, fontWeight: '700' },
+  youPay: { color: colors.green, fontSize: 15, fontWeight: '800', marginTop: 8 },
   payNote: { color: colors.green, fontSize: 13, fontWeight: '700', marginTop: 10 },
   error: { color: colors.orange, fontSize: 13, fontWeight: '600', textAlign: 'center' },
   agreeCard: {

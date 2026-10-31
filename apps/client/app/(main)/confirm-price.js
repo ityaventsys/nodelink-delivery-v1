@@ -1,12 +1,15 @@
 import { useEffect, useState, useRef } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ScrollView, TextInput, Alert } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import KeyboardAvoider from '../../components/KeyboardAvoider';
+import DiscountCard from '../../components/DiscountCard';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
+import { applyOrderDiscounts } from '../../lib/rewards';
+import { cancelOrder } from '../../lib/orderCancel';
 import { fetchCardFee, setPaymentMethod, useCardPaymentsEnabled } from '../../lib/orderPayments';
 import { supabase } from '../../lib/supabaseClient';
 import {
@@ -67,6 +70,13 @@ export default function ConfirmPriceScreen() {
   const paymentMethod = cardEnabled ? paymentMethodChoice : 'cash';
   const [cardFeeKobo, setCardFeeKobo] = useState(null);
   const payTotalKobo = draft.quoteKobo != null ? draft.quoteKobo + extraKobo : null;
+  // Code / coupon the server accepted in its preview (portal 0159) — applied
+  // to the order straight after create_order. preview.amount_kobo = "You pay".
+  const [discount, setDiscount] = useState({ code: null, couponId: null, preview: null });
+  const youPayKobo =
+    discount.preview && payTotalKobo != null && discount.preview.amount_kobo < payTotalKobo
+      ? discount.preview.amount_kobo
+      : null;
 
   useEffect(() => {
     if (paymentMethod !== 'online' || !payTotalKobo) return;
@@ -274,9 +284,11 @@ export default function ConfirmPriceScreen() {
           : {}),
     });
 
-    setCreating(false);
-
+    // `creating` stays on until the screen leaves: the discount step, payment
+    // switch and matching below all run on the new order, and a second tap
+    // would place another one.
     if (rpcError) {
+      setCreating(false);
       setError(friendlyError(rpcError));
       setManualQuoteBlocked(OVER_WEIGHT_ERROR_RE.test(rpcError.message ?? ''));
       return;
@@ -285,8 +297,28 @@ export default function ConfirmPriceScreen() {
     let order = Array.isArray(data) ? data[0] : data;
 
     if (!order?.id) {
+      setCreating(false);
       setError('Something went wrong creating the order. Try again.');
       return;
+    }
+
+    // Portal 0159: always, and before a rider can accept — it also applies a
+    // friend's code waiting from sign-up. A failure leaves the order at the
+    // full price; the customer keeps it or cancels.
+    const applied = await applyOrderDiscounts(order.id, { code: discount.code, couponId: discount.couponId });
+    if (applied.order) {
+      order = { ...order, ...applied.order };
+    } else if (discount.code || discount.couponId) {
+      const keep = await askKeepWithoutDiscount(applied.error, freshPriceKobo + extraKobo);
+      if (!keep) {
+        const cancelled = await cancelOrder(order.id, 'Discount could not be applied');
+        if (cancelled.ok) {
+          setCreating(false);
+          setError('Order cancelled. Nothing was charged.');
+          return;
+        }
+        setError(cancelled.error || 'Could not cancel the order. Open it from Track to cancel.');
+      }
     }
 
     // Orders are created as cash (portal 0077); card is a switch on the
@@ -439,6 +471,9 @@ export default function ConfirmPriceScreen() {
             <Text style={styles.priceBreakdown}>
               ({naira(draft.quoteKobo)} + {naira(extraKobo)} extra)
             </Text>
+          ) : null}
+          {youPayKobo != null ? (
+            <Text style={styles.youPay}>You pay {naira(youPayKobo)} after your discount</Text>
           ) : null}
           {draft.deliveryOption === 'INSTANT' && draft.quoteDetails?.night_surge_kobo > 0 ? (
             <Text style={styles.priceBreakdown}>
@@ -604,6 +639,13 @@ export default function ConfirmPriceScreen() {
           ) : null}
         </View>
 
+        <DiscountCard
+          priceKobo={payTotalKobo}
+          boostKobo={extraKobo}
+          disabled={creating}
+          onChange={setDiscount}
+        />
+
         {/* Policy Checkbox */}
         <Pressable
           style={[styles.agreeCard, policyChecked && styles.agreeCardActive]}
@@ -646,6 +688,21 @@ export default function ConfirmPriceScreen() {
       </ScrollView>
     </KeyboardAvoider>
   );
+}
+
+/** Discount refused after the order exists: keep it at full price, or cancel. */
+function askKeepWithoutDiscount(reason, fullKobo) {
+  return new Promise((resolve) => {
+    Alert.alert(
+      'Discount not added',
+      `${reason} Your order is placed at the full price, ${naira(fullKobo)}.`,
+      [
+        { text: 'Cancel order', style: 'destructive', onPress: () => resolve(false) },
+        { text: 'Keep order', onPress: () => resolve(true) },
+      ],
+      { cancelable: false }
+    );
+  });
 }
 
 function friendlyError(error) {
@@ -844,6 +901,7 @@ const styles = StyleSheet.create({
   },
   arrival: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
   priceBreakdown: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 2 },
+  youPay: { color: '#16A34A', fontSize: 14, fontWeight: '800', marginTop: 4 },
   estimateNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',

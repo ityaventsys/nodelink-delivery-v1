@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Alert } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,13 +10,14 @@ import Button from '../../components/Button';
 import KeyboardAvoider from '../../components/KeyboardAvoider';
 import { sendOtp, verifyOtp } from '../../lib/otpAuth';
 import { resolvePostAuthRoute } from '../../lib/policyGate';
+import { setReferralCode } from '../../lib/rewards';
 import { extractOtp, useSmsOtp } from '../../lib/otpInput';
 
 const RESEND_COOLDOWN_SECONDS = 30;
 
 export default function VerifyOtpScreen() {
   const scrollRef = useRef(null);
-  const { phone } = useLocalSearchParams();
+  const { phone, invite } = useLocalSearchParams();
   const router = useRouter();
   const [code, setCode] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -66,6 +67,14 @@ export default function VerifyOtpScreen() {
       return;
     }
     router.replace(await resolvePostAuthRoute());
+    // A friend's code from the sign-up screen (portal 0159). Not fatal: the
+    // customer can still type it as the code on their first order.
+    if (invite) {
+      const result = await setReferralCode(String(invite));
+      if (!result.ok) {
+        Alert.alert('Invite code not added', `${result.error} You can still enter it on your first order.`);
+      }
+    }
   }
 
   async function handleResend() {
