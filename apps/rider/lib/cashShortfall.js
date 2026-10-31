@@ -25,7 +25,7 @@ const HINT_MESSAGES = {
   not_delivered: 'This order is not delivered. If you still have the parcel, return it to the sender instead.',
   not_cash_order: 'This order was not paid to you in cash.',
   sender_paid: 'You recorded that the sender paid you for this order, so a shortfall cannot be reported.',
-  amount_invalid: 'Enter the amount you received in whole naira. It must be less than the order price.',
+  amount_invalid: 'Enter the amount you received in whole naira. It must be less than the amount to collect.',
   report_window_closed: 'A shortfall can only be reported within 24 hours of delivery.',
   report_exists: 'You already reported a shortfall for this order.',
   too_many_open_reports: 'You have 2 reports waiting for a decision. Wait for one to be decided first.',
@@ -33,6 +33,26 @@ const HINT_MESSAGES = {
 
 function rowOf(data) {
   return Array.isArray(data) ? data[0] : data;
+}
+
+/**
+ * What the rider had to collect on a delivered order (portal 0159: the price
+ * minus the customer's discounts) — the figure a shortfall is measured
+ * against. The Trips list comes from RPCs without that column, so it's read
+ * here; null when it can't be (then the caller falls back to the price).
+ */
+export async function fetchAmountToCollect(orderId) {
+  if (!orderId) return null;
+  try {
+    const { data } = await supabase
+      .from('orders')
+      .select('amount_to_collect_kobo')
+      .eq('id', orderId)
+      .maybeSingle();
+    return data?.amount_to_collect_kobo != null ? Number(data.amount_to_collect_kobo) : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 /**

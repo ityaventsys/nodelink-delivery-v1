@@ -88,10 +88,32 @@ export function isPaymentKnown(order) {
 }
 
 /**
- * The three amounts every job surface shows: what the receiver pays
- * (`price_kobo` — the same figure the sender sees), what the rider keeps, and
- * NodeLink's share. Uses the server's earning when present (it carries zone
- * discounts / customer extras), so commission is the remainder, not a flat 20%.
+ * Cash the rider collects for an order (portal 0159): `amount_to_collect_kobo`
+ * — the price minus the customer's credit, code and coupon on an unpaid cash
+ * order. Falls back to `price_kobo` when the column is absent (offer rows,
+ * old server). Use it only for cash still to collect; the rider's earning and
+ * the commission stay on the full price.
+ */
+export function cashToCollectKobo(order) {
+  const price = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
+  if (order?.amount_to_collect_kobo == null) return price;
+  // 0 also means "already paid" — only trust a lower figure on an unpaid cash order.
+  if (!isCashOrder(order) || order?.customer_paid_at) return price;
+  return Math.max(0, Math.round(Number(order.amount_to_collect_kobo) || 0));
+}
+
+/** The customer's discount NodeLink pays the rider as credit; 0 when none. */
+export function customerDiscountKobo(order) {
+  const price = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
+  return Math.max(0, price - cashToCollectKobo(order));
+}
+
+/**
+ * The amounts every job surface shows: the price (`price_kobo` — the same
+ * figure the sender sees), the cash to collect after any customer discount,
+ * what the rider keeps, and NodeLink's share. Uses the server's earning when
+ * present (it carries zone discounts / customer extras), so commission is the
+ * remainder, not a flat 20%.
  */
 export function getOrderMoney(order) {
   const totalKobo = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
@@ -102,6 +124,8 @@ export function getOrderMoney(order) {
   return {
     isCash: isCashOrder(order),
     totalKobo,
+    collectKobo: cashToCollectKobo(order),
+    discountKobo: customerDiscountKobo(order),
     earningKobo,
     commissionKobo: Math.max(0, totalKobo - earningKobo),
   };

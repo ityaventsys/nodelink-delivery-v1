@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, TextInput, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -7,6 +7,7 @@ import { formatNaira } from '../lib/payments';
 import {
   SHORTFALL_NOTE_MIN_CHARS,
   SHORTFALL_WINDOW_MS,
+  fetchAmountToCollect,
   reportCashShortfall,
 } from '../lib/cashShortfall';
 
@@ -37,7 +38,20 @@ export function CashShortfallCard({ trip, report, onReported }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const priceKobo = Math.round(Number(trip?.price_kobo) || 0);
+  // Measured against the cash to collect, not the price (portal 0159): a
+  // customer discount means the rider was owed less. Read when the form opens.
+  const [collectKobo, setCollectKobo] = useState(null);
+  useEffect(() => {
+    if (!writing || collectKobo != null) return undefined;
+    let cancelled = false;
+    fetchAmountToCollect(trip?.order_id).then((kobo) => {
+      if (!cancelled && kobo != null && kobo > 0) setCollectKobo(kobo);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [writing, collectKobo, trip?.order_id]);
+  const priceKobo = collectKobo ?? Math.round(Number(trip?.price_kobo) || 0);
 
   const handleSubmit = async () => {
     const text = note.trim();
@@ -118,7 +132,7 @@ export function CashShortfallCard({ trip, report, onReported }) {
         <Text style={styles.title}>Report a cash shortfall</Text>
       </View>
       <Text style={styles.body}>
-        The price was {formatNaira(priceKobo)}. Say how much you were actually paid and what happened. An admin will
+        You had to collect {formatNaira(priceKobo)}. Say how much you were actually paid and what happened. An admin will
         decide, and the sender is told. You can report once, within 24 hours of delivery.
       </Text>
 

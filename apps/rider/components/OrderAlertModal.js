@@ -162,7 +162,7 @@ export function OrderAlertModal() {
       postOrderOfferNotification(
         order,
         `${order.ref || formatOrderRef(order.id)} · Earn ${formatNaira(money.earningKobo)}` +
-          (money.isCash ? ` · Collect ${formatNaira(money.totalKobo)} cash` : '') +
+          (money.isCash ? ` · Collect ${formatNaira(money.collectKobo)} cash` : '') +
           '. Open the app to accept.'
       );
     }

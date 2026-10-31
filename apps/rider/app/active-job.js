@@ -58,7 +58,7 @@ import {
   isActiveJobStatus,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
-import { formatKobo, getOrderMoney } from '../lib/payments';
+import { cashToCollectKobo, formatKobo, getOrderMoney } from '../lib/payments';
 import { CashBreakdown } from '../components/CashBreakdown';
 import { CashReceivedCheck } from '../components/CashReceivedCheck';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
@@ -331,7 +331,7 @@ export default function ActiveJobScreen() {
       Alert.alert(
         'Return complete',
         cashTrip
-          ? `The sender has the package back. Collect ${formatNaira(row.price_kobo)} in cash from the sender.`
+          ? `The sender has the package back. Collect ${formatNaira(cashToCollectKobo(row))} in cash from the sender.`
           : prepaid
           ? 'The sender has the package back. The order was already paid, so collect nothing. NodeLink pays you your share.'
           : 'The node agent has the package. You can file a claim for payment from Trips.',
@@ -756,7 +756,7 @@ export default function ActiveJobScreen() {
     ? 'This order is already paid, so you collect nothing. NodeLink pays you your share.'
     : senderPaidCash
     ? 'the sender has already paid you, so you collect nothing more.'
-    : `collect ${formatNaira(order?.price_kobo)} in cash from them.`;
+    : `collect ${formatNaira(cashToCollectKobo(order))} in cash from them.`;
 
   // Actions
   const handleMarkPickedUpAction = async () => {
@@ -927,7 +927,7 @@ export default function ActiveJobScreen() {
         order.payment_mode === 'cod' ||
         order.payment_mode === 'pod';
       const paymentInfo = isCodCash
-        ? `Cash on Delivery (COD): ${formatNaira(order.price_kobo)}`
+        ? `Cash on Delivery (COD): ${formatNaira(cashToCollectKobo(order))}`
         : `Prepaid Online: ${formatNaira(order.price_kobo)}`;
 
       const locStr = riderLocation?.latitude && riderLocation?.longitude
@@ -1323,11 +1323,16 @@ export default function ActiveJobScreen() {
               <CashBreakdown order={summaryOrder} collected style={{ marginBottom: 8 }} />
               <View style={styles.debtRemitNoticeBox}>
                 <Text style={styles.debtRemitNoticeTitle}>
-                  The receiver pays you the full {formatNaira(summaryMoney.totalKobo)}
+                  {summaryMoney.discountKobo > 0
+                    ? `The receiver pays you ${formatNaira(summaryMoney.collectKobo)}`
+                    : `The receiver pays you the full ${formatNaira(summaryMoney.totalKobo)}`}
                 </Text>
                 <Text style={styles.debtRemitNoticeSub}>
-                  {formatNaira(summaryMoney.commissionKobo)} of it is NodeLink's commission, logged to your Cash Debt
-                  ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
+                  {summaryMoney.discountKobo > 0
+                    ? `NodeLink credits you the ${formatNaira(summaryMoney.discountKobo)} customer discount. `
+                    : ''}
+                  {formatNaira(summaryMoney.commissionKobo)} of the price is NodeLink's commission, logged to your Cash
+                  Debt ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
                 </Text>
               </View>
             </>
@@ -1898,7 +1903,7 @@ export default function ActiveJobScreen() {
                       ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
                       : tripCancelled
                       ? senderPaidCash
-                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(order.price_kobo)} they paid you. You are not paid for this trip.`
+                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(cashToCollectKobo(order))} they paid you. You are not paid for this trip.`
                         : 'Take the package back to the pickup address and have the sender confirm they have it. Collect nothing from the sender. You are not paid for this trip.'
                       : order.customer_paid_at
                       ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
@@ -2395,7 +2400,7 @@ export default function ActiveJobScreen() {
                     ? 'You take the package back to the pickup address. The sender is notified. The order is already paid, so you collect nothing and NodeLink pays you your share.'
                     : senderPaidCash
                     ? 'You take the package back to the pickup address. The sender is notified. You recorded that the sender already paid you, so you collect nothing more.'
-                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(order.price_kobo)} in cash when they receive it.`}
+                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(cashToCollectKobo(order))} in cash when they receive it.`}
                 </Text>
               </View>
             </View>

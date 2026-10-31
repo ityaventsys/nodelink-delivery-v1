@@ -41,7 +41,9 @@ export const ORDER_COLUMNS =
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
-  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from';
+  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from, ' +
+  // Portal 0159: cash to collect after the customer's discounts.
+  'amount_to_collect_kobo';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -117,6 +119,7 @@ export function compactOrderForCache(norm) {
     status: norm.status,
     accepted_by_rider_at: norm.accepted_by_rider_at,
     price_kobo: norm.price_kobo,
+    amount_to_collect_kobo: norm.amount_to_collect_kobo,
     rider_earning_kobo: norm.rider_earning_kobo,
     estimated_rider_earning_kobo: norm.estimated_rider_earning_kobo,
     pickup_node_id: norm.pickup_node_id,
@@ -328,6 +331,8 @@ export function normalizeOrder(row) {
     receiver_phone: receiverPhone,
     recipient_phone: receiverPhone,
     price_kobo: priceKobo,
+    // Null when the row doesn't carry it (offer RPCs) — see cashToCollectKobo().
+    amount_to_collect_kobo: row.amount_to_collect_kobo != null ? Number(row.amount_to_collect_kobo) : null,
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
     assigned_rider_id: row.assigned_rider_id || null,
