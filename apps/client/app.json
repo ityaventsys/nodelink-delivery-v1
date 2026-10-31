@@ -2,7 +2,7 @@
   "expo": {
     "name": "NodeLink",
     "slug": "nodelink-client",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-client",
