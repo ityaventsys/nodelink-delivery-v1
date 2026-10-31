@@ -23,3 +23,14 @@ export {
   callReducer,
 } from './calls';
 export { compareVersions, isVersionBelow } from './appVersion';
+export {
+  RIDE_STATUSES,
+  TERMINAL_RIDE_STATUSES,
+  RIDE_STATUS_LABELS,
+  isActiveRide,
+  RIDE_TIERS,
+  RIDE_TIER_CONFIG,
+  DRIVER_SERVICES,
+  DRIVER_SERVICE_LABELS,
+} from './rideStatus';
+

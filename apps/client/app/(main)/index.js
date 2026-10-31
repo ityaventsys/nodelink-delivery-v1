@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, Modal } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import LogoMark from '../../components/LogoMark';
@@ -10,13 +11,28 @@ import StatusPill from '../../components/StatusPill';
 import { requestAppPermissions } from '../../lib/permissions';
 import { initPush } from '../../lib/push';
 import { useOrderDraft } from '../../lib/orderDraft';
+import { useRideDraft } from '../../lib/rideDraft';
 import PendingOrderCard from '../../components/PendingOrderCard';
+import ActiveRideBanner from '../../components/ride/ActiveRideBanner';
+import ModeSwitchPill from '../../components/ride/ModeSwitchPill';
+import WhereToCard from '../../components/ride/WhereToCard';
+
+const INITIAL_REGION = {
+  latitude: 9.0765,
+  longitude: 7.4764,
+  latitudeDelta: 0.04,
+  longitudeDelta: 0.04,
+};
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { patch } = useOrderDraft();
+  const { draft: rideDraft, setMode } = useRideDraft();
   const [fleetModalVisible, setFleetModalVisible] = useState(false);
+  const mapRef = useRef(null);
+
+  const activeMode = rideDraft.activeMode || 'ride';
 
   function handleSelectFleet(vehicleType) {
     setFleetModalVisible(false);
@@ -29,218 +45,336 @@ export default function HomeScreen() {
   }, []);
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <View style={styles.rootContainer}>
       <Stack.Screen options={{ headerShown: false }} />
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <View style={styles.topBar}>
-          <LogoMark />
-          <Pressable
-            style={({ pressed }) => [styles.profileButton, pressed && styles.profileButtonPressed]}
-            onPress={() => router.push('/(main)/profile')}
-            hitSlop={10}
+
+      {activeMode === 'ride' ? (
+        /* ==================== RIDE-HAILING MODE ==================== */
+        <View style={styles.rideContainer}>
+          {/* Background Map View */}
+          <MapView
+            ref={mapRef}
+            provider={PROVIDER_GOOGLE}
+            style={styles.map}
+            initialRegion={INITIAL_REGION}
+            showsUserLocation
+            showsCompass={false}
           >
-            <ProfileIcon size={20} color={colors.charcoal} />
-          </Pressable>
-        </View>
-
-        {/* An order still waiting for a rider — send the customer back to tracking */}
-        <PendingOrderCard style={{ marginTop: 16, marginBottom: 0 }} />
-
-        <View style={styles.headerBlock}>
-          <Text style={styles.hello}>Where should it go?</Text>
-          <Text style={styles.lead}>Fast, tracked delivery from NodeLink service nodes.</Text>
-        </View>
-
-        {/* Primary Hero Card */}
-        <Pressable
-          style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}
-          onPress={() => {
-            setFleetModalVisible(true);
-          }}
-        >
-          <View style={styles.primaryRow}>
-            <View style={styles.flex}>
-              <View style={styles.kickerRow}>
-                <View style={styles.kickerPill}>
-                  <Text style={styles.primaryKicker}>SEND PACKAGE</Text>
-                </View>
-                <View style={styles.fleetTag}>
-                  <Ionicons name="bicycle" size={11} color="rgba(255,255,255,0.9)" />
-                  <Text style={styles.fleetTagText}>Bike</Text>
-                  <Text style={styles.fleetTagDot}>•</Text>
-                  <Ionicons name="car" size={11} color="rgba(255,255,255,0.9)" />
-                  <Text style={styles.fleetTagText}>NodeSend</Text>
-                </View>
+            {/* Live Pickup Indicator */}
+            <Marker
+              coordinate={{
+                latitude: rideDraft.pickupLat || INITIAL_REGION.latitude,
+                longitude: rideDraft.pickupLng || INITIAL_REGION.longitude,
+              }}
+              title="Pickup Point"
+            >
+              <View style={styles.mapPickupDot}>
+                <View style={styles.innerDot} />
               </View>
+            </Marker>
+          </MapView>
 
-              <Text style={styles.primaryTitle}>Send a package</Text>
-              <Text style={styles.primarySub}>Dispatch a bike or van from your nearest service node</Text>
+          {/* Floating Top Bar with Mode Switcher & Profile */}
+          <SafeAreaView style={styles.floatingTopArea} edges={['top']}>
+            <View style={styles.topRow}>
+              <LogoMark />
+
+              <ModeSwitchPill
+                mode={activeMode}
+                onSelectMode={(m) => setMode(m)}
+              />
+
+              <Pressable
+                style={({ pressed }) => [styles.profileButton, pressed && styles.profileButtonPressed]}
+                onPress={() => router.push('/(main)/profile')}
+                hitSlop={10}
+              >
+                <ProfileIcon size={20} color={colors.charcoal} />
+              </Pressable>
             </View>
 
-            <View style={styles.primaryArrow}>
-              <Ionicons name="arrow-forward" size={20} color={colors.green} />
+            {/* Banners for Active Ride or Pending Delivery */}
+            <View style={styles.bannersWrap}>
+              <ActiveRideBanner style={{ marginBottom: 8 }} />
+              <PendingOrderCard style={{ marginBottom: 8 }} />
             </View>
+          </SafeAreaView>
+
+          {/* Bottom "Where to?" Sheet */}
+          <View style={[styles.bottomCardWrap, { paddingBottom: insets.bottom + 10 }]}>
+            <WhereToCard />
           </View>
-        </Pressable>
-
-        <Text style={styles.sectionHeader}>QUICK ACTIONS</Text>
-
-        {/* Secondary Action Cards */}
-        <View style={styles.actionsList}>
-          <Pressable
-            style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
-            onPress={() => {
-              patch({ orderMode: 'receive' });
-              router.push('/(main)/send-elsewhere');
-            }}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#FFF7ED' }]}>
-              <Ionicons name="cube-outline" size={22} color={colors.orange} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.secondaryTitle}>Receive a package</Text>
-              <Text style={styles.secondarySub}>Have a rider bring it from a service node</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-          </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
-            onPress={() => router.push('/(main)/track-order')}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
-              <Ionicons name="navigate-outline" size={22} color={colors.blue} />
-            </View>
-            <View style={styles.flex}>
-              <View style={styles.titleWithTag}>
-                <Text style={styles.secondaryTitle}>Track an order</Text>
-                <StatusPill label="LIVE" variant="blue" pulse size="sm" />
-              </View>
-              <Text style={styles.secondarySub}>Real-time GPS status and rider location</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-          </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
-            onPress={() => router.push('/(main)/contact-agent')}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#F0FDF4' }]}>
-              <Ionicons name="chatbubbles-outline" size={22} color={colors.green} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.secondaryTitle}>Contact Node Agent</Text>
-              <Text style={styles.secondarySub}>Call or chat with your local node agent</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-          </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
-            onPress={() => router.push('/(main)/order-history')}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#F1F5F9' }]}>
-              <Ionicons name="receipt-outline" size={22} color={colors.charcoal} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.secondaryTitle}>Order History</Text>
-              <Text style={styles.secondarySub}>Receipts, past trips, and delivery records</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-          </Pressable>
         </View>
-      </ScrollView>
+      ) : (
+        /* ==================== SEND PACKAGE MODE ==================== */
+        <SafeAreaView style={styles.safe}>
+          <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+            {/* Top Bar with Mode Switcher */}
+            <View style={styles.topBar}>
+              <LogoMark />
 
-      {/* Fleet Selection Bottom Sheet Modal */}
-      <Modal
-        visible={fleetModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFleetModalVisible(false)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setFleetModalVisible(false)}
-        >
-          <Pressable
-            style={[styles.modalSheet, { paddingBottom: 36 + insets.bottom }]}
-            onPress={(e) => e.stopPropagation()}
-          >
-            <View style={styles.modalDragHandle} />
+              <ModeSwitchPill
+                mode={activeMode}
+                onSelectMode={(m) => setMode(m)}
+              />
 
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Choose Delivery Fleet</Text>
-              <Text style={styles.modalSubtitle}>
-                Select vehicle capacity for your package
-              </Text>
-            </View>
-
-            <View style={styles.modalFleetList}>
-              {/* Bike Card */}
               <Pressable
-                style={({ pressed }) => [
-                  styles.modalFleetCard,
-                  pressed && styles.modalFleetCardPressed,
-                ]}
-                onPress={() => handleSelectFleet('BIKE')}
+                style={({ pressed }) => [styles.profileButton, pressed && styles.profileButtonPressed]}
+                onPress={() => router.push('/(main)/profile')}
+                hitSlop={10}
               >
-                <View style={[styles.modalFleetIconWrap, { backgroundColor: '#F0FDF4' }]}>
-                  <Ionicons name="bicycle" size={24} color={colors.green} />
-                </View>
-                <View style={styles.flex}>
-                  <View style={styles.modalFleetTitleRow}>
-                    <Text style={styles.modalFleetTitle}>Bike</Text>
-                    <View style={styles.modalFleetBadge}>
-                      <Text style={styles.modalFleetBadgeText}>Up to 25kg</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.modalFleetDesc}>
-                    Courier motorcycle for parcels, food, documents & everyday boxed items.
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
-              </Pressable>
-
-              {/* NodeSend Card */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.modalFleetCard,
-                  pressed && styles.modalFleetCardPressed,
-                ]}
-                onPress={() => handleSelectFleet('NODESEND')}
-              >
-                <View style={[styles.modalFleetIconWrap, { backgroundColor: '#EFF6FF' }]}>
-                  <Ionicons name="car" size={24} color={colors.blue} />
-                </View>
-                <View style={styles.flex}>
-                  <View style={styles.modalFleetTitleRow}>
-                    <Text style={styles.modalFleetTitle}>NodeSend</Text>
-                    <View style={[styles.modalFleetBadge, { backgroundColor: '#EFF6FF' }]}>
-                      <Text style={[styles.modalFleetBadgeText, { color: colors.blue }]}>Above 25kg</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.modalFleetDesc}>
-                    Dedicated logistics fleet for heavy cargo, bulk boxes & large shipments.
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+                <ProfileIcon size={20} color={colors.charcoal} />
               </Pressable>
             </View>
 
+            {/* Banners */}
+            <ActiveRideBanner style={{ marginTop: 14, marginBottom: 0 }} />
+            <PendingOrderCard style={{ marginTop: 10, marginBottom: 0 }} />
+
+            <View style={styles.headerBlock}>
+              <Text style={styles.hello}>Where should it go?</Text>
+              <Text style={styles.lead}>Fast, tracked delivery from NodeLink service nodes.</Text>
+            </View>
+
+            {/* Primary Hero Card */}
             <Pressable
-              style={styles.modalCloseBtn}
+              style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}
+              onPress={() => setFleetModalVisible(true)}
+            >
+              <View style={styles.primaryRow}>
+                <View style={styles.flex}>
+                  <View style={styles.kickerRow}>
+                    <View style={styles.kickerPill}>
+                      <Text style={styles.primaryKicker}>SEND PACKAGE</Text>
+                    </View>
+                    <View style={styles.fleetTag}>
+                      <Ionicons name="bicycle" size={11} color="rgba(255,255,255,0.9)" />
+                      <Text style={styles.fleetTagText}>Bike</Text>
+                      <Text style={styles.fleetTagDot}>•</Text>
+                      <Ionicons name="car" size={11} color="rgba(255,255,255,0.9)" />
+                      <Text style={styles.fleetTagText}>NodeSend</Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.primaryTitle}>Send a package</Text>
+                  <Text style={styles.primarySub}>Dispatch a bike or van from your nearest service node</Text>
+                </View>
+
+                <View style={styles.primaryArrow}>
+                  <Ionicons name="arrow-forward" size={20} color={colors.green} />
+                </View>
+              </View>
+            </Pressable>
+
+            <Text style={styles.sectionHeader}>QUICK ACTIONS</Text>
+
+            {/* Secondary Action Cards */}
+            <View style={styles.actionsList}>
+              <Pressable
+                style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
+                onPress={() => {
+                  patch({ orderMode: 'receive' });
+                  router.push('/(main)/send-elsewhere');
+                }}
+              >
+                <View style={[styles.iconBadge, { backgroundColor: '#FFF7ED' }]}>
+                  <Ionicons name="cube-outline" size={22} color={colors.orange} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.secondaryTitle}>Receive a package</Text>
+                  <Text style={styles.secondarySub}>Have a rider bring it from a service node</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
+                onPress={() => router.push('/(main)/track-order')}
+              >
+                <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
+                  <Ionicons name="navigate-outline" size={22} color={colors.blue} />
+                </View>
+                <View style={styles.flex}>
+                  <View style={styles.titleWithTag}>
+                    <Text style={styles.secondaryTitle}>Track an order</Text>
+                    <StatusPill label="LIVE" variant="blue" pulse size="sm" />
+                  </View>
+                  <Text style={styles.secondarySub}>Real-time GPS status and rider location</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
+                onPress={() => router.push('/(main)/contact-agent')}
+              >
+                <View style={[styles.iconBadge, { backgroundColor: '#F0FDF4' }]}>
+                  <Ionicons name="chatbubbles-outline" size={22} color={colors.green} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.secondaryTitle}>Contact Node Agent</Text>
+                  <Text style={styles.secondarySub}>Call or chat with your local node agent</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [styles.secondary, pressed && styles.cardPressed]}
+                onPress={() => router.push('/(main)/order-history')}
+              >
+                <View style={[styles.iconBadge, { backgroundColor: '#F1F5F9' }]}>
+                  <Ionicons name="receipt-outline" size={22} color={colors.charcoal} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.secondaryTitle}>Order History</Text>
+                  <Text style={styles.secondarySub}>Receipts, past trips, and delivery records</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+              </Pressable>
+            </View>
+          </ScrollView>
+
+          {/* Fleet Selection Bottom Sheet Modal */}
+          <Modal
+            visible={fleetModalVisible}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setFleetModalVisible(false)}
+          >
+            <Pressable
+              style={styles.modalBackdrop}
               onPress={() => setFleetModalVisible(false)}
             >
-              <Text style={styles.modalCloseText}>Cancel</Text>
+              <Pressable
+                style={[styles.modalSheet, { paddingBottom: 36 + insets.bottom }]}
+                onPress={(e) => e.stopPropagation()}
+              >
+                <View style={styles.modalDragHandle} />
+
+                <View style={styles.modalHeader}>
+                  <Text style={styles.modalTitle}>Choose Delivery Fleet</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Select vehicle capacity for your package
+                  </Text>
+                </View>
+
+                <View style={styles.modalFleetList}>
+                  {/* Bike Card */}
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.modalFleetCard,
+                      pressed && styles.modalFleetCardPressed,
+                    ]}
+                    onPress={() => handleSelectFleet('BIKE')}
+                  >
+                    <View style={[styles.modalFleetIconWrap, { backgroundColor: '#F0FDF4' }]}>
+                      <Ionicons name="bicycle" size={24} color={colors.green} />
+                    </View>
+                    <View style={styles.flex}>
+                      <View style={styles.modalFleetTitleRow}>
+                        <Text style={styles.modalFleetTitle}>Bike</Text>
+                        <View style={styles.modalFleetBadge}>
+                          <Text style={styles.modalFleetBadgeText}>Up to 25kg</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.modalFleetDesc}>
+                        Courier motorcycle for parcels, food, documents & everyday boxed items.
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+                  </Pressable>
+
+                  {/* NodeSend Card */}
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.modalFleetCard,
+                      pressed && styles.modalFleetCardPressed,
+                    ]}
+                    onPress={() => handleSelectFleet('NODESEND')}
+                  >
+                    <View style={[styles.modalFleetIconWrap, { backgroundColor: '#EFF6FF' }]}>
+                      <Ionicons name="car" size={24} color={colors.blue} />
+                    </View>
+                    <View style={styles.flex}>
+                      <View style={styles.modalFleetTitleRow}>
+                        <Text style={styles.modalFleetTitle}>NodeSend</Text>
+                        <View style={[styles.modalFleetBadge, { backgroundColor: '#EFF6FF' }]}>
+                          <Text style={[styles.modalFleetBadgeText, { color: colors.blue }]}>Above 25kg</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.modalFleetDesc}>
+                        Dedicated logistics fleet for heavy cargo, bulk boxes & large shipments.
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
+                  </Pressable>
+                </View>
+
+                <Pressable
+                  style={styles.modalCloseBtn}
+                  onPress={() => setFleetModalVisible(false)}
+                >
+                  <Text style={styles.modalCloseText}>Cancel</Text>
+                </Pressable>
+              </Pressable>
             </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
-    </SafeAreaView>
+          </Modal>
+        </SafeAreaView>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  rootContainer: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  rideContainer: {
+    flex: 1,
+  },
+  map: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  mapPickupDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    borderColor: '#FFFFFF',
+    elevation: 3,
+  },
+  innerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#FFFFFF',
+  },
+  floatingTopArea: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 16,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+  },
+  bannersWrap: {
+    marginTop: 6,
+  },
+  bottomCardWrap: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+  },
   safe: { flex: 1, backgroundColor: colors.bg },
   scroll: { padding: 20, paddingBottom: 48 },
   topBar: {
@@ -250,50 +384,51 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   profileButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
     borderWidth: 1,
     borderColor: colors.border,
-    ...elevation.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.small,
   },
   profileButtonPressed: {
-    opacity: 0.8,
+    backgroundColor: colors.canvas,
     transform: [{ scale: 0.96 }],
   },
   headerBlock: {
-    marginTop: 22,
-    marginBottom: 20,
+    marginTop: 20,
+    marginBottom: 16,
   },
   hello: {
-    color: colors.charcoal,
-    ...typography.title,
     fontSize: 26,
+    fontWeight: '800',
+    color: colors.charcoal,
+    letterSpacing: -0.5,
   },
   lead: {
+    fontSize: 14,
     color: colors.muted,
-    ...typography.body,
-    marginTop: 6,
+    marginTop: 4,
+    lineHeight: 20,
   },
   primary: {
     backgroundColor: colors.green,
     borderRadius: radius.xxl,
-    padding: 22,
-    marginBottom: 24,
-    shadowColor: '#008751',
-    shadowOpacity: 0.18,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 4,
+    padding: 20,
+    ...elevation.medium,
   },
   primaryPressed: {
-    opacity: 0.94,
-    transform: [{ scale: 0.985 }],
+    opacity: 0.95,
+    transform: [{ scale: 0.99 }],
   },
-  primaryRow: { flexDirection: 'row', alignItems: 'center' },
+  primaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   flex: { flex: 1 },
   kickerRow: {
     flexDirection: 'row',
@@ -302,46 +437,41 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   kickerPill: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radius.full,
+    borderRadius: radius.pill,
   },
   primaryKicker: {
-    color: colors.white,
     fontSize: 10,
     fontWeight: '800',
+    color: colors.white,
     letterSpacing: 0.8,
   },
   fleetTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.full,
   },
   fleetTagText: {
-    color: 'rgba(255,255,255,0.95)',
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 11,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.9)',
   },
   fleetTagDot: {
-    color: 'rgba(255,255,255,0.6)',
-    fontSize: 8,
+    fontSize: 10,
+    color: 'rgba(255, 255, 255, 0.6)',
   },
   primaryTitle: {
-    color: colors.white,
     fontSize: 22,
     fontWeight: '800',
+    color: colors.white,
     letterSpacing: -0.3,
   },
   primarySub: {
-    color: 'rgba(255,255,255,0.92)',
     fontSize: 13,
-    marginTop: 6,
+    color: 'rgba(255, 255, 255, 0.85)',
+    marginTop: 4,
     lineHeight: 18,
   },
   primaryArrow: {
@@ -352,83 +482,74 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 14,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
+    ...elevation.small,
   },
   sectionHeader: {
-    ...typography.label,
-    color: colors.muted,
     fontSize: 11,
-    letterSpacing: 0.6,
+    fontWeight: '800',
+    color: colors.subtle,
+    letterSpacing: 1,
+    marginTop: 28,
     marginBottom: 12,
   },
   actionsList: {
     gap: 12,
   },
   secondary: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: colors.surface,
+    padding: 16,
+    borderRadius: radius.xl,
     borderWidth: 1,
     borderColor: colors.border,
     gap: 14,
-    shadowColor: '#0F172A',
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 1,
+    ...elevation.small,
   },
   cardPressed: {
-    backgroundColor: '#F8FAFC',
-    transform: [{ scale: 0.985 }],
+    backgroundColor: colors.canvas,
+    transform: [{ scale: 0.99 }],
   },
   iconBadge: {
-    width: 46,
-    height: 46,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  secondaryTitle: {
-    color: colors.charcoal,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  secondarySub: {
-    color: colors.muted,
-    fontSize: 12,
-    marginTop: 3,
-    lineHeight: 16,
   },
   titleWithTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
+  secondaryTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.charcoal,
+  },
+  secondarySub: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+    lineHeight: 16,
+  },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 36,
-    ...elevation.lg,
+    backgroundColor: colors.white,
+    borderTopLeftRadius: radius.xxl,
+    borderTopRightRadius: radius.xxl,
+    padding: 20,
+    ...elevation.high,
   },
   modalDragHandle: {
-    width: 36,
+    width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: colors.borderStrong,
     alignSelf: 'center',
     marginBottom: 16,
   },
@@ -436,9 +557,10 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
+    fontSize: 20,
+    fontWeight: '800',
     color: colors.charcoal,
+    letterSpacing: -0.3,
   },
   modalSubtitle: {
     fontSize: 13,

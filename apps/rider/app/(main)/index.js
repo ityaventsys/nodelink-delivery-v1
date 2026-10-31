@@ -28,6 +28,9 @@ import { OrderStepper } from '../../components/OrderStepper';
 import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { PickupPhotoModal } from '../../components/PickupPhotoModal';
+import DriverServiceSelectorModal from '../../components/ride/DriverServiceSelectorModal';
+import RideOfferModal from '../../components/ride/RideOfferModal';
+import { DRIVER_SERVICES } from '@nodelink/shared';
 import { uploadPickupPhoto } from '../../lib/pickupPhoto';
 import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
@@ -170,6 +173,10 @@ export default function Home() {
   const [pickupPhotoError, setPickupPhotoError] = useState('');
   const [vehicleType, setVehicleType] = useState('motorcycle');
   const [callTarget, setCallTarget] = useState('sender');
+  const [driverService, setDriverService] = useState(DRIVER_SERVICES.BOTH);
+  const [serviceModalVisible, setServiceModalVisible] = useState(false);
+  const [rideOfferModalVisible, setRideOfferModalVisible] = useState(false);
+  const [pendingRideOffer, setPendingRideOffer] = useState(null);
   const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
 
   const discipline = useDiscipline();
@@ -1160,6 +1167,43 @@ export default function Home() {
           </GlassPanel>
         </Pressable>
 
+        {/* DRIVER SERVICE MODE SELECTOR PILL */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setServiceModalVisible(true);
+          }}
+          style={styles.serviceSelectorPill}
+          accessibilityRole="button"
+          accessibilityLabel="Change driver service mode"
+        >
+          <Ionicons
+            name={
+              driverService === DRIVER_SERVICES.RIDES
+                ? 'car-sport'
+                : driverService === DRIVER_SERVICES.DELIVERIES
+                ? 'cube'
+                : 'flash'
+            }
+            size={13}
+            color={
+              driverService === DRIVER_SERVICES.RIDES
+                ? '#16A34A'
+                : driverService === DRIVER_SERVICES.DELIVERIES
+                ? colors.blue
+                : '#D97706'
+            }
+          />
+          <Text style={styles.serviceSelectorPillText}>
+            {driverService === DRIVER_SERVICES.RIDES
+              ? 'Rides (Roaming)'
+              : driverService === DRIVER_SERVICES.DELIVERIES
+              ? 'Deliveries (Node)'
+              : 'All Services (Both)'}
+          </Text>
+          <Ionicons name="chevron-down" size={12} color="#64748B" />
+        </Pressable>
+
         {/* Dynamic Route Info Pill (Distance & Duration if navigating) */}
         {isOnActiveJob && deliveryRoute?.distanceKm != null ? (
           <View style={styles.routeInfoPill}>
@@ -1191,6 +1235,19 @@ export default function Home() {
           ) : (
             <Ionicons name="refresh" size={20} color={colors.green} />
           )}
+        </Pressable>
+
+        {/* TEST RIDE OFFER SIMULATOR */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+            setRideOfferModalVisible(true);
+          }}
+          style={[styles.mapFab, { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' }]}
+          accessibilityRole="button"
+          accessibilityLabel="Simulate Ride Offer Alert"
+        >
+          <Ionicons name="car-sport" size={18} color={colors.green} />
         </Pressable>
 
         <Pressable
@@ -1662,6 +1719,41 @@ export default function Home() {
         </Pressable>
       </Modal>
 
+      {/* Driver Service Selector Modal */}
+      <DriverServiceSelectorModal
+        visible={serviceModalVisible}
+        currentService={driverService}
+        onSelectService={(svc) => {
+          setDriverService(svc);
+          setServiceModalVisible(false);
+        }}
+        onClose={() => setServiceModalVisible(false)}
+      />
+
+      {/* Ride Offer Alert Modal */}
+      <RideOfferModal
+        visible={rideOfferModalVisible}
+        offer={pendingRideOffer}
+        onAccept={(acceptedOffer) => {
+          setRideOfferModalVisible(false);
+          router.push({
+            pathname: '/active-ride',
+            params: {
+              offerId: acceptedOffer.id,
+              passengerName: acceptedOffer.passengerName,
+              passengerRating: String(acceptedOffer.passengerRating),
+              pickupAddress: acceptedOffer.pickupAddress,
+              dropoffAddress: acceptedOffer.dropoffAddress,
+              fareNaira: acceptedOffer.fareNaira,
+              earningsNaira: acceptedOffer.earningsNaira,
+            },
+          });
+        }}
+        onDecline={() => {
+          setRideOfferModalVisible(false);
+        }}
+      />
+
       {/* Pickup Photo Verification Modal */}
       <PickupPhotoModal
         visible={pickupPhotoModalVisible}
@@ -1693,6 +1785,29 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     alignItems: 'center',
     zIndex: 30,
+  },
+  serviceSelectorPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'center',
+    marginTop: 8,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  serviceSelectorPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0F172A',
   },
   headerPress: {
     alignSelf: 'center',

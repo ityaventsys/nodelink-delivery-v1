@@ -12,6 +12,7 @@ let state = {
   activeOrder: null,
   activeJobs: [],
   openOrders: [],
+  activePassengerRide: null,
 };
 
 const listeners = new Set();
@@ -28,6 +29,7 @@ export function getState() {
     activeOrder: state.activeOrder ? { ...state.activeOrder } : null,
     activeJobs: state.activeJobs.map((o) => ({ ...o })),
     openOrders: state.openOrders.map((o) => ({ ...o })),
+    activePassengerRide: state.activePassengerRide ? { ...state.activePassengerRide } : null,
   };
 }
 
@@ -173,4 +175,14 @@ export function getOpenOrdersForCurrentNode() {
   return state.openOrders.filter(
     (o) => o.pickup_node_id === state.currentNode.id && o.status === 'created'
   );
+}
+
+export function setActivePassengerRide(ride) {
+  state.activePassengerRide = ride ? { ...ride } : null;
+  emit();
+}
+
+export function clearActivePassengerRide() {
+  state.activePassengerRide = null;
+  emit();
 }

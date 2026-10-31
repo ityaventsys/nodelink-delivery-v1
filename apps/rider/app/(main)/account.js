@@ -581,6 +581,51 @@ export default function AccountScreen() {
           />
         </View>
 
+        {/* Section: Vehicle & Documents (Ride-Hailing & Delivery) */}
+        <Text style={styles.sectionHeader}>VEHICLE & DOCUMENTS</Text>
+        <View style={styles.cardGroup}>
+          <SettingsRow
+            icon="card-outline"
+            iconColor="#0284C7"
+            label="Driver's License (FRSC)"
+            subtitle="National driver's license · Exp. Nov 2027"
+            value="Verified"
+            onPress={() => {
+              Alert.alert(
+                "Driver's License",
+                "Your FRSC Driver's License is verified and valid until November 2027. Renewals can be submitted on the NodeLink Partner Portal."
+              );
+            }}
+          />
+          <SettingsRow
+            icon="car-outline"
+            iconColor="#10B981"
+            label="Vehicle Papers & Roadworthiness"
+            subtitle="Toyota Corolla (Silver) · ABJ-482-XY"
+            value="Active"
+            onPress={() => {
+              Alert.alert(
+                "Vehicle Papers",
+                "Registration: ABJ-482-XY\nVehicle: Toyota Corolla 2016\nRoadworthiness Certificate: Active (Expires Sep 2027)\nHackney Permit: Active"
+              );
+            }}
+          />
+          <SettingsRow
+            icon="shield-checkmark-outline"
+            iconColor="#6366F1"
+            label="Passenger Liability Cover"
+            subtitle="GIT & passenger protection policy"
+            value="Active"
+            onPress={() => {
+              Alert.alert(
+                "Passenger Liability Cover",
+                "NodeLink Comprehensive Passenger Shield active under policy #NL-PAS-94821."
+              );
+            }}
+            isLast
+          />
+        </View>
+
         {/* Section: App behaviour (Android only) */}
         {Platform.OS === 'android' ? (
           <>

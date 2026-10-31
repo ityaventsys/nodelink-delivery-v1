@@ -269,6 +269,32 @@ export default function JobsScreen() {
           </Pressable>
         </View>
 
+        {/* Passenger Ride In-Progress Banner */}
+        {state.activePassengerRide ? (
+          <View style={styles.rideExclusionBanner}>
+            <View style={styles.rideExclusionHeader}>
+              <View style={styles.rideExclusionIconWrap}>
+                <Ionicons name="car-sport" size={20} color="#059669" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rideExclusionTitle}>Passenger on Board</Text>
+                <Text style={styles.rideExclusionSub}>
+                  Parcel offers & batching are paused while passenger trip is active ({state.activePassengerRide.name || 'Active Passenger'}).
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={() => router.push('/active-ride')}
+              style={styles.rideExclusionBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Return to Active Ride HUD"
+            >
+              <Text style={styles.rideExclusionBtnText}>Return to Trip HUD</Text>
+              <Ionicons name="arrow-forward" size={14} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* 1. Jobs the rider already holds (up to 3): each with 'Open job' */}
         {activeJobs.length > 0 ? (
           <View style={styles.activeSection}>
@@ -347,6 +373,58 @@ export default function JobsScreen() {
 }
 
 const styles = StyleSheet.create({
+  rideExclusionBanner: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1.5,
+    borderColor: '#A7F3D0',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 16,
+    shadowColor: '#059669',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  rideExclusionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  rideExclusionIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#D1FAE5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rideExclusionTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  rideExclusionSub: {
+    fontSize: 12,
+    color: '#047857',
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  rideExclusionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    borderRadius: 10,
+    paddingVertical: 9,
+    marginTop: 12,
+  },
+  rideExclusionBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
   safe: { flex: 1, backgroundColor: colors.bg },
   container: { flex: 1 },
   content: { padding: spacing.lg },

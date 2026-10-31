@@ -7,6 +7,7 @@ import * as Font from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '@nodelink/shared';
 import { OrderDraftProvider } from '../lib/orderDraft';
+import { RideDraftProvider } from '../lib/rideDraft';
 import { ToastProvider } from '../lib/toast';
 import { CallProvider } from '../lib/callContext';
 import NetworkStatusBar from '../components/NetworkStatusBar';
@@ -120,7 +121,8 @@ export default function RootLayout() {
   // early to actually behave like one.
   return (
     <OrderDraftProvider>
-      <ToastProvider>
+      <RideDraftProvider>
+        <ToastProvider>
         <CallProvider>
           {showBrandedSplash ? (
             <View style={styles.splash} onLayout={onBrandedSplashLayout}>
@@ -154,6 +156,7 @@ export default function RootLayout() {
           <UpdateRequiredGate />
         </CallProvider>
       </ToastProvider>
+      </RideDraftProvider>
     </OrderDraftProvider>
   );
 }

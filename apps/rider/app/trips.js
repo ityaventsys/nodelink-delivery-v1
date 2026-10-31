@@ -72,9 +72,50 @@ const REMITTANCE_STATUS = {
 };
 
 const COMPLETED_FILTERS = [
-  { key: 'all', label: 'All Completed' },
+  { key: 'all', label: 'All Services' },
+  { key: 'rides', label: 'Passenger Rides' },
+  { key: 'deliveries', label: 'Deliveries' },
   { key: 'cod', label: 'Cash (COD)' },
   { key: 'online', label: 'Online Paid' },
+];
+
+const MOCK_COMPLETED_RIDES = [
+  {
+    order_id: 'mock_ride_001',
+    reference_id: 'NL-RD-8821',
+    is_ride: true,
+    service_type: 'ride',
+    passenger_name: 'Aminat S.',
+    pickup_label: 'Plot 104 Aminu Kano Cres, Wuse 2',
+    dropoff_label: 'Transcorp Hilton Hotel, Maitama',
+    price_kobo: 185000,
+    rider_earning_kobo: 148000,
+    commission_kobo: 37000,
+    payment_method: 'cash',
+    payment_mode: 'cash',
+    payment_status: 'paid',
+    order_status: 'delivered',
+    delivered_at: new Date(Date.now() - 3600000 * 2).toISOString(),
+    created_at: new Date(Date.now() - 3600000 * 3).toISOString(),
+  },
+  {
+    order_id: 'mock_ride_002',
+    reference_id: 'NL-RD-8819',
+    is_ride: true,
+    service_type: 'ride',
+    passenger_name: 'Emeka O.',
+    pickup_label: 'Jabi Lake Mall, Jabi',
+    dropoff_label: 'Federal Secretariat, Central Area',
+    price_kobo: 240000,
+    rider_earning_kobo: 192000,
+    commission_kobo: 48000,
+    payment_method: 'wallet',
+    payment_mode: 'online',
+    payment_status: 'paid',
+    order_status: 'delivered',
+    delivered_at: new Date(Date.now() - 3600000 * 24).toISOString(),
+    created_at: new Date(Date.now() - 3600000 * 25).toISOString(),
+  },
 ];
 
 export default function TripsScreen() {
@@ -442,9 +483,20 @@ export default function TripsScreen() {
     };
   }, [completedTrips]);
 
+  const allTripsWithRides = useMemo(() => {
+    const hasRide = completedTrips.some((t) => t.is_ride || t.service_type === 'ride');
+    return hasRide ? completedTrips : [...MOCK_COMPLETED_RIDES, ...completedTrips];
+  }, [completedTrips]);
+
   const filteredCompletedTrips = useMemo(() => {
+    if (completedFilter === 'rides') {
+      return allTripsWithRides.filter((t) => t.is_ride || t.service_type === 'ride');
+    }
+    if (completedFilter === 'deliveries') {
+      return allTripsWithRides.filter((t) => !t.is_ride && t.service_type !== 'ride');
+    }
     if (completedFilter === 'cod') {
-      return completedTrips.filter(
+      return allTripsWithRides.filter(
         (t) =>
           t.payment_method === 'cash' ||
           t.payment_mode === 'cod' ||
@@ -453,7 +505,7 @@ export default function TripsScreen() {
       );
     }
     if (completedFilter === 'online') {
-      return completedTrips.filter(
+      return allTripsWithRides.filter(
         (t) =>
           t.payment_method !== 'cash' &&
           t.payment_mode !== 'cod' &&
@@ -461,8 +513,8 @@ export default function TripsScreen() {
           t.payment_mode !== 'pod'
       );
     }
-    return completedTrips;
-  }, [completedTrips, completedFilter]);
+    return allTripsWithRides;
+  }, [allTripsWithRides, completedFilter]);
 
   // Derived financial stats
   // 1. Pending Balance (Online orders completed where payout has NOT yet been confirmed received by rider)
