@@ -34,7 +34,8 @@ import {
   calculateOrderSplit,
   debtLimitKobo,
   debtWarningKobo,
-  NODELINK_BANK_DETAILS,
+  fetchRemittanceAccount,
+  REMIT_ACCOUNT_NOT_READY,
   isCashOrder,
 } from '../lib/payments';
 import {
@@ -84,6 +85,9 @@ export default function TripsScreen() {
   const [trips, setTrips] = useState([]);
   const [shortfalls, setShortfalls] = useState({}); // { [orderId]: order_cash_shortfalls row }
   const [remittances, setRemittances] = useState([]);
+  // NodeLink's account from the portal (0162); null = not ready, no transfers.
+  const [remitAccount, setRemitAccount] = useState(null);
+  const [remitAccountOffline, setRemitAccountOffline] = useState(false);
   // True when the list is the last cached copy, not a fresh server read.
   const [remittancesStale, setRemittancesStale] = useState(false);
   const [declinedTrips, setDeclinedTrips] = useState([]);
@@ -122,14 +126,17 @@ export default function TripsScreen() {
   const loadData = useCallback(async () => {
     setFetchError('');
     try {
-      const [sumData, tripsData, remData, declinedData, serverHistory] = await Promise.all([
+      const [sumData, tripsData, remData, declinedData, serverHistory, remitAcc] = await Promise.all([
         fetchRiderEarningsSummary().catch(() => null),
         fetchTripHistory().catch(() => []),
         fetchRemittances().catch(() => ({ rows: [], stale: true })),
         getDeclinedAndCancelledTrips().catch(() => []),
         fetchRiderOrderHistory().catch(() => []),
+        fetchRemittanceAccount().catch(() => ({ account: null, offline: true })),
       ]);
       if (sumData) setSummary(sumData);
+      setRemitAccount(remitAcc.account);
+      setRemitAccountOffline(remitAcc.offline);
       setRemittances(remData.rows);
       setRemittancesStale(remData.stale);
 
@@ -253,14 +260,15 @@ export default function TripsScreen() {
 
   // Copy Bank Details
   const handleCopyAccount = () => {
+    if (!remitAccount) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
-        navigator.clipboard.writeText(NODELINK_BANK_DETAILS.accountNumber);
+        navigator.clipboard.writeText(remitAccount.accountNumber);
       } else {
         const { Clipboard } = require('react-native');
         if (Clipboard?.setString) {
-          Clipboard.setString(NODELINK_BANK_DETAILS.accountNumber);
+          Clipboard.setString(remitAccount.accountNumber);
         }
       }
     } catch (_) {}
@@ -293,6 +301,10 @@ export default function TripsScreen() {
 
   // Submit Remittance Proof
   const handleSubmitRemittance = async () => {
+    if (!remitAccount) {
+      setRemitError(REMIT_ACCOUNT_NOT_READY);
+      return;
+    }
     const amountVal = parseFloat(remitAmount);
     if (!amountVal || amountVal <= 0) {
       setRemitError('Please enter a valid amount to remit.');
@@ -1166,7 +1178,15 @@ export default function TripsScreen() {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
                     setRemitAmount(String(cashDebtKobo / 100));
                     setRemitModalVisible(true);
+                    // Re-check: an Admin may have changed or switched off the account.
+                    fetchRemittanceAccount()
+                      .then((res) => {
+                        setRemitAccount(res.account);
+                        setRemitAccountOffline(res.offline);
+                      })
+                      .catch(() => {});
                   }}
+                  disabled={!remitAccount}
                   variant="primary"
                   size="md"
                   block
@@ -1188,7 +1208,13 @@ export default function TripsScreen() {
             </View>
 
             {/* 2. NODELINK BANK DETAILS CARD: Only display when cash debt is outstanding */}
-            {cashDebtKobo > 0 ? (
+            {cashDebtKobo > 0 && !remitAccount ? (
+              <View style={styles.remitNotReadyBox}>
+                <Ionicons name="time-outline" size={18} color="#B45309" />
+                <Text style={styles.remitNotReadyText}>{REMIT_ACCOUNT_NOT_READY}</Text>
+              </View>
+            ) : null}
+            {cashDebtKobo > 0 && remitAccount ? (
               <View style={styles.bankCard}>
                 <View style={styles.bankTopRow}>
                   <View style={styles.bankLogoWrap}>
@@ -1203,16 +1229,16 @@ export default function TripsScreen() {
                 <View style={styles.bankInfoGrid}>
                   <View style={styles.bankInfoRow}>
                     <Text style={styles.bankInfoKey}>Bank</Text>
-                    <Text style={styles.bankInfoVal}>{NODELINK_BANK_DETAILS.bankName}</Text>
+                    <Text style={styles.bankInfoVal}>{remitAccount.bankName}</Text>
                   </View>
                   <View style={styles.bankInfoRow}>
                     <Text style={styles.bankInfoKey}>Account Name</Text>
-                    <Text style={styles.bankInfoVal}>{NODELINK_BANK_DETAILS.accountName}</Text>
+                    <Text style={styles.bankInfoVal}>{remitAccount.accountName}</Text>
                   </View>
                   <View style={[styles.bankInfoRow, { borderBottomWidth: 0 }]}>
                     <Text style={styles.bankInfoKey}>Account Number</Text>
                     <View style={styles.accountNumberRow}>
-                      <Text style={styles.accountNumberVal}>{NODELINK_BANK_DETAILS.accountNumber}</Text>
+                      <Text style={styles.accountNumberVal}>{remitAccount.accountNumber}</Text>
                       <Pressable
                         onPress={handleCopyAccount}
                         style={[styles.copyBtn, copySuccess && styles.copyBtnSuccess]}
@@ -1321,11 +1347,21 @@ export default function TripsScreen() {
             </View>
 
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: spacing.md, gap: 16 }}>
-              <View style={styles.modalBankBox}>
-                <Text style={styles.modalBankBoxTitle}>NodeLink Transfer Details</Text>
-                <Text style={styles.modalBankBoxText}>Bank: {NODELINK_BANK_DETAILS.bankName}</Text>
-                <Text style={styles.modalBankBoxText}>Account: {NODELINK_BANK_DETAILS.accountNumber} ({NODELINK_BANK_DETAILS.accountName})</Text>
-              </View>
+              {remitAccount ? (
+                <View style={styles.modalBankBox}>
+                  <Text style={styles.modalBankBoxTitle}>NodeLink Transfer Details</Text>
+                  <Text style={styles.modalBankBoxText}>Bank: {remitAccount.bankName}</Text>
+                  <Text style={styles.modalBankBoxText}>Account: {remitAccount.accountNumber} ({remitAccount.accountName})</Text>
+                  {remitAccountOffline ? (
+                    <Text style={styles.remitOfflineText}>Check you're online before transferring.</Text>
+                  ) : null}
+                </View>
+              ) : (
+                <View style={styles.remitNotReadyBox}>
+                  <Ionicons name="time-outline" size={18} color="#B45309" />
+                  <Text style={styles.remitNotReadyText}>{REMIT_ACCOUNT_NOT_READY}</Text>
+                </View>
+              )}
 
               <View>
                 <Text style={styles.inputLabel}>Amount Remitted (₦)</Text>
@@ -1366,7 +1402,7 @@ export default function TripsScreen() {
               <Button
                 onPress={handleSubmitRemittance}
                 loading={submittingRemit}
-                disabled={submittingRemit || !receiptFile || !remitAmount}
+                disabled={submittingRemit || !remitAccount || !receiptFile || !remitAmount}
                 variant="primary"
                 size="lg"
                 block
@@ -2071,6 +2107,18 @@ const styles = StyleSheet.create({
   },
 
   /* Remittances Section */
+  remitNotReadyBox: {
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'flex-start',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 14,
+    padding: 14,
+  },
+  remitNotReadyText: { flex: 1, fontSize: 13, lineHeight: 19, fontWeight: '600', color: '#92400E' },
+  remitOfflineText: { fontSize: 12, fontWeight: '600', color: '#B45309', marginTop: 6 },
   sectionHeading: {
     fontSize: 14,
     fontWeight: '800',

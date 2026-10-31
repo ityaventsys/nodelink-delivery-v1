@@ -30,6 +30,7 @@ import { openDiscipline } from '../lib/disciplineNav';
 import { markHandedOver, selectJob, setActiveJobs } from '../lib/riderState';
 import { fetchActiveOrdersForRider } from '../lib/orders';
 import { restoreOverlay } from '../lib/overlayBubble';
+import { fetchRemittanceAccount } from '../lib/payments';
 
 LogBox.ignoreLogs([
   // Dev-only: Expo's withDevTools keep-awake hook rejects when it runs before
@@ -47,6 +48,11 @@ export default function RootLayout() {
     ensureNotificationChannels().catch(() => {});
     requestAllAppPermissions().catch((err) => {
       console.warn('[RootLayout] Error requesting permissions:', err);
+    });
+
+    // Refresh the saved remittance account (portal 0162) while online.
+    session.get().then((sess) => {
+      if (sess?.riderId) fetchRemittanceAccount().catch(() => {});
     });
 
     // 1. Setup notification tap responses (auto-navigates on tap)
