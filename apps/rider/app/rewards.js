@@ -9,7 +9,14 @@ import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from '../components/Button';
 import { formatNaira } from '../lib/payments';
 import { formatLagosDate } from '../lib/discipline';
-import { fetchRiderReferral, fetchRiderReferrals, riderInviteMessage } from '../lib/rewards';
+import {
+  fetchRiderReferral,
+  fetchRiderReferrals,
+  fetchRiderTargetHistory,
+  fetchRiderTargets,
+  riderInviteMessage,
+  targetLastDay,
+} from '../lib/rewards';
 
 // What each invite's status means to the inviter (portal 0160).
 function inviteStatusText(r) {
@@ -30,20 +37,29 @@ function inviteStatusText(r) {
 }
 
 /**
- * Rider rewards: invite riders (portal 0160). Targets and badges join this
- * screen next.
+ * Rider rewards (portal 0160): target bonuses running now and paid, then
+ * invites. Badges join this screen next.
  */
 export default function RewardsScreen() {
   const [referral, setReferral] = useState(null);
   const [invites, setInvites] = useState([]);
+  const [targets, setTargets] = useState([]);
+  const [targetHistory, setTargetHistory] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
-    const [ref, list] = await Promise.all([fetchRiderReferral(), fetchRiderReferrals()]);
+    const [ref, list, running, paid] = await Promise.all([
+      fetchRiderReferral(),
+      fetchRiderReferrals(),
+      fetchRiderTargets(),
+      fetchRiderTargetHistory(),
+    ]);
     setReferral(ref);
     setInvites(list);
+    setTargets(running);
+    setTargetHistory(paid);
     setLoaded(true);
     setRefreshing(false);
   }, []);
@@ -95,6 +111,36 @@ export default function RewardsScreen() {
           />
         }
       >
+        {loaded && targets.length > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>TARGET BONUS</Text>
+            {targets.map((t) => (
+              <TargetRow key={`${t.campaign_id}-${t.period_start}`} target={t} />
+            ))}
+            <Text style={styles.small}>
+              A ride counts when you deliver it in the period. Cancelled, failed and returned trips don't count. The
+              bonus is added to your balance as credit within 10 minutes of reaching the target.
+            </Text>
+          </View>
+        ) : null}
+
+        {loaded && targetHistory.length > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>BONUSES PAID</Text>
+            {targetHistory.map((h) => (
+              <View key={`${h.campaign_id}-${h.period_start}`} style={styles.listRow}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.listMain}>{h.name}</Text>
+                  <Text style={[styles.listMain, styles.good]}>{formatNaira(h.reward_kobo)}</Text>
+                </View>
+                <Text style={styles.listSub}>
+                  {h.rides} rides · {formatLagosDate(h.period_start)} to {formatLagosDate(targetLastDay(h.period_end))}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         {!loaded ? null : !referral ? (
           <Text style={styles.empty}>Couldn't load your rewards. Pull down to try again.</Text>
         ) : referral.enabled ? (
@@ -137,6 +183,33 @@ export default function RewardsScreen() {
         )}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+function TargetRow({ target: t }) {
+  const done = Math.min(t.rides_done ?? 0, t.rides_needed);
+  const pct = t.rides_needed > 0 ? done / t.rides_needed : 0;
+  const paid = t.status === 'paid';
+  return (
+    <View style={styles.target}>
+      <View style={styles.rowBetween}>
+        <Text style={styles.listMain}>{t.name}</Text>
+        <Text style={[styles.listMain, styles.good]}>{formatNaira(t.reward_kobo)}</Text>
+      </View>
+      <View style={styles.track}>
+        <View style={[styles.fill, { width: `${Math.round(pct * 100)}%` }, paid && styles.fillPaid]} />
+      </View>
+      <Text style={[styles.listSub, paid && styles.good]}>
+        {paid
+          ? `Reached · ${formatNaira(t.reward_kobo)} bonus paid${t.awarded_at ? ` ${formatLagosDate(t.awarded_at)}` : ''}`
+          : `${t.rides_done ?? 0} of ${t.rides_needed} rides · ends ${formatLagosDate(targetLastDay(t.period_end))} · ${formatNaira(
+              t.reward_kobo
+            )} bonus`}
+      </Text>
+      {Array.isArray(t.node_names) && t.node_names.length > 0 ? (
+        <Text style={styles.small}>Rides only count when picked up at: {t.node_names.join(', ')}</Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -200,4 +273,9 @@ const styles = StyleSheet.create({
   listMain: { fontSize: 15, fontWeight: '700', color: colors.charcoal },
   listSub: { fontSize: 12, color: colors.muted, marginTop: 2 },
   good: { color: colors.green, fontWeight: '700' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  target: { gap: 6, paddingVertical: 4 },
+  track: { height: 8, borderRadius: 4, backgroundColor: colors.bg, overflow: 'hidden' },
+  fill: { height: 8, borderRadius: 4, backgroundColor: colors.orange },
+  fillPaid: { backgroundColor: colors.green },
 });

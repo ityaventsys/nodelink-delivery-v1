@@ -36,3 +36,25 @@ export function riderInviteMessage(referral) {
   const link = referral.share_link || `https://portal.nodelink.ng/apply?ref=${referral.code}`;
   return `Join NodeLink as a rider: ${link} (or enter my number ${referral.code} when you apply)`;
 }
+
+// Target bonus (portal 0160): "50 rides this week → ₦20,000", paid as
+// commission credit within 10 minutes of reaching it, once per period. A ride
+// is an order delivered in the period (by when it was marked delivered);
+// cancelled, failed and returned trips don't count. Weekly periods run
+// Monday 00:00 to Monday 00:00 Lagos time, so `period_end` is exclusive.
+
+/** rider_my_targets(): the targets running now that apply to this rider. */
+export async function fetchRiderTargets() {
+  return (await rpcRows('rider_my_targets')) ?? [];
+}
+
+/** rider_target_history(): bonuses paid, newest first. */
+export async function fetchRiderTargetHistory(limit = 20) {
+  return (await rpcRows('rider_target_history', { p_limit: limit })) ?? [];
+}
+
+/** Last day a period counts, for "ends Sun 2 Nov": the exclusive end minus a moment. */
+export function targetLastDay(periodEnd) {
+  const end = Date.parse(periodEnd);
+  return Number.isFinite(end) ? new Date(end - 1).toISOString() : null;
+}

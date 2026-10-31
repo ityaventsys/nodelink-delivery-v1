@@ -621,7 +621,7 @@ export default function AccountScreen() {
             icon="gift-outline"
             iconColor="#F59E0B"
             label="Rewards"
-            subtitle="Invite riders and earn credit"
+            subtitle="Target bonus and rider invites"
             onPress={() => router.push('/rewards')}
             isLast
           />
