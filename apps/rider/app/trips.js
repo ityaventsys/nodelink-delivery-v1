@@ -28,6 +28,8 @@ import {
   reportPaymentDelay,
   submitRemittanceProof,
   fetchRemittances,
+  fetchCreditHistory,
+  CREDIT_KIND_LABELS,
   formatNaira,
   formatTripDate,
   formatTripTime,
@@ -84,6 +86,9 @@ export default function TripsScreen() {
   const [trips, setTrips] = useState([]);
   const [shortfalls, setShortfalls] = useState({}); // { [orderId]: order_cash_shortfalls row }
   const [remittances, setRemittances] = useState([]);
+  // Balance lines (portal 0160): commission owed, credits, settlements.
+  const [creditLines, setCreditLines] = useState([]);
+  const [showAllCredit, setShowAllCredit] = useState(false);
   // True when the list is the last cached copy, not a fresh server read.
   const [remittancesStale, setRemittancesStale] = useState(false);
   const [declinedTrips, setDeclinedTrips] = useState([]);
@@ -122,14 +127,16 @@ export default function TripsScreen() {
   const loadData = useCallback(async () => {
     setFetchError('');
     try {
-      const [sumData, tripsData, remData, declinedData, serverHistory] = await Promise.all([
+      const [sumData, tripsData, remData, declinedData, serverHistory, credit] = await Promise.all([
         fetchRiderEarningsSummary().catch(() => null),
         fetchTripHistory().catch(() => []),
         fetchRemittances().catch(() => ({ rows: [], stale: true })),
         getDeclinedAndCancelledTrips().catch(() => []),
         fetchRiderOrderHistory().catch(() => []),
+        fetchCreditHistory().catch(() => []),
       ]);
       if (sumData) setSummary(sumData);
+      setCreditLines(credit);
       setRemittances(remData.rows);
       setRemittancesStale(remData.stale);
 
@@ -1237,6 +1244,41 @@ export default function TripsScreen() {
 
             <SupportLines title="Something wrong with a remittance? Call NodeLink support" />
 
+            {/* 2b. BALANCE HISTORY (portal 0160): what moved the cash debt */}
+            {creditLines.length > 0 ? (
+              <>
+                <Text style={styles.sectionHeading}>Balance history</Text>
+                <View style={styles.creditCard}>
+                  {(showAllCredit ? creditLines : creditLines.slice(0, 8)).map((line, idx) => {
+                    const credit = line.amount_kobo < 0;
+                    return (
+                      <View key={line.id || idx} style={[styles.creditRow, idx > 0 && styles.creditRowDivider]}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.creditKind}>{CREDIT_KIND_LABELS[line.kind] || line.note || line.kind}</Text>
+                          <Text style={styles.creditMeta}>
+                            {[line.order_reference, line.created_at ? formatTripDate(line.created_at) : null]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </Text>
+                        </View>
+                        <Text style={[styles.creditAmount, credit ? styles.creditPlus : styles.creditMinus]}>
+                          {credit ? `−${formatNaira(-line.amount_kobo)}` : `+${formatNaira(line.amount_kobo)}`}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                  {creditLines.length > 8 ? (
+                    <Pressable onPress={() => setShowAllCredit((v) => !v)} hitSlop={8} style={styles.creditMore}>
+                      <Text style={styles.creditMoreText}>{showAllCredit ? 'Show less' : `Show all ${creditLines.length}`}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Text style={styles.creditLegend}>
+                    + adds to what you owe NodeLink · − is credit to you and lowers it
+                  </Text>
+                </View>
+              </>
+            ) : null}
+
             {/* 3. SUBMITTED REMITTANCE PROOFS LIST */}
             <Text style={styles.sectionHeading}>Submitted Payment Proofs</Text>
             {remittancesStale && remittances.length > 0 ? (
@@ -2071,6 +2113,24 @@ const styles = StyleSheet.create({
   },
 
   /* Remittances Section */
+  creditCard: {
+    backgroundColor: colors.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  creditRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
+  creditRowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  creditKind: { fontSize: 14, fontWeight: '700', color: colors.charcoal },
+  creditMeta: { fontSize: 12, color: colors.muted, marginTop: 2 },
+  creditAmount: { fontSize: 14, fontWeight: '800' },
+  creditPlus: { color: '#047857' },
+  creditMinus: { color: '#B45309' },
+  creditMore: { alignSelf: 'center', paddingVertical: 8 },
+  creditMoreText: { fontSize: 13, fontWeight: '700', color: colors.blue },
+  creditLegend: { fontSize: 11, color: colors.muted, textAlign: 'center', paddingBottom: 8 },
   sectionHeading: {
     fontSize: 14,
     fontWeight: '800',

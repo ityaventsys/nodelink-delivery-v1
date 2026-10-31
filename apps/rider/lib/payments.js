@@ -619,3 +619,33 @@ export async function submitRemittanceProof({
 
   return remittanceRecord;
 }
+
+// Lines on the rider's cash balance (portal 0160, rider_credit_history):
+// positive = owed to NodeLink, negative = credit to the rider. Credits lower
+// cash_debt_kobo in rider_earnings_summary, so the remittance owed drops.
+export const CREDIT_KIND_LABELS = {
+  cash_trip_commission: 'Commission on a cash trip',
+  customer_discount: 'Customer discount, paid by NodeLink',
+  target_bonus: 'Target bonus',
+  referral_reward: 'Rider invite reward',
+  adjustment: 'Adjustment',
+  settlement: 'Remittance accepted',
+  shortfall_hold: 'Shortfall under review',
+  shortfall_release: 'Shortfall decided',
+  shortfall_credit: 'Shortfall credit',
+  trip_cancel_commission: 'Commission on a closed trip',
+};
+
+/**
+ * rider_credit_history(): id, kind, amount_kobo, note, order_id,
+ * order_reference, created_at — newest first. [] when it can't be read.
+ */
+export async function fetchCreditHistory(limit = 50) {
+  await ensureRiderSession().catch(() => {});
+  const { data, error } = await supabase.rpc('rider_credit_history', { p_limit: limit });
+  if (error) {
+    console.warn('[Payments] rider_credit_history failed:', error.message);
+    return [];
+  }
+  return Array.isArray(data) ? data : [];
+}
