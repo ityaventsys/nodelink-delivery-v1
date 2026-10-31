@@ -4,7 +4,7 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as Notifications from 'expo-notifications';
 import { supabase } from './supabaseClient';
-import { getState, subscribe } from './riderState';
+import { getState, noteRiderLocation, subscribe } from './riderState';
 import { getJobTarget } from './jobTarget';
 import { formatOrderRef } from './orders';
 import { fetchActiveNodes } from './nodes';
@@ -148,6 +148,7 @@ export function checkArrival(coords) {
   return serialize(async () => {
     const list = await load();
     lastCoords = coords;
+    noteRiderLocation(coords);
     if (!list.length) return;
     const flipped = [];
     const now = Date.now();

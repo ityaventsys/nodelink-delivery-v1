@@ -649,3 +649,36 @@ export async function fetchCreditHistory(limit = 50) {
   }
   return Array.isArray(data) ? data : [];
 }
+
+// Welcome credit (portal 0125): an 'adjustment' line noted "Welcome credit
+// (<campaign>), valid N days", given in the same moment as its expiry is set,
+// so created_at + N days is the expiry. Whatever is unused then is taken back
+// by a line noted "Welcome credit expired (unused part)".
+const WELCOME_RE = /^Welcome credit \(.*\), valid (\d+) days?$/;
+
+function welcomeExpiresAt(line) {
+  const m = line?.kind === 'adjustment' && typeof line.note === 'string' ? line.note.match(WELCOME_RE) : null;
+  const given = Date.parse(line?.created_at);
+  if (!m || !Number.isFinite(given)) return null;
+  return new Date(given + Number(m[1]) * 86400_000).toISOString();
+}
+
+/** Row title on the balance history: welcome credit lines get their own wording. */
+export function creditLineLabel(line) {
+  const expiresAt = welcomeExpiresAt(line);
+  if (expiresAt) return `Welcome credit, expires ${formatTripDate(expiresAt)}`;
+  if (line?.kind === 'adjustment' && /^Welcome credit expired/.test(line.note || '')) {
+    return 'Welcome credit expired (unused part)';
+  }
+  return CREDIT_KIND_LABELS[line?.kind] || line?.note || line?.kind || 'Balance change';
+}
+
+/** Expiry (ISO) of a welcome credit still running, from the history lines; else null. */
+export function activeWelcomeCreditExpiry(lines) {
+  if ((lines || []).some((l) => l.kind === 'adjustment' && /^Welcome credit expired/.test(l.note || ''))) return null;
+  for (const line of lines || []) {
+    const expiresAt = welcomeExpiresAt(line);
+    if (expiresAt) return Date.parse(expiresAt) > Date.now() ? expiresAt : null;
+  }
+  return null;
+}

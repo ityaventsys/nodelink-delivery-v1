@@ -29,7 +29,8 @@ import {
   submitRemittanceProof,
   fetchRemittances,
   fetchCreditHistory,
-  CREDIT_KIND_LABELS,
+  creditLineLabel,
+  activeWelcomeCreditExpiry,
   formatNaira,
   formatTripDate,
   formatTripTime,
@@ -527,6 +528,7 @@ export default function TripsScreen() {
   // A debt below zero is money NodeLink owes the rider (an accepted cash
   // shortfall report). It is used up by the commission on their next cash trips.
   const cashCreditKobo = Math.max(0, -cashDebtKobo);
+  const welcomeExpiry = activeWelcomeCreditExpiry(creditLines);
   const cashCreditFormatted = formatNaira(cashCreditKobo);
   const isCashSuspended = Boolean(summary?.cash_suspended_at);
   // The limit is a portal setting, sent with the summary.
@@ -1192,6 +1194,9 @@ export default function TripsScreen() {
                   </Text>
                 </View>
               )}
+              {cashCreditKobo > 0 && welcomeExpiry ? (
+                <Text style={styles.welcomeExpiryText}>Welcome credit, expires {formatTripDate(welcomeExpiry)}</Text>
+              ) : null}
             </View>
 
             {/* 2. NODELINK BANK DETAILS CARD: Only display when cash debt is outstanding */}
@@ -1254,7 +1259,7 @@ export default function TripsScreen() {
                     return (
                       <View key={line.id || idx} style={[styles.creditRow, idx > 0 && styles.creditRowDivider]}>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.creditKind}>{CREDIT_KIND_LABELS[line.kind] || line.note || line.kind}</Text>
+                          <Text style={styles.creditKind}>{creditLineLabel(line)}</Text>
                           <Text style={styles.creditMeta}>
                             {[line.order_reference, line.created_at ? formatTripDate(line.created_at) : null]
                               .filter(Boolean)
@@ -2113,6 +2118,7 @@ const styles = StyleSheet.create({
   },
 
   /* Remittances Section */
+  welcomeExpiryText: { fontSize: 12, fontWeight: '600', color: '#047857', textAlign: 'center', marginTop: 8 },
   creditCard: {
     backgroundColor: colors.white,
     borderRadius: 14,

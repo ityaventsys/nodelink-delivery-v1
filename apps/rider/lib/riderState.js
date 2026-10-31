@@ -1,3 +1,5 @@
+import { getJobTarget } from './jobTarget';
+
 // A rider can hold up to MAX_RIDER_BATCH_JOBS jobs at once (portal migration
 // 0062 — pricing_config.max_rider_batch_jobs). `activeJobs` is the list of
 // held jobs; `activeOrder` is always the *selected* one (or null), so the
@@ -24,6 +26,48 @@ const handedOverIds = new Set();
 let jobsLoaded = false;
 const CARRIED_STATUSES = ['picked_up', 'in_transit'];
 
+// Latest GPS fix (fed by the arrival watcher), so a finished job hands over to
+// the NEAREST remaining one, not the next in list order (portal Release B).
+let lastFix = null;
+
+export function noteRiderLocation(coords) {
+  if (coords?.latitude == null || coords?.longitude == null) return;
+  lastFix = { latitude: coords.latitude, longitude: coords.longitude };
+}
+
+function kmBetween(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(b.latitude - a.latitude);
+  const dLng = toRad(b.longitude - a.longitude);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.latitude)) * Math.cos(toRad(b.latitude)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+/**
+ * The job to go to next: with something on board, the nearest drop-off (the
+ * floating bubble's rule, lib/bubbleStatus.js); otherwise the nearest pickup.
+ * List order when there's no fix or no usable points.
+ */
+function nearestJob(jobs) {
+  if (!jobs.length) return null;
+  if (!lastFix) return jobs[0];
+  const carried = jobs.filter((j) => CARRIED_STATUSES.includes(j.status) && !j.return_status);
+  const pool = carried.length ? carried : jobs;
+  let best = null;
+  let bestKm = Infinity;
+  for (const job of pool) {
+    const target = getJobTarget(job);
+    if (!target || target.missing) continue;
+    const km = kmBetween(lastFix, target);
+    if (km < bestKm) {
+      best = job;
+      bestKm = km;
+    }
+  }
+  return best || pool[0];
+}
+
 function emit() {
   const snapshot = getState();
   listeners.forEach((fn) => fn(snapshot));
@@ -44,11 +88,12 @@ export function subscribe(fn) {
   return () => listeners.delete(fn);
 }
 
-// Keeps `activeOrder` pointing at the selected job's latest data.
+// Keeps `activeOrder` pointing at the selected job's latest data. When that
+// job is gone, the nearest remaining one is selected.
 function syncSelected(preferredId) {
   const jobs = state.activeJobs;
   const keepId = preferredId ?? state.activeOrder?.id;
-  const selected = jobs.find((j) => j.id === keepId) || jobs[0] || null;
+  const selected = jobs.find((j) => j.id === keepId) || nearestJob(jobs);
   state.activeOrder = selected ? { ...selected } : null;
 }
 
@@ -162,7 +207,7 @@ export function selectJob(orderId) {
   emit();
 }
 
-/** Drop one job from the held list; selection moves to the next job. */
+/** Drop one job from the held list; selection moves to the nearest remaining job. */
 export function removeJob(orderId) {
   if (!orderId) return;
   const wasSelected = state.activeOrder?.id === orderId;
