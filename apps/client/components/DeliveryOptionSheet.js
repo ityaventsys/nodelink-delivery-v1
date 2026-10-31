@@ -70,7 +70,8 @@ export default function DeliveryOptionSheet({ visible, selected, onSelect, onClo
                     <Text style={styles.rowHint}>{option.hint}</Text>
                     {option.detail ? <Text style={styles.rowDetail}>{option.detail}</Text> : null}
                     {blockedReason ? <Text style={styles.rowBlocked}>{blockedReason}</Text> : null}
-                    {!disabled && routeRow?.required_vehicle_type === 'NODESEND' ? (
+                    {/* Standard is always NodeSend (its detail line says so). */}
+                    {!disabled && option.value !== 'STANDARD' && routeRow?.required_vehicle_type === 'NODESEND' ? (
                       <Text style={styles.rowDetail}>Long distance — goes by NodeSend</Text>
                     ) : null}
                   </View>

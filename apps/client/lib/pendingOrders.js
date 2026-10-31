@@ -4,6 +4,7 @@ import { useFocusEffect } from 'expo-router';
 import notifee from '@notifee/react-native';
 import { supabase } from './supabaseClient';
 import { isAwaitingConfirmation, isManualMatching } from './riderChoice';
+import { isHostHandled } from './interstate';
 import { showOrderStatusNotification } from './orderStatusNotification';
 
 // Orders that still have no rider committed: `created`, or `assigned` with
@@ -52,6 +53,13 @@ export function pendingOrderCopy(order) {
       body: 'NodeLink will call you shortly to confirm this order. Once confirmed, we find you a rider.',
     };
   }
+  // Interstate (portal 0158): no rider to find or wait for.
+  if (isHostHandled(order)) {
+    return {
+      title: `Interstate order ${ref}`,
+      body: 'It goes by carrier from the NodeLink host. See the times on the tracking screen.',
+    };
+  }
   if (isManualMatching(order)) {
     return order.status === 'assigned'
       ? {
@@ -95,7 +103,8 @@ export function usePendingOrders() {
           if (cancelled || !pending) return;
           setOrders(pending);
           const unmatched = pending.filter(
-            (o) => o.status === 'created' && !isAwaitingConfirmation(o) && !isManualMatching(o)
+            (o) =>
+              o.status === 'created' && !isAwaitingConfirmation(o) && !isManualMatching(o) && !isHostHandled(o)
           );
           if (unmatched.length === 0) return;
           // No-op server-side when nobody is available (portal 0027).

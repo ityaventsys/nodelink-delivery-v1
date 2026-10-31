@@ -13,7 +13,6 @@ import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import PickupLabelModal from '../../components/PickupLabelModal';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
-import { cargoRedirectFor } from '../../lib/deliveryOptions';
 import { resolvePickupLabel } from '../../lib/pickupLabel';
 
 // Nigeria-wide fallback for the very first paint, before we know where the
@@ -511,7 +510,7 @@ export default function PickupScreen() {
         onSelect={(option) => {
           patch({ deliveryOption: option });
           setOptionSheetOpen(false);
-          router.push(cargoRedirectFor(option) || '/(main)/dropoff');
+          router.push('/(main)/dropoff');
         }}
       />
     </View>

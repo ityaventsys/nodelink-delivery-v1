@@ -16,7 +16,6 @@ import { useOrderDraft } from '../../lib/orderDraft';
 import { searchServiceNodes } from '../../lib/serviceNodeSearch';
 import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
 import { supabase } from '../../lib/supabaseClient';
-import { cargoRedirectFor } from '../../lib/deliveryOptions';
 
 const DEBOUNCE_MS = 350;
 
@@ -429,7 +428,7 @@ export default function SendElsewhereScreen() {
         onSelect={(option) => {
           patch({ deliveryOption: option });
           setOptionSheetOpen(false);
-          router.push(cargoRedirectFor(option) || '/(main)/dropoff');
+          router.push('/(main)/dropoff');
         }}
       />
     </KeyboardAvoider>

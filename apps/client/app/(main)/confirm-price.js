@@ -18,6 +18,7 @@ import {
   isEstimatedQuote,
   routeMinsFromSeconds,
 } from '../../lib/routeDuration';
+import { dimsArgs } from '../../lib/interstate';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -113,13 +114,21 @@ export default function ConfirmPriceScreen() {
     const weightKg = parseFloat(draft.packageWeightKg);
     const isScheduled = draft.deliveryOption === 'SCHEDULED';
     const isFlatRate = draft.deliveryOption === 'SAME_DAY' || draft.deliveryOption === 'STANDARD';
-    const vehicleType = draft.vehicleType || 'BIKE';
-    // Standard is disabled in this app, but if it's ever re-enabled: on a long
-    // trip it must be priced by quote_long_haul_price, never quote_standard_price
-    // (flat ₦6,000, create_order would reject it) — portal 0084 §2.
-    if (draft.deliveryOption === 'STANDARD' && draft.routeOptions?.STANDARD?.long_haul) {
+    // Portal 0157: Standard is NodeSend-only — create_order refuses it on a Bike.
+    const vehicleType = draft.deliveryOption === 'STANDARD' ? 'NODESEND' : draft.vehicleType || 'BIKE';
+    // Long-distance Standard must be priced by quote_long_haul_price, never
+    // quote_standard_price (portal 0084 §2), and Standard to another state has
+    // its own booking (0158) — Dropoff already stops both; this is the backstop.
+    const standardRow = draft.routeOptions?.STANDARD;
+    // Standard is quoted on the size Dropoff asked for (portal 0157); the
+    // re-quote and create_order must send the same one.
+    const sizeArgs =
+      draft.deliveryOption === 'STANDARD'
+        ? dimsArgs(draft)
+        : { p_length_cm: null, p_width_cm: null, p_height_cm: null };
+    if (draft.deliveryOption === 'STANDARD' && (standardRow?.long_haul || standardRow?.interstate)) {
       setCreating(false);
-      setError('Long-distance Standard delivery isn’t available in the app yet. Choose Instant.');
+      setError('Standard delivery for this trip can’t be booked in the app yet. Go back and choose another speed.');
       return;
     }
     // An option can close while this screen is open (portal 0105: night
@@ -157,9 +166,7 @@ export default function ConfirmPriceScreen() {
       const rpcName = draft.deliveryOption === 'SAME_DAY' ? 'quote_same_day_price' : 'quote_standard_price';
       const { data, error: quoteError } = await supabase.rpc(rpcName, {
         p_package_weight_kg: weightKg,
-        p_length_cm: null,
-        p_width_cm: null,
-        p_height_cm: null,
+        ...sizeArgs,
         p_vehicle_type: vehicleType,
         ...distanceQuoteArgs(draft),
       });
@@ -239,9 +246,7 @@ export default function ConfirmPriceScreen() {
       p_package_description: draft.packageDescription || null,
       p_package_photo_url: null,
       p_customer_phone: customerPhone,
-      p_length_cm: null,
-      p_width_cm: null,
-      p_height_cm: null,
+      ...sizeArgs,
       p_vehicle_type: vehicleType,
       // Portal 0104: the road distance every quote above was given.
       ...createOrderDistanceArg(draft),
