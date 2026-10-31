@@ -9,6 +9,7 @@ import { getJobTarget } from './jobTarget';
 import { formatOrderRef } from './orders';
 import { fetchActiveNodes } from './nodes';
 import { playArrivalChime } from './arrivalChime';
+import { deliveryDueAt, updateBubbleStatus } from './bubbleStatus';
 import { ARRIVAL_LOCATION_TASK, PRESENCE_LOCATION_TASK } from './locationTasks';
 
 // Alerts the rider when they reach the pickup or dropoff of any held job —
@@ -48,7 +49,8 @@ const serverVerdictAt = new Map(); // orderId -> ms of last successful answer
 const reporting = new Set(); // orderIds with a call in flight
 const notReportable = new Set(); // orderIds the server said aren't ours / aren't waiting
 
-let cache = null; // [{ key, orderId, stage, lat, lng, ref, arrived }]
+let cache = null; // [{ key, orderId, stage, lat, lng, ref, arrived, dueAt }]
+let lastCoords = null; // latest usable fix, for the bubble when the targets change
 let chain = Promise.resolve();
 const listeners = new Set();
 let watching = false;
@@ -145,6 +147,7 @@ export function checkArrival(coords) {
 
   return serialize(async () => {
     const list = await load();
+    lastCoords = coords;
     if (!list.length) return;
     const flipped = [];
     const now = Date.now();
@@ -164,6 +167,7 @@ export function checkArrival(coords) {
       }
       return t;
     });
+    updateBubbleStatus(next, coords);
     if (!flipped.length) return;
     await save(next);
     flipped.forEach(announce);
@@ -315,6 +319,8 @@ export function syncArrivalTargets(jobs, nodes) {
         lng: target.longitude,
         ref: formatOrderRef(job),
         arrived: old ? old.arrived : false,
+        // Countdown for the floating bubble (lib/bubbleStatus.js); drop-off only.
+        dueAt: target.stage === 'dropoff' ? deliveryDueAt(job) : null,
       });
     }
     const keys = new Set(next.map((t) => t.key));
@@ -327,8 +333,11 @@ export function syncArrivalTargets(jobs, nodes) {
     }
     const same =
       next.length === prev.length &&
-      next.every((t, i) => t.key === prev[i].key && t.lat === prev[i].lat && t.lng === prev[i].lng);
+      next.every(
+        (t, i) => t.key === prev[i].key && t.lat === prev[i].lat && t.lng === prev[i].lng && t.dueAt === prev[i].dueAt
+      );
     if (!same) await save(next);
+    updateBubbleStatus(next, lastCoords);
   }).then(refreshArrivalTask);
 }
 

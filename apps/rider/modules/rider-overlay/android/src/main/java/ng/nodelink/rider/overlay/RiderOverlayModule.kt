@@ -32,6 +32,13 @@ class RiderOverlayModule : Module() {
       context.startActivity(intent)
     }
 
+    // Pill under the icon: `text` as-is, or — when deadlineAtMs > 0 — a
+    // countdown to it ("1h 05m left" / "12m late") kept ticking natively.
+    // Null text and 0 clear it.
+    Function("setStatus") { text: String?, deadlineAtMs: Double ->
+      OverlayBubble.setStatus(text, deadlineAtMs.toLong())
+    }
+
     Function("setEnabled") { enabled: Boolean ->
       OverlayBubble.enabled = enabled
       if (!enabled) OverlayBubble.hide()
