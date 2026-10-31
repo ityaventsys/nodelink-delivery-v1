@@ -5,11 +5,49 @@ import { createSupportTicket } from './tickets';
 import { session } from './session';
 import { ensureRiderSession } from './authSession';
 
-export const NODELINK_BANK_DETAILS = {
-  bankName: 'Moniepoint Microfinance Bank',
-  accountName: 'NodeLink Logistics Ltd',
-  accountNumber: '8210349912',
-};
+// NodeLink's remittance account is set by an Admin on the portal (0162) and
+// read with rider_remittance_account(); never hardcode it here.
+const REMIT_ACCOUNT_CACHE_KEY = 'nodelink_remit_account_v1';
+
+export const REMIT_ACCOUNT_NOT_READY =
+  "NodeLink's remittance account isn't ready yet. Don't transfer for now; we'll tell you when it is.";
+
+/**
+ * rider_remittance_account(): one row (bank_name, account_name,
+ * account_number, updated_at), or none while NodeLink hasn't set it or an
+ * Admin switched it off.
+ *
+ * @returns {Promise<{ account: { bankName, accountName, accountNumber, updatedAt } | null, offline: boolean }>}
+ *   `offline` = the server couldn't be asked, so `account` is the saved copy
+ *   (or null if there is none). No row drops the saved copy: the account may
+ *   have been switched off on purpose.
+ */
+export async function fetchRemittanceAccount() {
+  await ensureRiderSession().catch(() => {});
+  const { data, error } = await supabase.rpc('rider_remittance_account');
+  if (error) {
+    console.warn('[Payments] rider_remittance_account failed:', error.message);
+    let saved = null;
+    try {
+      const raw = await SecureStore.getItemAsync(REMIT_ACCOUNT_CACHE_KEY);
+      saved = raw ? JSON.parse(raw) : null;
+    } catch (_) {}
+    return { account: saved, offline: true };
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row?.account_number) {
+    await SecureStore.deleteItemAsync(REMIT_ACCOUNT_CACHE_KEY).catch(() => {});
+    return { account: null, offline: false };
+  }
+  const account = {
+    bankName: row.bank_name,
+    accountName: row.account_name,
+    accountNumber: row.account_number,
+    updatedAt: row.updated_at,
+  };
+  await SecureStore.setItemAsync(REMIT_ACCOUNT_CACHE_KEY, JSON.stringify(account)).catch(() => {});
+  return { account, offline: false };
+}
 
 export const PLATFORM_FEE_PERCENT = 20; // NodeLink 20% commission
 export const RIDER_SHARE_PERCENT = 80;  // Rider 80% share
