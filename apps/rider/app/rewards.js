@@ -10,6 +10,10 @@ import { Button } from '../components/Button';
 import { formatNaira } from '../lib/payments';
 import { formatLagosDate } from '../lib/discipline';
 import {
+  BADGES,
+  BADGE_PRIORITY_TEXT,
+  badgeProgressText,
+  fetchRiderBadges,
   fetchRiderReferral,
   fetchRiderReferrals,
   fetchRiderTargetHistory,
@@ -37,25 +41,28 @@ function inviteStatusText(r) {
 }
 
 /**
- * Rider rewards (portal 0160): target bonuses running now and paid, then
- * invites. Badges join this screen next.
+ * Rider rewards (portal 0160): badges, target bonuses running now and paid,
+ * then invites.
  */
 export default function RewardsScreen() {
   const [referral, setReferral] = useState(null);
   const [invites, setInvites] = useState([]);
   const [targets, setTargets] = useState([]);
   const [targetHistory, setTargetHistory] = useState([]);
+  const [badges, setBadges] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
-    const [ref, list, running, paid] = await Promise.all([
+    const [ref, list, running, paid, mine] = await Promise.all([
       fetchRiderReferral(),
       fetchRiderReferrals(),
       fetchRiderTargets(),
       fetchRiderTargetHistory(),
+      fetchRiderBadges(),
     ]);
+    setBadges(mine);
     setReferral(ref);
     setInvites(list);
     setTargets(running);
@@ -111,6 +118,19 @@ export default function RewardsScreen() {
           />
         }
       >
+        {loaded && badges.length > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>BADGES</Text>
+            {badges.map((b) => (
+              <BadgeRow key={b.badge} badge={b} />
+            ))}
+            <Text style={styles.small}>
+              {BADGE_PRIORITY_TEXT} Counted over the last {badges[0].window_days} days; a badge is lost if the numbers
+              drop.
+            </Text>
+          </View>
+        ) : null}
+
         {loaded && targets.length > 0 ? (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>TARGET BONUS</Text>
@@ -183,6 +203,24 @@ export default function RewardsScreen() {
         )}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+function BadgeRow({ badge: b }) {
+  const meta = BADGES[b.badge] || { name: b.badge, icon: 'ribbon', color: colors.green };
+  return (
+    <View style={styles.badgeRow}>
+      <View style={[styles.badgeIcon, { backgroundColor: b.earned ? `${meta.color}1F` : colors.bg }]}>
+        <Ionicons name={b.earned ? meta.icon : `${meta.icon}-outline`} size={20} color={b.earned ? meta.color : colors.muted} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.listMain}>{meta.name}</Text>
+          <Text style={[styles.badgeState, b.earned && { color: meta.color }]}>{b.earned ? 'Earned' : 'Not yet'}</Text>
+        </View>
+        <Text style={styles.listSub}>{badgeProgressText(b)}</Text>
+      </View>
+    </View>
   );
 }
 
@@ -273,6 +311,9 @@ const styles = StyleSheet.create({
   listMain: { fontSize: 15, fontWeight: '700', color: colors.charcoal },
   listSub: { fontSize: 12, color: colors.muted, marginTop: 2 },
   good: { color: colors.green, fontWeight: '700' },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
+  badgeIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  badgeState: { fontSize: 12, fontWeight: '800', color: colors.muted },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   target: { gap: 6, paddingVertical: 4 },
   track: { height: 8, borderRadius: 4, backgroundColor: colors.bg, overflow: 'hidden' },
