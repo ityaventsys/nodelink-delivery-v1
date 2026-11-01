@@ -56,7 +56,13 @@ async function sendPing(coords) {
     const data = await pingLocation(coords.latitude, coords.longitude);
     const row = Array.isArray(data) ? data[0] : data;
     // null = network/auth failure: keep going, the next tick retries.
-    if (row?.action === 'auto_checked_out' || row?.action === 'not_checked_in') {
+    // dispatched (portal 0176): the rider is carrying a job and either rode
+    // off or ran out of time to take more. Quiet, like not_checked_in.
+    if (
+      row?.action === 'auto_checked_out' ||
+      row?.action === 'not_checked_in' ||
+      row?.action === 'dispatched'
+    ) {
       await handleServerCheckOut(row.action);
     }
     return row;
@@ -72,8 +78,8 @@ async function handleServerCheckOut(action) {
   await presenceStore.clear().catch(() => {});
   clearPresence();
 
-  // not_checked_in is usually expected (dispatched at pickup, or checked out
-  // elsewhere) — only a geofence exit is news to the rider.
+  // not_checked_in / dispatched are expected (out delivering, or checked out
+  // elsewhere) — only a geofence exit with nothing loaded is news.
   if (action !== 'auto_checked_out') return;
   checkOutListeners.forEach((fn) => fn({ nodeName }));
   if (AppState.currentState !== 'active') {

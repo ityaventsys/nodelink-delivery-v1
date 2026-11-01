@@ -358,7 +358,18 @@ export default function JobsScreen() {
             <JobCardSkeleton />
           </View>
         ) : openOrders.length === 0 ? (
-          activeJobs.length > 0 ? null : (
+          activeJobs.length > 0 ? (
+            // Carrying a Scheduled / Same-day job with room left: the server
+            // (portal 0176) also leaves out any job that could make one of
+            // the held deliveries late, so an empty list may mean that.
+            <View style={styles.instantNotice}>
+              <Ionicons name="time-outline" size={16} color={colors.blue} />
+              <Text style={styles.instantNoticeText}>
+                No jobs to add right now. New jobs only show here if they won't make the deliveries you're
+                carrying late.
+              </Text>
+            </View>
+          ) : (
             <Card variant="elevated">
               <JobsSearching
                 nodeName={currentNode.name}
