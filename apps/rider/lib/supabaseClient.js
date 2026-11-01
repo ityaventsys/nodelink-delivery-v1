@@ -1,22 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
-import * as SecureStore from 'expo-secure-store';
+import * as chunkedStore from './secureChunkedStore';
 
-const CHUNK_SIZE = 1800;
-
+// The auth session (JWTs + user) is well over SecureStore's 2048-byte limit,
+// so it goes through the chunked store.
 const ExpoSecureStoreAdapter = {
   getItem: async (key) => {
     try {
-      const countStr = await SecureStore.getItemAsync(`${key}_chunk_count`);
-      if (countStr) {
-        const count = parseInt(countStr, 10);
-        let joined = '';
-        for (let i = 0; i < count; i++) {
-          const piece = await SecureStore.getItemAsync(`${key}_chunk_${i}`);
-          if (piece) joined += piece;
-        }
-        return joined || null;
-      }
-      return await SecureStore.getItemAsync(key);
+      return await chunkedStore.getItem(key);
     } catch (err) {
       console.warn('[SecureStore] getItem error:', err?.message);
       return null;
@@ -24,45 +14,14 @@ const ExpoSecureStoreAdapter = {
   },
   setItem: async (key, value) => {
     try {
-      if (!value) {
-        await SecureStore.deleteItemAsync(key).catch(() => {});
-        return;
-      }
-      if (value.length <= CHUNK_SIZE) {
-        await SecureStore.setItemAsync(key, value);
-        // Clear any old chunks
-        const oldCount = await SecureStore.getItemAsync(`${key}_chunk_count`);
-        if (oldCount) {
-          const count = parseInt(oldCount, 10);
-          for (let i = 0; i < count; i++) {
-            await SecureStore.deleteItemAsync(`${key}_chunk_${i}`).catch(() => {});
-          }
-          await SecureStore.deleteItemAsync(`${key}_chunk_count`).catch(() => {});
-        }
-      } else {
-        const totalChunks = Math.ceil(value.length / CHUNK_SIZE);
-        await SecureStore.setItemAsync(`${key}_chunk_count`, String(totalChunks));
-        for (let i = 0; i < totalChunks; i++) {
-          const chunk = value.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-          await SecureStore.setItemAsync(`${key}_chunk_${i}`, chunk);
-        }
-        await SecureStore.deleteItemAsync(key).catch(() => {});
-      }
+      await chunkedStore.setItem(key, value);
     } catch (err) {
       console.warn('[SecureStore] setItem error:', err?.message);
     }
   },
   removeItem: async (key) => {
     try {
-      const countStr = await SecureStore.getItemAsync(`${key}_chunk_count`);
-      if (countStr) {
-        const count = parseInt(countStr, 10);
-        for (let i = 0; i < count; i++) {
-          await SecureStore.deleteItemAsync(`${key}_chunk_${i}`).catch(() => {});
-        }
-        await SecureStore.deleteItemAsync(`${key}_chunk_count`).catch(() => {});
-      }
-      await SecureStore.deleteItemAsync(key).catch(() => {});
+      await chunkedStore.removeItem(key);
     } catch (err) {
       console.warn('[SecureStore] removeItem error:', err?.message);
     }

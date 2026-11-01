@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient';
+import * as chunkedStore from './secureChunkedStore';
 import { setActiveOrder, removeJob, getState } from './riderState';
 import { ensureRiderSession, handleUnauthenticated } from './authSession';
 
@@ -84,8 +85,7 @@ export async function fetchHeldJobState(orderId) {
  */
 export async function recordDeclinedOrCancelledTrip(entry) {
   try {
-    const SecureStore = await import('expo-secure-store');
-    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    const raw = await chunkedStore.getItem(DECLINED_TRIPS_CACHE_KEY);
     const list = raw ? JSON.parse(raw) : [];
     const item = {
       id: entry.id || entry.order_id || `trip_${Date.now()}`,
@@ -100,7 +100,7 @@ export async function recordDeclinedOrCancelledTrip(entry) {
     const filtered = list.filter((x) => x.order_id !== entry.order_id);
     filtered.unshift(item);
     const capped = filtered.slice(0, 15);
-    await SecureStore.setItemAsync(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
+    await chunkedStore.setItem(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
     return capped;
   } catch (err) {
     console.warn('[Orders] Could not record declined trip:', err?.message);
@@ -109,7 +109,7 @@ export async function recordDeclinedOrCancelledTrip(entry) {
 }
 
 /**
- * Compacts an order object to fit safely below Android SecureStore's 2048-byte key limit.
+ * Compacts an order object for the local active-order cache.
  */
 export function compactOrderForCache(norm) {
   if (!norm) return null;
@@ -155,8 +155,7 @@ export function compactOrderForCache(norm) {
  */
 export async function getDeclinedAndCancelledTrips() {
   try {
-    const SecureStore = await import('expo-secure-store');
-    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    const raw = await chunkedStore.getItem(DECLINED_TRIPS_CACHE_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch (_) {
     return [];
@@ -600,11 +599,10 @@ export async function fetchActiveOrdersForRider(riderId) {
 
   const cacheList = async (list) => {
     try {
-      const SecureStore = await import('expo-secure-store');
       if (list.length === 0) {
-        await SecureStore.deleteItemAsync(ACTIVE_ORDERS_CACHE_KEY);
+        await chunkedStore.removeItem(ACTIVE_ORDERS_CACHE_KEY);
       } else {
-        await SecureStore.setItemAsync(
+        await chunkedStore.setItem(
           ACTIVE_ORDERS_CACHE_KEY,
           JSON.stringify(list.map(compactOrderForCache))
         );
@@ -645,8 +643,7 @@ export async function fetchActiveOrdersForRider(riderId) {
 
   // 3. Offline: cached list.
   try {
-    const SecureStore = await import('expo-secure-store');
-    const cached = await SecureStore.getItemAsync(ACTIVE_ORDERS_CACHE_KEY);
+    const cached = await chunkedStore.getItem(ACTIVE_ORDERS_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed)) return parsed.filter(isActiveJobStatus);
@@ -851,8 +848,7 @@ export async function startTrip(orderId) {
   setActiveOrder(norm);
 
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
+    await chunkedStore.setItem(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;
@@ -906,8 +902,7 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
   // Immediately drop just this job from rider state (others in the batch stay)
   removeJob(orderId);
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+    await chunkedStore.removeItem(ACTIVE_ORDER_CACHE_KEY);
   } catch (_) {}
 
   return true;
@@ -965,8 +960,7 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
   setActiveOrder(norm);
 
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
+    await chunkedStore.setItem(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;
@@ -1017,8 +1011,7 @@ export async function updateOrderStatus(orderId, nextStatus, meta) {
   if (nextStatus === 'delivered') {
     removeJob(orderId);
     try {
-      const SecureStore = await import('expo-secure-store');
-      await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+      await chunkedStore.removeItem(ACTIVE_ORDER_CACHE_KEY);
     } catch (_) {}
   } else {
     setActiveOrder(norm);

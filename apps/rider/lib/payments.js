@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import * as chunkedStore from './secureChunkedStore';
 import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from './supabaseClient';
 import { createSupportTicket } from './tickets';
@@ -377,7 +378,7 @@ export function formatTripTime(isoString) {
  */
 async function getCachedRemittances(riderId) {
   try {
-    const raw = await SecureStore.getItemAsync(REMITTANCES_CACHE_KEY);
+    const raw = await chunkedStore.getItem(REMITTANCES_CACHE_KEY);
     const cached = raw ? JSON.parse(raw) : null;
     return cached && cached.riderId === riderId && Array.isArray(cached.rows) ? cached.rows : [];
   } catch {
@@ -387,7 +388,7 @@ async function getCachedRemittances(riderId) {
 
 async function saveCachedRemittances(riderId, rows) {
   try {
-    await SecureStore.setItemAsync(REMITTANCES_CACHE_KEY, JSON.stringify({ riderId, rows }));
+    await chunkedStore.setItem(REMITTANCES_CACHE_KEY, JSON.stringify({ riderId, rows }));
   } catch (_) {}
 }
 
