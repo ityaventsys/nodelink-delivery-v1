@@ -632,15 +632,50 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   - **In-state long haul** (`long_haul` on the row): priced by
     `quote_long_haul_price` (portal 0084 §2), which the app doesn't call yet,
     so Dropoff shows `STANDARD_NOT_BOOKABLE_MESSAGE` instead of a price.
-  - **Another state** (`interstate`, portal 0158): `fetchInterstateQuote()`
-    with an optional first-mile collection (`draft.firstMile`), then
-    `app/(main)/confirm-interstate.js` → `create_interstate_order` with
-    `p_dims_source: 'manual'` (the origin host re-measures at intake later).
-    These orders have `matching_mode: 'host'` — no rider matching
-    (`isHostHandled()`, skipped in `lib/pendingOrders.js`) — and Track shows
-    `components/InterstateOrderCard.js` in the portal's §3 wording ("Drop at
-    <host> before <cut-off>", "Expected to leave …", "Expected in <state>
-    about …", or "<host> will call you" with no timetable).
+  - **Another state** (`interstate`, portal 0158; 0164–0175, see
+    `PORTAL_NOTE_interstate_standard.md`): `fetchInterstateQuote()` in
+    `lib/interstate.js`, then `app/(main)/confirm-interstate.js` →
+    `create_interstate_order` with `p_dims_source: 'manual'` (the origin host
+    re-measures at intake later).
+    - **Hosts:** a route joins one origin host to one destination host. The
+      quote picks the destination host nearest the drop-off ("Delivered by
+      <host>, <town>"), and the origin host nearest the sender: the
+      collection address with first mile, else the pickup node. So toggling
+      "Host collects from me" (`draft.firstMile`) is a new quote. An address
+      no host covers comes back unavailable with the server's own sentence;
+      show it as it is.
+    - **First mile (0164)** is priced like a Scheduled trip from the
+      collection address (the pickup point) to the origin host. The host's
+      position only comes back in a quote, so `fetchInterstateQuote()`
+      quotes, gets Google's drive address → host (`getRouteDuration`, cached
+      per route), and quotes again with `p_collect_distance_m` /
+      `p_collect_route_mins`. It returns that `drive`, and Confirm sends the
+      same values as `p_first_mile_distance_m` / `p_first_mile_route_mins`
+      (`firstMileDriveArgs()`); the server re-checks the price from them.
+      When the quote has `first_mile_unavailable_reason`, Dropoff hides the
+      option, shows the reason, and switches first mile off. With first
+      mile the bus is the first after `first_mile_due_at` ("Collected by …;
+      leaves …").
+    - **Payment:** cash to the sending host at drop-off, or to its driver at
+      collection ("Pay ₦X at <host>"). There is no card for interstate, so
+      Track hides `PaymentCard` and the cash-on-delivery banner.
+    - **Tracking:** orders have `matching_mode: 'host'`: no rider matching
+      (`isHostHandled()`, skipped in `lib/pendingOrders.js`). Status is
+      `created` → `in_transit` (loaded on the bus) → `delivered`, and never
+      `assigned` / `picked_up`. Track replaces the rider parts (the courier
+      card, live location polling, the trip stepper, the pickup photo and
+      Rate rider) with `components/InterstateOrderCard.js`. The card reads
+      `INTERSTATE_ORDER_COLUMNS` on its own every minute and shows the
+      hosts' steps: `host_received_at`, `host_loaded_at` (+ `host_bus_note`),
+      `host_arrived_at` and `host_delivered_at`.
+    - **Delivery PIN:** it is texted to the receiver only when the parcel
+      reaches the receiving host, and the receiver gives it to that host.
+    - **Delivery limit:** an interstate order is late after
+      `expected_arrival_at` + 2 days (`interstateDeliverBy()`).
+    - **Bookings made at a host (0169):** walk-in orders have
+      `pickup_node_id = NULL`, `booked_at_host_id` and `source = 'host'`, and
+      `pickup_label` is "<host name>, <host address>". Nothing on Track or in
+      the order list may assume a pickup node.
   The server marks Standard unavailable, with its own `reason`, while no
   NodeSend driver is active; the sheet shows that like any other closed
   option.

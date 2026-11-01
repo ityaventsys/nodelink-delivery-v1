@@ -10,9 +10,11 @@ import { cancelOrder } from '../../lib/orderCancel';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import {
+  destinationHostText,
   dimsArgs,
   dropByAt,
   fetchInterstateQuote,
+  firstMileDriveArgs,
   formatLagosDayTime,
   friendlyInterstateError,
 } from '../../lib/interstate';
@@ -58,19 +60,27 @@ export default function ConfirmInterstateScreen() {
     // Departures and rates move — re-quote and let the customer see a change
     // rather than charging a price they haven't seen. create_interstate_order
     // refuses a p_price_kobo that isn't the quote anyway.
-    const { quote: fresh, error: quoteError } = await fetchInterstateQuote(draft);
+    // The same Google drive goes to create_interstate_order, which re-checks
+    // the first-mile price from it (portal 0164).
+    const { quote: fresh, drive, error: quoteError } = await fetchInterstateQuote(draft);
     if (quoteError) {
       setCreating(false);
       setError(friendlyInterstateError(quoteError));
       return;
     }
-    if (fresh.price_kobo !== quote.price_kobo || fresh.next_departure_at !== quote.next_departure_at) {
+    if (
+      fresh.price_kobo !== quote.price_kobo ||
+      fresh.next_departure_at !== quote.next_departure_at ||
+      fresh.origin_host_name !== quote.origin_host_name
+    ) {
       patch({ quoteKobo: fresh.price_kobo, interstateQuote: fresh });
       setCreating(false);
       setError(
         fresh.price_kobo !== quote.price_kobo
           ? `The price is now ${naira(fresh.price_kobo)}. Check the new total and confirm again.`
-          : 'The next departure has changed. Check the new times and confirm again.'
+          : fresh.next_departure_at !== quote.next_departure_at
+            ? 'The next departure has changed. Check the new times and confirm again.'
+            : 'The sending host has changed. Check the details and confirm again.'
       );
       return;
     }
@@ -94,6 +104,7 @@ export default function ConfirmInterstateScreen() {
       p_package_type: draft.packageType,
       ...dims,
       p_first_mile: !!draft.firstMile,
+      ...firstMileDriveArgs(drive),
       // Typed on Dropoff; 'camera' once the measuring screen exists.
       p_dims_source: 'manual',
       // Where the host's driver collects — only with first mile (same state).
@@ -208,19 +219,25 @@ export default function ConfirmInterstateScreen() {
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>TIMES</Text>
-          {!draft.firstMile ? (
+          {draft.firstMile && quote.first_mile_due_at ? (
+            <Row icon="alarm-outline" label="Collected by" value={formatLagosDayTime(quote.first_mile_due_at)} strong />
+          ) : null}
+          {!draft.firstMile && quote.next_departure_at ? (
             <Row icon="alarm-outline" label="Drop it off by" value={formatLagosDayTime(dropByAt(quote))} strong />
           ) : null}
+          {!quote.next_departure_at ? (
+            <Row icon="call-outline" label="Bus time" value={`${quote.origin_host_name || 'The host'} will call you`} />
+          ) : null}
           {/* Expected, not promised: nobody scans the parcel onto the bus yet (portal 0159 note §3). */}
-          <Row icon="bus-outline" label="Expected to leave" value={formatLagosDayTime(quote.next_departure_at)} />
-          <Row icon="flag-outline" label="Expected to arrive" value={formatLagosDayTime(quote.expected_arrival_at)} />
+          {quote.next_departure_at ? (
+            <>
+              <Row icon="bus-outline" label="Expected to leave" value={formatLagosDayTime(quote.next_departure_at)} />
+              <Row icon="flag-outline" label="Expected to arrive" value={formatLagosDayTime(quote.expected_arrival_at)} />
+            </>
+          ) : null}
           {quote.carrier_name ? <Row icon="business-outline" label="Carrier" value={quote.carrier_name} /> : null}
-          {quote.destination_host_name ? (
-            <Row
-              icon="home-outline"
-              label="Destination host"
-              value={[quote.destination_host_name, quote.destination_host_city].filter(Boolean).join(', ')}
-            />
+          {destinationHostText(quote) ? (
+            <Row icon="home-outline" label="Delivered by" value={destinationHostText(quote)} />
           ) : null}
         </View>
 
@@ -281,10 +298,11 @@ export default function ConfirmInterstateScreen() {
           {youPayKobo != null ? (
             <Text style={styles.youPay}>You pay {naira(youPayKobo)} after your discount</Text>
           ) : null}
+          {/* Portal 0175 §4: cash to the sending host; card isn't open for interstate. */}
           <Text style={styles.payNote}>
             {draft.firstMile
-              ? 'Pay the host’s driver when they collect the parcel.'
-              : 'Pay the host when you hand over the parcel.'}
+              ? `Pay ${naira(youPayKobo ?? quote.price_kobo)} to ${quote.origin_host_name || 'the host'}’s driver when they collect it.`
+              : `Pay ${naira(youPayKobo ?? quote.price_kobo)} at ${quote.origin_host_name || 'the host'} when you drop it off.`}
           </Text>
         </View>
 

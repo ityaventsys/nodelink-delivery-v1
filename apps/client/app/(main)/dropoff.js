@@ -38,6 +38,7 @@ import {
 } from '../../lib/packageValue';
 import {
   canUseFirstMile,
+  destinationHostText,
   dimsArgs,
   dropByAt,
   fetchInterstateQuote,
@@ -178,6 +179,9 @@ export default function DropoffScreen() {
   // Standard asks for the size (portal 0157); interstate prices on it.
   const hasDims = packageDims(draft) != null;
   const firstMileAllowed = canUseFirstMile(draft);
+  // Portal 0164: the quote says when the host can't collect from this address
+  // (outside the origin state, or a drive over 120 minutes) — hide the option then.
+  const firstMileBlockedReason = draft.interstateQuote?.first_mile_unavailable_reason || null;
   // Strictly over, not >= — the backend cap is genuinely ">25kg" (25.0kg
   // exactly still prices fine per its worked fixtures, confirmed against the
   // 2026-09-13 doc §4). For BIKE, anything over 25kg requires switching to
@@ -400,6 +404,12 @@ export default function DropoffScreen() {
         if (error) {
           setQuoteError(friendlyInterstateError(error));
           patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
+          return;
+        }
+        // First mile was on but the host can't collect from here any more:
+        // switch it off, which quotes again for dropping at the host.
+        if (draft.firstMile && quote.first_mile_unavailable_reason) {
+          patch({ firstMile: false, quoteKobo: null, interstateQuote: quote });
           return;
         }
         patch({ quoteKobo: quote.price_kobo, quoteDetails: null, scheduledQuote: null, interstateQuote: quote });
@@ -825,28 +835,32 @@ export default function DropoffScreen() {
                   I’ll drop it at the host
                 </Text>
               </Pressable>
-              <Pressable
-                style={[
-                  styles.valuePill,
-                  draft.firstMile && styles.valuePillActive,
-                  !firstMileAllowed && styles.valuePillDisabled,
-                ]}
-                onPress={() => {
-                  if (!firstMileAllowed) {
-                    showToast('Set a pickup location first so the host knows where to collect.', { tone: 'error' });
-                    return;
-                  }
-                  patch({ firstMile: true });
-                }}
-              >
-                <Text style={[styles.valuePillText, draft.firstMile && styles.valuePillTextActive]}>
-                  Host collects from me
-                  {draft.interstateQuote?.first_mile_fee_kobo > 0
-                    ? ` (+${naira(draft.interstateQuote.first_mile_fee_kobo)})`
-                    : ''}
-                </Text>
-              </Pressable>
+              {!firstMileBlockedReason ? (
+                <Pressable
+                  style={[
+                    styles.valuePill,
+                    draft.firstMile && styles.valuePillActive,
+                    !firstMileAllowed && styles.valuePillDisabled,
+                  ]}
+                  onPress={() => {
+                    if (!firstMileAllowed) {
+                      showToast('Set a pickup location first so the host knows where to collect.', { tone: 'error' });
+                      return;
+                    }
+                    // Another origin host may serve the collection address: Dropoff quotes again.
+                    patch({ firstMile: true });
+                  }}
+                >
+                  <Text style={[styles.valuePillText, draft.firstMile && styles.valuePillTextActive]}>
+                    Host collects from me
+                    {draft.interstateQuote?.first_mile_fee_kobo > 0
+                      ? ` for ${naira(draft.interstateQuote.first_mile_fee_kobo)}`
+                      : ''}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
+            {firstMileBlockedReason ? <Text style={styles.hint}>{firstMileBlockedReason}</Text> : null}
           </>
         ) : null}
 
@@ -982,16 +996,29 @@ export default function DropoffScreen() {
                 <View style={styles.arrivalBox}>
                   <Ionicons name="bus-outline" size={15} color={colors.green} />
                   <Text style={styles.estimateArrival}>
-                    Expected to leave {formatLagosDayTime(draft.interstateQuote.next_departure_at)}, arrive about{' '}
-                    {formatLagosDayTime(draft.interstateQuote.expected_arrival_at)}
+                    {!draft.interstateQuote.next_departure_at
+                      ? `${draft.interstateQuote.origin_host_name || 'The host'} will call you with the bus time`
+                      : draft.firstMile && draft.interstateQuote.first_mile_due_at
+                        ? // Portal 0164: with first mile the bus is the first one after the collection.
+                          `Collected by ${formatLagosDayTime(draft.interstateQuote.first_mile_due_at)}; leaves ${formatLagosDayTime(
+                            draft.interstateQuote.next_departure_at
+                          )}, arrives about ${formatLagosDayTime(draft.interstateQuote.expected_arrival_at)}`
+                        : `Expected to leave ${formatLagosDayTime(
+                            draft.interstateQuote.next_departure_at
+                          )}, arrive about ${formatLagosDayTime(draft.interstateQuote.expected_arrival_at)}`}
                   </Text>
                 </View>
                 <Text style={styles.estimateNote}>
                   {draft.firstMile
                     ? 'The host’s driver collects it from your pickup point. '
-                    : `Drop it at ${draft.interstateQuote.origin_host_name || 'the host'} by ${formatLagosDayTime(
-                        dropByAt(draft.interstateQuote)
-                      )}. `}
+                    : draft.interstateQuote.next_departure_at
+                      ? `Drop it at ${draft.interstateQuote.origin_host_name || 'the host'} by ${formatLagosDayTime(
+                          dropByAt(draft.interstateQuote)
+                        )}. `
+                      : `Drop it at ${draft.interstateQuote.origin_host_name || 'the host'}. `}
+                  {destinationHostText(draft.interstateQuote)
+                    ? `Delivered by ${destinationHostText(draft.interstateQuote)}. `
+                    : ''}
                   Price is re-checked upon confirmation.
                 </Text>
               </>

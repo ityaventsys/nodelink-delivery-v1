@@ -515,8 +515,10 @@ export default function TrackOrderScreen() {
     // Also while an accepted rider is on the way to the pickup: the rider app
     // broadcasts on every held job's channel from acceptance (order_rider_location
     // itself only answers from pickup, so that leg is broadcast-only).
+    // Never for interstate: no rider, and in_transit there means on the bus.
     const trackable =
       selected &&
+      !isHostHandled(selected) &&
       (['picked_up', 'in_transit'].includes(selected.status) ||
         (selected.status === 'assigned' && !!selected.accepted_by_rider_at));
     if (!trackable) {
@@ -698,9 +700,12 @@ export default function TrackOrderScreen() {
   const confirmingOrder =
     !!selected && selected.status === 'created' && isAwaitingConfirmation(selected);
 
-  // Interstate order (portal 0158): hosts and a carrier, never a rider.
+  // Interstate order (portal 0158): hosts and a bus, never a rider. Shown
+  // when delivered too, for the hosts' steps; not once cancelled.
   const hostOrder =
-    !!selected && isHostHandled(selected) && !TERMINAL_ORDER_STATUSES.includes(selected.status);
+    !!selected &&
+    isHostHandled(selected) &&
+    (selected.status === 'delivered' || !TERMINAL_ORDER_STATUSES.includes(selected.status));
 
   // Automatic order with no rider yet — show the live search card.
   const findingRider =
@@ -949,7 +954,7 @@ export default function TrackOrderScreen() {
               />
               <Marker
                 coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
-                title="Service Node (Pickup)"
+                title={isHostHandled(selected) ? 'Pickup' : 'Service Node (Pickup)'}
                 description={selected.pickup_label}
                 image={require('../../assets/pins/node.png')}
                 anchor={{ x: 0.5, y: 0.5 }}
@@ -1225,7 +1230,8 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
-        {selected?.payment_method === 'cash' && !isTerminal && !isReturning ? (
+        {/* Interstate: paid to the sending host, said on InterstateOrderCard. */}
+        {selected?.payment_method === 'cash' && !isTerminal && !isReturning && !isHostHandled(selected) ? (
           <View style={styles.codBanner}>
             <View style={styles.codIconWrap}>
               <Ionicons name="cash-outline" size={18} color="#B45309" />
@@ -1249,7 +1255,8 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {/* Card or cash, the Pay button, and refund status (portal 0096) */}
-        {selected && !isReturning && status !== 'returned' ? (
+        {/* No card payment for interstate (portal 0175 §4). */}
+        {selected && !isReturning && status !== 'returned' && !isHostHandled(selected) ? (
           <PaymentCard
             order={selected}
             autoPay={payParam === '1' && selected.id === initialOrderId}
@@ -1660,7 +1667,8 @@ export default function TrackOrderScreen() {
             </View>
 
             {/* Pickup verification photo — proof the package was collected. */}
-            {photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status) ? (
+            {/* Not on interstate: no rider takes a pickup photo. */}
+            {photoPath || (['picked_up', 'in_transit', 'delivered'].includes(status) && !isHostHandled(selected)) ? (
               <View style={styles.detailsSection}>
                 <View style={styles.photoHeader}>
                   <View style={styles.photoIconBadge}>
@@ -1706,7 +1714,9 @@ export default function TrackOrderScreen() {
           </ViewShot>
         ) : null}
 
-        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
+        {selected && status === 'delivered' && !isHostHandled(selected) ? (
+          <RateRiderPrompt orderId={selected.id} />
+        ) : null}
 
         {selected && isTerminal ? (
           <View style={styles.terminalCard}>
@@ -1716,7 +1726,8 @@ export default function TrackOrderScreen() {
               <Text style={styles.terminalReason}>{selected.status_reason}</Text>
             ) : null}
           </View>
-        ) : selected ? (
+        ) : selected && !isHostHandled(selected) ? (
+          // Interstate shows the hosts' steps on InterstateOrderCard instead.
           <View style={styles.timelineCard}>
             <View style={styles.timelineHeader}>
               <Text style={styles.timelineTitle}>TRIP PROGRESS</Text>
