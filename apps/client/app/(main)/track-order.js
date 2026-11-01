@@ -45,6 +45,7 @@ import { cashToPayKobo, orderDiscountKobo } from '../../lib/rewards';
 import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
+import PhotoViewer from '../../components/PhotoViewer';
 import ReasonModal from '../../components/ReasonModal';
 import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
@@ -746,6 +747,10 @@ export default function TrackOrderScreen() {
   const [reportingRiderId, setReportingRiderId] = useState(null); // order id
   const [pickupPhotoUrl, setPickupPhotoUrl] = useState(null);
   const [loadingPhoto, setLoadingPhoto] = useState(false);
+  // The image itself, after the URL is signed: 'loading' | 'loaded' | 'error'.
+  const [photoImageState, setPhotoImageState] = useState('loading');
+  const [photoAttempt, setPhotoAttempt] = useState(0);
+  const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
 
   useEffect(() => {
     if (!selected?.id || !selected?.assigned_rider_id) {
@@ -768,6 +773,7 @@ export default function TrackOrderScreen() {
     null;
 
   useEffect(() => {
+    setPhotoImageState('loading');
     if (!photoPath) {
       setPickupPhotoUrl(null);
       return;
@@ -778,24 +784,31 @@ export default function TrackOrderScreen() {
     }
     let cancelled = false;
     setLoadingPhoto(true);
+    setPickupPhotoUrl(null);
     supabase.storage
       .from('pickup-photos')
       .createSignedUrl(photoPath, 3600)
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (cancelled) return;
         setLoadingPhoto(false);
         if (data?.signedUrl) {
           setPickupPhotoUrl(data.signedUrl);
+        } else {
+          console.warn('[TrackOrder] pickup photo signed URL failed:', error?.message);
+          setPhotoImageState('error');
         }
       })
-      .catch(() => {
-        if (!cancelled) setLoadingPhoto(false);
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('[TrackOrder] pickup photo signed URL failed:', err?.message);
+        setLoadingPhoto(false);
+        setPhotoImageState('error');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [photoPath]);
+  }, [photoPath, photoAttempt]);
 
   // Customer self-cancel (customer_cancel_order, rules from portal 0094) —
   // offered until the rider starts the trip. Once a rider has accepted, or
@@ -1692,14 +1705,50 @@ export default function TrackOrderScreen() {
                     <ActivityIndicator size="small" color={colors.green} />
                     <Text style={styles.photoLoadingText}>Loading verified photo…</Text>
                   </View>
+                ) : photoImageState === 'error' ? (
+                  <Pressable
+                    style={styles.photoErrorBox}
+                    onPress={() => setPhotoAttempt((n) => n + 1)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading the pickup photo"
+                  >
+                    <Ionicons name="refresh" size={18} color={colors.charcoal} />
+                    <Text style={styles.photoErrorText}>Couldn't load the photo. Tap to retry.</Text>
+                  </Pressable>
                 ) : pickupPhotoUrl ? (
-                  <View style={styles.photoFrame}>
+                  <Pressable
+                    style={styles.photoFrame}
+                    onPress={() => setPhotoViewerOpen(true)}
+                    disabled={photoImageState !== 'loaded'}
+                    accessibilityRole="imagebutton"
+                    accessibilityLabel="Open the pickup photo"
+                  >
                     <Image
+                      // A new key per attempt makes a retry really re-request it.
+                      key={`${pickupPhotoUrl}#${photoAttempt}`}
                       source={{ uri: pickupPhotoUrl }}
                       style={styles.photoImage}
                       resizeMode="cover"
+                      // Phone photos are ~2000x4000; decode at the frame's
+                      // size, not full resolution, for the thumbnail.
+                      resizeMethod="resize"
+                      onLoad={() => setPhotoImageState('loaded')}
+                      onError={(e) => {
+                        console.warn('[TrackOrder] pickup photo failed to load:', e?.nativeEvent?.error);
+                        setPhotoImageState('error');
+                      }}
                     />
-                  </View>
+                    {photoImageState === 'loading' ? (
+                      <View style={styles.photoOverlay} pointerEvents="none">
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      </View>
+                    ) : (
+                      <View style={styles.photoZoomBadge} pointerEvents="none">
+                        <Ionicons name="expand" size={14} color="#FFFFFF" />
+                        <Text style={styles.photoZoomText}>Tap to view</Text>
+                      </View>
+                    )}
+                  </Pressable>
                 ) : (
                   <View style={styles.photoFallbackBox}>
                     <Ionicons name="shield-checkmark" size={20} color={colors.green} />
@@ -1713,6 +1762,13 @@ export default function TrackOrderScreen() {
           </View>
           </ViewShot>
         ) : null}
+
+        <PhotoViewer
+          visible={photoViewerOpen && !!pickupPhotoUrl}
+          uri={pickupPhotoUrl}
+          title="Pickup photo"
+          onClose={() => setPhotoViewerOpen(false)}
+        />
 
         {selected && status === 'delivered' && !isHostHandled(selected) ? (
           <RateRiderPrompt orderId={selected.id} />
@@ -1744,9 +1800,19 @@ export default function TrackOrderScreen() {
               {['assigned', 'picked_up', 'in_transit', 'delivered'].map((stepKey, idx, arr) => {
                 const stepOrder = ['created', 'assigned', 'picked_up', 'in_transit', 'delivered'];
                 const stepIdx = stepOrder.indexOf(stepKey);
-                const isDelivered = status === 'delivered';
-                const done = isDelivered ? true : currentIndex > stepIdx;
-                const isCurrent = !isDelivered && currentIndex === stepIdx;
+                // Same rule as the rider's OrderStepper: a step is ticked as
+                // soon as the order reaches it, and the dot sits on the next
+                // one. (It used to put the dot on the reached step, so a
+                // picked-up order showed "Picked Up" unticked here while the
+                // rider's app had it ticked.)
+                // `assigned` without accepted_by_rider_at is only an offer
+                // the rider hasn't taken, so it counts as still `created`.
+                // While no rider has accepted, nothing is ticked or marked
+                // next — the finding-a-rider card says what's happening.
+                const reached =
+                  status === 'assigned' && !selected?.accepted_by_rider_at ? 0 : currentIndex;
+                const done = reached >= stepIdx;
+                const isCurrent = reached >= 1 && reached + 1 === stepIdx;
                 const isLast = idx === arr.length - 1;
                 const labels = {
                   assigned: 'Accepted',
@@ -1783,7 +1849,7 @@ export default function TrackOrderScreen() {
                     </View>
                     {!isLast && (
                       <View
-                        style={[styles.stepperLine, (done || isCurrent) && styles.stepperLineDone]}
+                        style={[styles.stepperLine, done && styles.stepperLineDone]}
                       />
                     )}
                   </View>
@@ -2434,6 +2500,44 @@ const styles = StyleSheet.create({
   photoImage: {
     width: '100%',
     height: '100%',
+  },
+  photoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoZoomBadge: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: 'rgba(15,23,42,0.7)',
+  },
+  photoZoomText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  photoErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    backgroundColor: '#F8FAFC',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  photoErrorText: {
+    flex: 1,
+    fontSize: 12,
+    color: colors.charcoal,
+    fontWeight: '500',
   },
   photoFallbackBox: {
     flexDirection: 'row',
