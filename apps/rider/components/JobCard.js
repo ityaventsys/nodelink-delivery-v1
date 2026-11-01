@@ -7,6 +7,7 @@ import { Button } from './Button';
 import { formatKobo, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
 import { formatOrderRef, formatTripLine } from '../lib/orders';
+import { formatLagosDateTime } from '../lib/discipline';
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -168,7 +169,7 @@ export function JobCard({
         <View style={styles.scheduledDeadlineBanner}>
           <Ionicons name="alarm-outline" size={13} color="#7C3AED" />
           <Text style={styles.scheduledDeadlineText}>
-            Deliver by {formatDeadlineTime(order.rbt_latest_arrival_at)} (Lagos Time)
+            Deliver by {formatLagosDateTime(order.rbt_latest_arrival_at)} (Lagos Time)
           </Text>
         </View>
       ) : null}
