@@ -27,6 +27,7 @@ import {
 import { setActiveOrder, setActiveJobs, removeJob, getState, MAX_RIDER_BATCH_JOBS } from '../lib/riderState';
 import { session } from '../lib/session';
 import { showBlockedIfDisciplined } from '../lib/disciplineNav';
+import { formatLagosDateTime } from '../lib/discipline';
 import {
   subscribeToAssignedOrders,
   startOrderAlertRinger,
@@ -528,7 +529,7 @@ export function OrderAlertModal() {
             <View style={styles.deadlineNotice}>
               <Ionicons name="alarm-outline" size={14} color="#7C3AED" />
               <Text style={styles.deadlineNoticeText}>
-                Promised Arrival: Deliver by {formatDeadlineTime(assignedOrder.rbt_latest_arrival_at)} (Lagos Time)
+                Promised Arrival: Deliver by {formatLagosDateTime(assignedOrder.rbt_latest_arrival_at)} (Lagos Time)
               </Text>
             </View>
           ) : null}
