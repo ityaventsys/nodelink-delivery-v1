@@ -77,6 +77,15 @@ export default function VerifyOtpScreen() {
     }
   }
 
+  // Typed the wrong number and the code will never arrive: back to sign-up,
+  // which still holds what they typed. If this screen is somehow the first
+  // in the stack, replace it with sign-up instead.
+  function changeNumber() {
+    if (verifying) return;
+    if (router.canGoBack()) router.back();
+    else router.replace('/(auth)/sign-up');
+  }
+
   async function handleResend() {
     if (cooldown > 0 || resending) return;
     setResending(true);
@@ -96,6 +105,16 @@ export default function VerifyOtpScreen() {
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoider style={styles.flex} scrollRef={scrollRef}>
         <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <Pressable
+            onPress={changeNumber}
+            hitSlop={10}
+            style={styles.backBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Back to change phone number"
+          >
+            <Ionicons name="chevron-back" size={20} color={colors.charcoal} />
+          </Pressable>
+
           <View style={styles.badge}>
             <Ionicons name="shield-checkmark" size={14} color={colors.green} />
             <Text style={styles.kicker}>SECURE VERIFICATION</Text>
@@ -105,6 +124,15 @@ export default function VerifyOtpScreen() {
           <Text style={styles.sub}>
             We texted a code to <Text style={styles.phoneText}>{phone}</Text>
           </Text>
+          <Pressable
+            onPress={changeNumber}
+            hitSlop={8}
+            style={styles.changeNumberBtn}
+            accessibilityRole="button"
+          >
+            <Ionicons name="create-outline" size={15} color={colors.green} />
+            <Text style={styles.changeNumberText}>Wrong number? Change it</Text>
+          </Pressable>
 
           <View style={styles.card}>
             <PinField
@@ -178,7 +206,27 @@ const styles = StyleSheet.create({
   },
   kicker: { color: colors.green, fontWeight: '800', letterSpacing: 0.6, fontSize: 11 },
   title: { color: colors.charcoal, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
-  sub: { color: colors.muted, fontSize: 14, marginTop: 8, marginBottom: 24, lineHeight: 20 },
+  sub: { color: colors.muted, fontSize: 14, marginTop: 8, lineHeight: 20 },
+  backBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  changeNumberBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    paddingVertical: 6,
+    marginTop: 4,
+    marginBottom: 18,
+  },
+  changeNumberText: { color: colors.green, fontSize: 13, fontWeight: '700' },
   phoneText: { color: colors.charcoal, fontWeight: '700' },
   card: {
     backgroundColor: colors.surface,
