@@ -96,6 +96,8 @@ export default function ConfirmPriceScreen() {
   }, [paymentMethod, payTotalKobo]);
 
   const isNodesend = draft.vehicleType === 'NODESEND';
+  // NodeSend (and Standard, always NodeSend) is a van or car driver, not a rider.
+  const courier = isNodesend || draft.deliveryOption === 'STANDARD' ? 'driver' : 'rider';
   // Dropoff's one route lookup (pickup → drop-off). Time in traffic when the
   // lookup had it, else the plain drive time; null when the lookup failed.
   const tripKm =
@@ -237,10 +239,10 @@ export default function ConfirmPriceScreen() {
       customerPhone = client?.phone ?? null;
     }
 
-    // Standard's optional item photo (portal 0177), uploaded just before the
-    // booking. Other speeds never send one: the server refuses it.
+    // The optional item photo, uploaded just before the booking. Any delivery
+    // option since portal 0179 (0177 allowed Standard only).
     let bookingPhotoPath = null;
-    if (draft.deliveryOption === 'STANDARD' && draft.bookingPhotoUri) {
+    if (draft.bookingPhotoUri) {
       try {
         const uploaded = await uploadBookingPhoto(draft);
         bookingPhotoPath = uploaded.path;
@@ -503,7 +505,7 @@ export default function ConfirmPriceScreen() {
               <Ionicons name="information-circle-outline" size={16} color="#B45309" />
               <Text style={styles.estimateNoteText}>
                 We couldn't measure the road route, so this price is an estimate. Adding an extra for
-                the rider makes it more likely your order is accepted quickly.
+                the {courier} makes it more likely your order is accepted quickly.
               </Text>
             </View>
           ) : null}
@@ -525,9 +527,9 @@ export default function ConfirmPriceScreen() {
           
         </View>
 
-        {/* Extra for the rider — optional, all of it goes to the rider */}
+        {/* Extra for the rider/driver — optional, all of it goes to them */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>ADD EXTRA FOR THE RIDER (OPTIONAL)</Text>
+          <Text style={styles.cardTitle}>ADD EXTRA FOR THE {courier.toUpperCase()} (OPTIONAL)</Text>
           <View style={styles.chipRow}>
             {EXTRA_QUICK_PICKS_KOBO.map((kobo) => {
               const active = extraKobo === kobo && !extraText;
@@ -564,26 +566,26 @@ export default function ConfirmPriceScreen() {
             </Text>
           ) : (
             <Text style={styles.extraHelp}>
-              The rider gets all of it. It can help your order get picked up faster.
+              The {courier} gets all of it. It can help your order get picked up faster.
             </Text>
           )}
         </View>
 
         {/* Matching mode — automatic (default) or the customer picks a rider */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>RIDER</Text>
+          <Text style={styles.cardTitle}>{courier.toUpperCase()}</Text>
           {[
             {
               key: 'auto',
               icon: 'flash-outline',
-              title: 'Match me with a rider automatically',
-              sub: 'We offer your order to the best available rider.',
+              title: `Match me with a ${courier} automatically`,
+              sub: `We offer your order to the best available ${courier}.`,
             },
             {
               key: 'manual',
               icon: 'people-outline',
-              title: "I'll choose my rider",
-              sub: 'After you confirm, pick from the riders at the pickup point.',
+              title: `I'll choose my ${courier}`,
+              sub: `After you confirm, pick from the ${courier}s at the pickup point.`,
             },
           ].map((opt) => {
             const active = matchingMode === opt.key;
@@ -617,14 +619,14 @@ export default function ConfirmPriceScreen() {
               key: 'cash',
               icon: 'cash-outline',
               title: 'Cash on delivery',
-              sub: 'The receiver pays the rider in cash when the package arrives.',
+              sub: `The receiver pays the ${courier} in cash when the package arrives.`,
             },
             // Hidden while card payments are switched off (portal 0120).
             cardEnabled && {
               key: 'online',
               icon: 'card-outline',
               title: 'Pay by card now',
-              sub: 'You pay in the app after confirming. The rider can only pick up once it is paid.',
+              sub: `You pay in the app after confirming. The ${courier} can only pick up once it is paid.`,
             },
           ].filter(Boolean).map((opt) => {
             const active = paymentMethod === opt.key;
@@ -724,6 +726,10 @@ function askKeepWithoutDiscount(reason, fullKobo) {
 }
 
 function friendlyError(error) {
+  // Portal 0179: NodeSend can't be priced until its prices are set.
+  if (error?.hint === 'nodesend_prices_not_set') {
+    return 'NodeSend prices aren’t set yet, so NodeSend can’t be booked for now. Go back and choose Bike.';
+  }
   const msg = error?.message ?? '';
   const extraCap = msg.match(/the extra can be at most (₦[\d,]+)/i);
   if (extraCap) {
@@ -733,7 +739,7 @@ function friendlyError(error) {
     return 'Enter the extra as a whole naira amount.';
   }
   if (/matching_mode must be auto or manual/i.test(msg)) {
-    return 'Choose how to find your rider and try again.';
+    return 'Choose how to find your courier and try again.';
   }
   if (OVER_WEIGHT_ERROR_RE.test(msg)) {
     return 'This package is too heavy or bulky for automated pricing.';

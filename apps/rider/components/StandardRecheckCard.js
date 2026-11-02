@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, radius } from '../lib/theme';
 import { Button } from './Button';
 import { Field } from './Field';
-import PhotoViewer from './PhotoViewer';
+import { BookingPhotoThumb } from './BookingPhotoThumb';
 import {
-  bookingPhotoUrl,
   fetchRecheckState,
   formatKoboNaira,
   onSizeExtraSettled,
@@ -33,9 +32,6 @@ const kg = (v) => (v == null ? '—' : `${Number(v).toLocaleString('en-NG', { ma
 export function StandardRecheckCard({ order, onChange }) {
   const orderId = order?.id;
   const [recheck, setRecheck] = useState(null);
-  const [photoUrl, setPhotoUrl] = useState(null);
-  const [photoState, setPhotoState] = useState('loading'); // loading | loaded | error | none
-  const [viewerOpen, setViewerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [showSize, setShowSize] = useState(false);
   const [weight, setWeight] = useState('');
@@ -70,23 +66,6 @@ export function StandardRecheckCard({ order, onChange }) {
   }, [status, load]);
 
   const photoPath = recheck?.booking_photo_path ?? order?.booking_photo_path ?? null;
-  useEffect(() => {
-    let cancelled = false;
-    if (!photoPath) {
-      setPhotoUrl(null);
-      setPhotoState('none');
-      return undefined;
-    }
-    setPhotoState('loading');
-    bookingPhotoUrl(photoPath).then((url) => {
-      if (cancelled) return;
-      setPhotoUrl(url);
-      if (!url) setPhotoState('error');
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [photoPath]);
 
   const bookedKg = recheck?.chargeable_kg ?? recheck?.package_weight_kg ?? order?.package_weight_kg;
   const weighed = status != null;
@@ -144,43 +123,7 @@ export function StandardRecheckCard({ order, onChange }) {
       </View>
 
       <View style={styles.bookedRow}>
-        {photoPath ? (
-          <Pressable
-            onPress={() => setViewerOpen(true)}
-            disabled={photoState !== 'loaded'}
-            style={styles.photoBox}
-            accessibilityRole="imagebutton"
-            accessibilityLabel="Open the sender's photo"
-          >
-            {photoUrl ? (
-              <Image
-                source={{ uri: photoUrl }}
-                style={styles.photo}
-                resizeMode="cover"
-                resizeMethod="resize"
-                onLoad={() => setPhotoState('loaded')}
-                onError={() => setPhotoState('error')}
-              />
-            ) : null}
-            {photoState === 'loading' ? (
-              <View style={styles.photoOverlay}>
-                <ActivityIndicator color="#FFFFFF" size="small" />
-              </View>
-            ) : photoState === 'error' ? (
-              <View style={styles.photoOverlay}>
-                <Ionicons name="image-outline" size={18} color="#CBD5E1" />
-              </View>
-            ) : (
-              <View style={styles.zoomBadge}>
-                <Ionicons name="expand" size={11} color="#FFFFFF" />
-              </View>
-            )}
-          </Pressable>
-        ) : (
-          <View style={[styles.photoBox, styles.noPhoto]}>
-            <Ionicons name="image-outline" size={18} color={colors.muted} />
-          </View>
-        )}
+        <BookingPhotoThumb path={photoPath} />
         <View style={{ flex: 1 }}>
           <Text style={styles.bookedLabel}>Sender entered</Text>
           <Text style={styles.bookedValue}>{kg(bookedKg)}</Text>
@@ -267,13 +210,6 @@ export function StandardRecheckCard({ order, onChange }) {
           ) : null}
         </View>
       )}
-
-      <PhotoViewer
-        visible={viewerOpen && !!photoUrl}
-        uri={photoUrl}
-        title="Sender's photo"
-        onClose={() => setViewerOpen(false)}
-      />
     </View>
   );
 }
@@ -300,24 +236,6 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   title: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5, color: colors.charcoal },
   bookedRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  photoBox: {
-    width: 72,
-    height: 72,
-    borderRadius: radius.sm,
-    overflow: 'hidden',
-    backgroundColor: '#0F172A',
-  },
-  noPhoto: { backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' },
-  photo: { width: '100%', height: '100%' },
-  photoOverlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
-  zoomBadge: {
-    position: 'absolute',
-    right: 4,
-    bottom: 4,
-    padding: 3,
-    borderRadius: 6,
-    backgroundColor: 'rgba(15,23,42,0.7)',
-  },
   bookedLabel: { fontSize: 11, color: colors.muted, fontWeight: '600' },
   bookedValue: { fontSize: 18, color: colors.charcoal, fontWeight: '800' },
   bookedHint: { fontSize: 11, color: colors.muted, marginTop: 2 },

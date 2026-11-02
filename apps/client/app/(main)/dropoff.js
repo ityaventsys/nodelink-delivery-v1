@@ -127,6 +127,11 @@ function friendlyFlatRateQuoteError(error) {
   return msg || 'Could not get a price. Try again.';
 }
 
+// Portal 0179: every NodeSend quote refuses until NodeSend prices are set
+// (it used to come back at the bike price). Bike is unaffected.
+const NODESEND_UNPRICED_MESSAGE = 'NodeSend prices aren’t set yet, so NodeSend can’t be booked for now.';
+const isNodeSendUnpriced = (error) => error?.hint === 'nodesend_prices_not_set';
+
 const STANDARD_NOT_BOOKABLE_MESSAGE =
   'Long-distance Standard delivery can’t be booked in the app yet. Choose another speed.';
 
@@ -142,6 +147,7 @@ export default function DropoffScreen() {
   const [placesError, setPlacesError] = useState(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState(null);
+  const [nodeSendUnpriced, setNodeSendUnpriced] = useState(false);
   // quote_delivery_options() in flight — quotes wait for it, since it can
   // force NodeSend or rule the chosen option out for this route.
   const [checkingRoute, setCheckingRoute] = useState(false);
@@ -356,6 +362,7 @@ export default function DropoffScreen() {
   useEffect(() => {
     if (quoteDebounceRef.current) clearTimeout(quoteDebounceRef.current);
     setQuoteError(null);
+    setNodeSendUnpriced(false);
 
     // overCargoLimit: don't even attempt a quote that the server will
     // reject — handleWeightBlur() is the actual redirect, this just avoids
@@ -425,7 +432,12 @@ export default function DropoffScreen() {
         setQuoting(false);
 
         if (error) {
+          if (isNodeSendUnpriced(error)) {
+          setNodeSendUnpriced(true);
+          setQuoteError(NODESEND_UNPRICED_MESSAGE);
+        } else {
           setQuoteError(friendlyFlatRateQuoteError(error));
+        }
           patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
           return;
         }
@@ -451,7 +463,12 @@ export default function DropoffScreen() {
         setQuoting(false);
 
         if (error) {
+          if (isNodeSendUnpriced(error)) {
+          setNodeSendUnpriced(true);
+          setQuoteError(NODESEND_UNPRICED_MESSAGE);
+        } else {
           setQuoteError(friendlyScheduledQuoteError(error, draft.routeOptions?.SAME_DAY?.available ?? true));
+        }
           patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
           return;
         }
@@ -470,7 +487,12 @@ export default function DropoffScreen() {
 
       const details = Array.isArray(data) ? data[0] : data;
       if (error || details?.price_kobo == null) {
-        setQuoteError(friendlyQuoteError(error ?? { message: '' }));
+        if (isNodeSendUnpriced(error)) {
+          setNodeSendUnpriced(true);
+          setQuoteError(NODESEND_UNPRICED_MESSAGE);
+        } else {
+          setQuoteError(friendlyQuoteError(error ?? { message: '' }));
+        }
         patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
         return;
       }
@@ -589,7 +611,7 @@ export default function DropoffScreen() {
   function validationMessage() {
     if (!draft.nodeId) return 'Choose a pickup point first.';
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
-    if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
+    if (needsDropoffDetail) return 'Add a street, house number or landmark so the courier can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
     if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
     if (underNodeSendLimit) return `NodeSend is strictly for cargo over ${CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to Bike delivery.`;
@@ -638,9 +660,9 @@ export default function DropoffScreen() {
         <Text style={styles.hint}>
           {isReceive
             ? addressWasPrefilled
-              ? 'Where should the rider bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
-              : 'Where should the rider bring your package?'
-            : 'Search for a street, house or landmark — a whole area (like "Maitama") isn’t enough for a rider to find you'}
+              ? 'Where should the courier bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
+              : 'Where should the courier bring your package?'
+            : 'Search for a street, house or landmark — a whole area (like "Maitama") isn’t enough for a courier to find you'}
         </Text>
 
         <Field
@@ -685,7 +707,7 @@ export default function DropoffScreen() {
               <Text style={styles.areaWarningTitle}>That’s a whole area, not an address</Text>
             </View>
             <Text style={styles.areaWarningBody}>
-              The rider would only be taken to the middle of the area. Add the street, house number or a
+              The courier would only be taken to the middle of the area. Add the street, house number or a
               nearby landmark — or search again and pick a more specific result.
             </Text>
             <Field
@@ -765,6 +787,22 @@ export default function DropoffScreen() {
           </Pressable>
         </View>
 
+        {nodeSendUnpriced && isNodeSend ? (
+          <View style={styles.nodeSendUnpricedBox}>
+            <Ionicons name="alert-circle" size={16} color={colors.orange} />
+            <Text style={styles.nodeSendUnpricedText}>
+              {NODESEND_UNPRICED_MESSAGE}{' '}
+              {isStandard
+                ? 'Standard goes by van only, so choose Instant, Scheduled or Same-day by Bike.'
+                : nodeSendRequired
+                  ? 'This trip is too long for a bike. Try again later.'
+                  : hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG
+                    ? `Bike takes up to ${CARGO_WEIGHT_THRESHOLD_KG} kg.`
+                    : 'Tap Switch to send it by Bike.'}
+            </Text>
+          </View>
+        ) : null}
+
         {nodeSendRequired && isNodeSend && !isStandard ? (
           <Text style={styles.hint}>
             Long-distance trip (about {formatRbtDuration(routeRow.route_mins)} by road) — only NodeSend can
@@ -793,45 +831,47 @@ export default function DropoffScreen() {
           </Text>
         ) : null}
 
-        {isStandard ? (
-          <>
-            <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
-            {draft.bookingPhotoUri ? (
-              <View style={styles.bookingPhotoRow}>
-                <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
-                    <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
-                    <Text style={styles.bookingPhotoActionText}>Retake</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
-                    hitSlop={6}
-                    style={styles.bookingPhotoAction}
-                  >
-                    <Ionicons name="trash-outline" size={15} color={colors.orange} />
-                    <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.valueRow}>
-                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
-                  <Text style={styles.valuePillText}>Take a photo</Text>
+        {/* Optional item photo, every option since portal 0179 (0177: Standard only). */}
+        <>
+          <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
+          {draft.bookingPhotoUri ? (
+            <View style={styles.bookingPhotoRow}>
+              <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
+              <View style={{ flex: 1, gap: 6 }}>
+                <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
+                  <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
+                  <Text style={styles.bookingPhotoActionText}>Retake</Text>
                 </Pressable>
-                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
-                  <Text style={styles.valuePillText}>Choose from gallery</Text>
+                <Pressable
+                  onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
+                  hitSlop={6}
+                  style={styles.bookingPhotoAction}
+                >
+                  <Ionicons name="trash-outline" size={15} color={colors.orange} />
+                  <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
                 </Pressable>
               </View>
-            )}
-            <Text style={styles.hint}>
-              {standardInterstate
-                ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
-                : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '}
-              If it's 20% or more over the weight you entered, you pay the difference before it moves.
-            </Text>
-          </>
-        ) : null}
+            </View>
+          ) : (
+            <View style={styles.valueRow}>
+              <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
+                <Text style={styles.valuePillText}>Take a photo</Text>
+              </Pressable>
+              <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
+                <Text style={styles.valuePillText}>Choose from gallery</Text>
+              </Pressable>
+            </View>
+          )}
+          <Text style={styles.hint}>
+            {!isStandard
+              ? 'It helps your courier know what to expect.'
+              : `${
+                  standardInterstate
+                    ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
+                    : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '
+                }If it's 20% or more over the weight you entered, you pay the difference before it moves.`}
+          </Text>
+        </>
 
         {standardInterstate ? (
           <>
@@ -1049,7 +1089,7 @@ export default function DropoffScreen() {
                   </Text>
                 </View>
                 <Text style={styles.estimateNote}>
-                  Price is frozen for the promised window — won't change if the rider finishes early.
+                  Price is frozen for the promised window — won't change if the courier finishes early.
                 </Text>
               </>
             ) : promiseTextFor(draft.deliveryOption) ? (
@@ -1728,6 +1768,16 @@ const styles = StyleSheet.create({
     borderColor: '#BFDBFE',
     flexShrink: 0,
   },
+  nodeSendUnpricedBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 10,
+    marginTop: 8,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(255, 107, 0, 0.08)',
+  },
+  nodeSendUnpricedText: { flex: 1, color: colors.charcoal, fontSize: 13, fontWeight: '600', lineHeight: 18 },
   missingBox: {
     flexDirection: 'row',
     alignItems: 'flex-start',

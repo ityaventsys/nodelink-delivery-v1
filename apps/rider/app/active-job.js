@@ -88,6 +88,7 @@ import { CancelTripSheet } from '../components/CancelTripSheet';
 import { fetchActiveNodes } from '../lib/nodes';
 import KeyboardAvoider from '../components/KeyboardAvoider';
 import { StandardRecheckCard } from '../components/StandardRecheckCard';
+import { BookingPhotoPill } from '../components/BookingPhotoThumb';
 import { isInStateStandard, recheckBlockReason } from '../lib/standardRecheck';
 import {
   DECLINE_GROUPS,
@@ -1825,6 +1826,15 @@ export default function ActiveJobScreen() {
                 {order.package_weight_kg ? ` • ${order.package_weight_kg}kg` : ''}
               </Text>
             </View>
+
+            {/* The sender's booking photo: any in-state order (portal 0179). */}
+            {order.booking_photo_path && order.interstate !== true ? (
+              <BookingPhotoPill
+                path={order.booking_photo_path}
+                style={styles.packagePhotoPill}
+                textStyle={styles.packagePhotoPillText}
+              />
+            ) : null}
 
             {order.package_photo_url ? (
               <Pressable
