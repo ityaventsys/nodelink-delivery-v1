@@ -793,45 +793,47 @@ export default function DropoffScreen() {
           </Text>
         ) : null}
 
-        {isStandard ? (
-          <>
-            <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
-            {draft.bookingPhotoUri ? (
-              <View style={styles.bookingPhotoRow}>
-                <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
-                    <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
-                    <Text style={styles.bookingPhotoActionText}>Retake</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
-                    hitSlop={6}
-                    style={styles.bookingPhotoAction}
-                  >
-                    <Ionicons name="trash-outline" size={15} color={colors.orange} />
-                    <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.valueRow}>
-                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
-                  <Text style={styles.valuePillText}>Take a photo</Text>
+        {/* Optional item photo, every option since portal 0179 (0177: Standard only). */}
+        <>
+          <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
+          {draft.bookingPhotoUri ? (
+            <View style={styles.bookingPhotoRow}>
+              <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
+              <View style={{ flex: 1, gap: 6 }}>
+                <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
+                  <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
+                  <Text style={styles.bookingPhotoActionText}>Retake</Text>
                 </Pressable>
-                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
-                  <Text style={styles.valuePillText}>Choose from gallery</Text>
+                <Pressable
+                  onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
+                  hitSlop={6}
+                  style={styles.bookingPhotoAction}
+                >
+                  <Ionicons name="trash-outline" size={15} color={colors.orange} />
+                  <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
                 </Pressable>
               </View>
-            )}
-            <Text style={styles.hint}>
-              {standardInterstate
-                ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
-                : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '}
-              If it's 20% or more over the weight you entered, you pay the difference before it moves.
-            </Text>
-          </>
-        ) : null}
+            </View>
+          ) : (
+            <View style={styles.valueRow}>
+              <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
+                <Text style={styles.valuePillText}>Take a photo</Text>
+              </Pressable>
+              <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
+                <Text style={styles.valuePillText}>Choose from gallery</Text>
+              </Pressable>
+            </View>
+          )}
+          <Text style={styles.hint}>
+            {!isStandard
+              ? 'It helps your rider know what to expect.'
+              : `${
+                  standardInterstate
+                    ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
+                    : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '
+                }If it's 20% or more over the weight you entered, you pay the difference before it moves.`}
+          </Text>
+        </>
 
         {standardInterstate ? (
           <>

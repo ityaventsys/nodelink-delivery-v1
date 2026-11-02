@@ -237,10 +237,10 @@ export default function ConfirmPriceScreen() {
       customerPhone = client?.phone ?? null;
     }
 
-    // Standard's optional item photo (portal 0177), uploaded just before the
-    // booking. Other speeds never send one: the server refuses it.
+    // The optional item photo, uploaded just before the booking. Any delivery
+    // option since portal 0179 (0177 allowed Standard only).
     let bookingPhotoPath = null;
-    if (draft.deliveryOption === 'STANDARD' && draft.bookingPhotoUri) {
+    if (draft.bookingPhotoUri) {
       try {
         const uploaded = await uploadBookingPhoto(draft);
         bookingPhotoPath = uploaded.path;
