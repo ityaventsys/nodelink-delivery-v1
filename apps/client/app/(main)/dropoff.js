@@ -581,6 +581,7 @@ export default function DropoffScreen() {
   );
 
   function validationMessage() {
+    if (!draft.nodeId) return 'Choose a pickup point first.';
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
@@ -590,6 +591,10 @@ export default function DropoffScreen() {
     if (!draft.packageType) return 'Select a package type.';
     if (!isReceiverPhoneValid) {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
+    }
+    if (!isDeclaredValueValid) {
+      const limit = formatNaira(DECLARED_VALUE_THRESHOLD_NAIRA);
+      return `Enter what the package is worth (over ${limit}), or pick "Under ${limit}".`;
     }
     if (!selectedOption?.enabled) return 'This delivery option isn’t available yet — choose another.';
     if (routeRow && !routeRow.available) return routeRow.reason || 'This delivery speed isn’t available for this trip.';
@@ -1053,6 +1058,15 @@ export default function DropoffScreen() {
                 Price is re-checked upon confirmation.
               </Text>
             )}
+          </View>
+        ) : null}
+
+        {/* The button is disabled until everything is filled in, and a
+            disabled button can't explain itself, so say what's missing. */}
+        {!canProceed && !quoting && !checkingRoute && validationMessage() ? (
+          <View style={styles.missingBox} accessibilityLiveRegion="polite">
+            <Ionicons name="information-circle" size={16} color={colors.orange} />
+            <Text style={styles.missingText}>{validationMessage()}</Text>
           </View>
         ) : null}
 
@@ -1699,6 +1713,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BFDBFE',
     flexShrink: 0,
+  },
+  missingBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 12,
+    marginBottom: 10,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(255, 107, 0, 0.08)',
+  },
+  missingText: {
+    flex: 1,
+    color: colors.charcoal,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
   },
   changeFleetText: {
     color: colors.blue,
