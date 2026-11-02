@@ -226,6 +226,37 @@ Preview (`eas build --profile preview`) is later. No Metro, no skip-OTP buttons 
 
 ---
 
+## App updates: minimum version and Play in-app updates
+
+Three layers, from lightest to strongest:
+
+- **OTA (`eas update`):** JS-only fixes, applied silently on the next launch.
+  An OTA reaches only installs whose runtime matches, and the runtime is the
+  app version (`runtimeVersion.policy: appVersion`). Main is on 1.1.0, so
+  1.0.0 installs only get OTAs published from a 1.0.0 branch, for example
+  `hotfix/rider-1.0.0-remit-account`.
+- **Optional store update** (`lib/storeUpdate.js`, `expo-in-app-updates`,
+  Play Core): when Play has a newer version, the app shows Google's own
+  update UI, at launch and when the app returns to the foreground, at most
+  once a day per version once dismissed.
+  - The client uses the **flexible** flow: it downloads in the background,
+    then the library installs it and restarts the app.
+  - The rider app uses the **immediate** flow, and only while the rider holds
+    no jobs, so a restart never lands mid-delivery.
+  - It works only on installs from Play. In dev builds, preview APKs and
+    sideloads every call fails, which is treated as "no update".
+  - The module is `require`d lazily, so an older dev client without its
+    native side doesn't crash.
+- **Required update** (portal 0101, `app_min_version(p_app)` →
+  `lib/appVersion.js`, `components/UpdateRequiredGate.js`): below the
+  portal's `app_versions.min_version` the app shows a blocking "Update
+  required" screen. "Update now" starts Play's immediate update, else opens
+  the store page. A rider holding a job is never blocked; the check runs
+  again later. Raise `min_version` on the portal, with the new version
+  already live on Play, before shipping a server change that old builds
+  can't handle. `latest_version` exists on the table but the apps don't use
+  it; Play decides when the optional update is offered.
+
 ## Brand and assets
 
 Official colours (`packages/shared/src/theme.js`) and typography, confirmed against `NodeLink_Brand_Guideline.pdf` (repo root — the actual source of truth; this table is just a copy for quick reference):
