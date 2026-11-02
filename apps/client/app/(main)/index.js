@@ -99,7 +99,7 @@ export default function HomeScreen() {
             </View>
             <View style={styles.flex}>
               <Text style={styles.secondaryTitle}>Receive a package</Text>
-              <Text style={styles.secondarySub}>Have a rider bring it from a service node</Text>
+              <Text style={styles.secondarySub}>Have a courier bring it from a service node</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
           </Pressable>
@@ -116,7 +116,7 @@ export default function HomeScreen() {
                 <Text style={styles.secondaryTitle}>Track an order</Text>
                 <StatusPill label="LIVE" variant="blue" pulse size="sm" />
               </View>
-              <Text style={styles.secondarySub}>Real-time GPS status and rider location</Text>
+              <Text style={styles.secondarySub}>Real-time GPS status and courier location</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.subtle} />
           </Pressable>

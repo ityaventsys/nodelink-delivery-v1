@@ -9,6 +9,7 @@ import * as Haptics from 'expo-haptics';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import StatusPill from '../../components/StatusPill';
+import { courierCounts, courierIcon, courierPillLabel } from '../../lib/courierCount';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import PickupLabelModal from '../../components/PickupLabelModal';
 import { useOrderDraft } from '../../lib/orderDraft';
@@ -40,14 +41,6 @@ const MAX_FRAMED_NODE_DISTANCE_M = 30000;
 // planet. Drawing/framing only — the geofence check is server-side.
 const MAX_DRAWN_RADIUS_M = 50000;
 
-function ridersLabel(count) {
-  if (count == null) return null;
-  if (count <= 0) return 'No riders currently at this node';
-  if (count === 1) return '1 rider waiting for packages';
-  if (count >= 10) return '10+ riders waiting for packages';
-  return `${count} riders waiting for packages`;
-}
-
 export default function PickupScreen() {
   const router = useRouter();
   const { draft, patch } = useOrderDraft();
@@ -55,7 +48,7 @@ export default function PickupScreen() {
   const [mapReady, setMapReady] = useState(false);
   const [pin, setPin] = useState(null);
   const [node, setNode] = useState(null); // last nearby_service_node() result, for drawing the circle
-  const [riderCount, setRiderCount] = useState(null);
+  const [couriers, setCouriers] = useState(null); // node row with rider/bike/nodesend counts
   const [locating, setLocating] = useState(false);
   const [checkingNode, setCheckingNode] = useState(false);
   const [optionSheetOpen, setOptionSheetOpen] = useState(false);
@@ -127,7 +120,7 @@ export default function PickupScreen() {
         const label = (await labelPromise) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
         setError('Could not check service nodes. Check your connection and try again.');
         setNode(null);
-        setRiderCount(null);
+        setCouriers(null);
         patch({ pickupLabel: label, pickupLat: latitude, pickupLng: longitude, nodeId: null, nodeName: null, nodeLat: null, nodeLng: null });
         return;
       }
@@ -172,7 +165,7 @@ export default function PickupScreen() {
       const hasGeofence = found && found.latitude != null && found.longitude != null;
       const inside = hasGeofence && found.within_geofence;
 
-      setRiderCount(hasGeofence ? found.rider_count : null);
+      setCouriers(hasGeofence ? found : null);
 
       if (inside) {
         patch({
@@ -485,12 +478,18 @@ export default function PickupScreen() {
                   />
                 ) : null}
 
-                {nodeHasGeofence && riderCount != null ? (
+                {nodeHasGeofence && courierPillLabel(couriers) ? (
                   <StatusPill
-                    label={ridersLabel(riderCount)}
-                    variant={riderCount > 0 ? 'green' : 'muted'}
-                    pulse={riderCount > 0}
-                    icon={<Ionicons name="bicycle" size={13} color={riderCount > 0 ? '#16A34A' : '#64748B'} />}
+                    label={courierPillLabel(couriers)}
+                    variant={courierCounts(couriers).total > 0 ? 'green' : 'muted'}
+                    pulse={courierCounts(couriers).total > 0}
+                    icon={
+                      <Ionicons
+                        name={courierIcon(couriers)}
+                        size={13}
+                        color={courierCounts(couriers).total > 0 ? '#16A34A' : '#64748B'}
+                      />
+                    }
                   />
                 ) : null}
 

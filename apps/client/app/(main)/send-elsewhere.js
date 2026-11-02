@@ -10,6 +10,7 @@ import Field from '../../components/Field';
 import Button from '../../components/Button';
 import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
+import { courierBadgeLabel, courierCounts } from '../../lib/courierCount';
 import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import NodeRequestButton from '../../components/NodeRequestButton';
@@ -50,17 +51,11 @@ async function nearestServedState() {
   }
 }
 
-function ridersBadgeText(count) {
-  if (count == null) return null;
-  if (count <= 0) return 'No active riders';
-  return `${count} rider${count === 1 ? '' : 's'} on duty`;
-}
-
 const COPY = {
   send: {
     title: 'Send from elsewhere',
-    hint: 'Pick the service node where the package is located, and who the rider should meet.',
-    contactHint: 'Who should the rider ask for at the pickup node?',
+    hint: 'Pick the service node where the package is located, and who the courier should meet.',
+    contactHint: 'Who should the courier ask for at the pickup node?',
   },
   receive: {
     title: 'Receive a package',
@@ -209,6 +204,8 @@ export default function SendElsewhereScreen() {
       lat: found.latitude,
       lng: found.longitude,
       rider_count: found.rider_count,
+      bike_count: found.bike_count,
+      nodesend_count: found.nodesend_count,
     };
     setNodes((current) => [node, ...current.filter((n) => n.id !== node.id)]);
     handleNodeSelect(node, { lat: latitude, lng: longitude, label });
@@ -325,7 +322,7 @@ export default function SendElsewhereScreen() {
               <View style={styles.addressFound}>
                 <Ionicons name="checkmark-circle" size={16} color={colors.green} />
                 <Text style={styles.addressFoundText} numberOfLines={3}>
-                  {addressResult.label} is inside {addressResult.nodeName}. A rider checked in there will pick it up.
+                  {addressResult.label} is inside {addressResult.nodeName}. A courier checked in there will pick it up.
                 </Text>
               </View>
             ) : addressResult ? (
@@ -369,7 +366,7 @@ export default function SendElsewhereScreen() {
               <View style={styles.nodeList}>
                 {nodes.map((node) => {
                   const isSelected = selectedNodeId === node.id;
-                  const hasRiders = node.rider_count > 0;
+                  const hasRiders = courierCounts(node).total > 0;
                   return (
                     <Pressable
                       key={node.id}
@@ -395,7 +392,7 @@ export default function SendElsewhereScreen() {
                           ) : null}
                           <View style={styles.badgeRow}>
                             <StatusPill
-                              label={ridersBadgeText(node.rider_count) || (hasRiders ? 'Riders online' : 'No riders')}
+                              label={courierBadgeLabel(node) || 'No couriers on duty'}
                               variant={hasRiders ? 'green' : 'muted'}
                               pulse={hasRiders}
                               size="sm"

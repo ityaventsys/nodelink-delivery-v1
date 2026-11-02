@@ -611,7 +611,7 @@ export default function DropoffScreen() {
   function validationMessage() {
     if (!draft.nodeId) return 'Choose a pickup point first.';
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
-    if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
+    if (needsDropoffDetail) return 'Add a street, house number or landmark so the courier can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
     if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
     if (underNodeSendLimit) return `NodeSend is strictly for cargo over ${CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to Bike delivery.`;
@@ -660,9 +660,9 @@ export default function DropoffScreen() {
         <Text style={styles.hint}>
           {isReceive
             ? addressWasPrefilled
-              ? 'Where should the rider bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
-              : 'Where should the rider bring your package?'
-            : 'Search for a street, house or landmark — a whole area (like "Maitama") isn’t enough for a rider to find you'}
+              ? 'Where should the courier bring your package? Pre-filled from your saved address — edit if you want it elsewhere.'
+              : 'Where should the courier bring your package?'
+            : 'Search for a street, house or landmark — a whole area (like "Maitama") isn’t enough for a courier to find you'}
         </Text>
 
         <Field
@@ -707,7 +707,7 @@ export default function DropoffScreen() {
               <Text style={styles.areaWarningTitle}>That’s a whole area, not an address</Text>
             </View>
             <Text style={styles.areaWarningBody}>
-              The rider would only be taken to the middle of the area. Add the street, house number or a
+              The courier would only be taken to the middle of the area. Add the street, house number or a
               nearby landmark — or search again and pick a more specific result.
             </Text>
             <Field
@@ -864,7 +864,7 @@ export default function DropoffScreen() {
           )}
           <Text style={styles.hint}>
             {!isStandard
-              ? 'It helps your rider know what to expect.'
+              ? 'It helps your courier know what to expect.'
               : `${
                   standardInterstate
                     ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
@@ -1089,7 +1089,7 @@ export default function DropoffScreen() {
                   </Text>
                 </View>
                 <Text style={styles.estimateNote}>
-                  Price is frozen for the promised window — won't change if the rider finishes early.
+                  Price is frozen for the promised window — won't change if the courier finishes early.
                 </Text>
               </>
             ) : promiseTextFor(draft.deliveryOption) ? (
