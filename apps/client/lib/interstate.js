@@ -3,7 +3,9 @@
 // create_order: it's priced by quote_standard_interstate() and booked with
 // create_interstate_order(). There's no rider — the order goes by a carrier
 // from the origin host (matching_mode 'host') and is never offered to riders.
-// Price is on chargeable kg = max(weight, L×W×H÷5000), so the size is required.
+// Price is on chargeable kg. Since portal 0177 the customer gives only the
+// weight (no size), so chargeable kg = the entered kg; the origin host
+// re-weighs on arrival and charges the difference at +20% or more.
 //
 // First mile (0164): "Host collects from me" is priced like a Scheduled trip
 // from the sender's collection address (the pickup point) to the origin host,
@@ -27,14 +29,15 @@ export function packageDims(draft) {
   return { l, w, h };
 }
 
-/** The p_length_cm / p_width_cm / p_height_cm trio — nulls when no size. */
+/**
+ * The p_length_cm / p_width_cm / p_height_cm trio for Standard. Always nulls
+ * since portal 0177: the customer no longer gives a size (the server prices
+ * on the weight, and the host or van driver re-weighs). Kept as the one place
+ * that decides, so every quote and create sends the same thing.
+ */
+// eslint-disable-next-line no-unused-vars
 export function dimsArgs(draft) {
-  const dims = packageDims(draft);
-  return {
-    p_length_cm: dims?.l ?? null,
-    p_width_cm: dims?.w ?? null,
-    p_height_cm: dims?.h ?? null,
-  };
+  return { p_length_cm: null, p_width_cm: null, p_height_cm: null };
 }
 
 /** First mile needs the sender's collection address: the pickup point. */

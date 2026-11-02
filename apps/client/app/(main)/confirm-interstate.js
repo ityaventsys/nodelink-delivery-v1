@@ -19,6 +19,7 @@ import {
   friendlyInterstateError,
 } from '../../lib/interstate';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
+import { BookingPhotoError, bookingPhotoErrorText, uploadBookingPhoto } from '../../lib/bookingPhoto';
 
 function naira(kobo) {
   if (kobo == null) return '₦ —';
@@ -93,6 +94,20 @@ export default function ConfirmInterstateScreen() {
       customerPhone = client?.phone ?? null;
     }
 
+    // Optional item photo for the host (portal 0177), uploaded just before booking.
+    let bookingPhotoPath = null;
+    if (draft.bookingPhotoUri) {
+      try {
+        const uploaded = await uploadBookingPhoto(draft);
+        bookingPhotoPath = uploaded.path;
+        patch({ bookingPhotoPath: uploaded.path, bookingPhotoUploadedAt: uploaded.uploadedAt });
+      } catch (err) {
+        setCreating(false);
+        setError(err instanceof BookingPhotoError ? err.message : 'Could not upload the photo. Try again.');
+        return;
+      }
+    }
+
     const { data, error: rpcError } = await supabase.rpc('create_interstate_order', {
       p_pickup_node_id: draft.nodeId,
       p_dropoff_label: dropoffLabel(draft),
@@ -105,14 +120,14 @@ export default function ConfirmInterstateScreen() {
       ...dims,
       p_first_mile: !!draft.firstMile,
       ...firstMileDriveArgs(drive),
-      // Typed on Dropoff; 'camera' once the measuring screen exists.
-      p_dims_source: 'manual',
+      // Portal 0177: the customer gives no size; the host measures on arrival.
+      p_dims_source: 'none',
       // Where the host's driver collects — only with first mile (same state).
       p_pickup_label: draft.firstMile ? draft.pickupLabel || null : null,
       p_pickup_lat: draft.firstMile ? draft.pickupLat : null,
       p_pickup_lng: draft.firstMile ? draft.pickupLng : null,
       p_package_description: draft.packageDescription || null,
-      p_package_photo_url: null,
+      p_package_photo_url: bookingPhotoPath,
       p_customer_phone: customerPhone,
       p_sender_name: draft.senderName || null,
       p_sender_phone: draft.senderName ? draft.senderPhone || null : null,
@@ -122,7 +137,8 @@ export default function ConfirmInterstateScreen() {
     // `creating` stays on until the screen leaves (see confirm-price.js).
     if (rpcError) {
       setCreating(false);
-      setError(friendlyInterstateError(rpcError));
+      if (rpcError.hint === 'photo_invalid') patch({ bookingPhotoPath: null, bookingPhotoUploadedAt: null });
+      setError(bookingPhotoErrorText(rpcError) || friendlyInterstateError(rpcError));
       return;
     }
     const order = Array.isArray(data) ? data[0] : data;
@@ -280,7 +296,7 @@ export default function ConfirmInterstateScreen() {
         <View style={styles.card}>
           <Text style={styles.cardTitle}>PACKAGE</Text>
           <Text style={styles.meta}>
-            {draft.packageWeightKg} kg · {dims.p_length_cm} × {dims.p_width_cm} × {dims.p_height_cm} cm
+            {draft.packageWeightKg} kg{draft.bookingPhotoUri ? ' · photo added' : ''}
             {quote.chargeable_kg != null ? ` · charged as ${quote.chargeable_kg} kg` : ''}
           </Text>
           {draft.packageDescription ? <Text style={styles.meta}>{draft.packageDescription}</Text> : null}

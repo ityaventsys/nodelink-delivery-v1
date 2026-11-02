@@ -46,6 +46,7 @@ import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
 import PhotoViewer from '../../components/PhotoViewer';
+import SizeExtraCard from '../../components/SizeExtraCard';
 import ReasonModal from '../../components/ReasonModal';
 import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
@@ -766,11 +767,9 @@ export default function TrackOrderScreen() {
     };
   }, [selected?.id, selected?.assigned_rider_id]);
 
-  const photoPath =
-    selected?.package_pickup_photo_path ||
-    selected?.pickup_photo_path ||
-    selected?.package_photo_url ||
-    null;
+  // The rider's pickup photo only. package_photo_url is never shown as one:
+  // a customer's own booking photo (portal 0177) is not proof of pickup.
+  const photoPath = selected?.package_pickup_photo_path || selected?.pickup_photo_path || null;
 
   useEffect(() => {
     setPhotoImageState('loading');
@@ -1227,6 +1226,16 @@ export default function TrackOrderScreen() {
 
         {/* The rider reported being paid short on this cash delivery (portal 0108) */}
         {selected ? <CashShortfallPanel order={selected} /> : null}
+
+        {/* Standard re-weighed at 20%+ over: accept / pay the extra (portal 0177) */}
+        {selected ? (
+          <SizeExtraCard
+            order={selected}
+            onUpdated={(fields) =>
+              setOrders((prev) => prev.map((o) => (o.id === selected.id ? { ...o, ...fields } : o)))
+            }
+          />
+        ) : null}
 
         {riderAtPickup ? (
           <View style={styles.arrivedBanner}>

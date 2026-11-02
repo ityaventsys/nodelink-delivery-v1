@@ -22,5 +22,8 @@ export const ORDER_COLUMNS =
   'rider_arrived_at, return_status, return_settlement, reorder_of_order_id, customer_paid_at, ' +
   'cash_received_at, cash_received_from, source, awaiting_confirmation_at, confirmed_at, ' +
   // Discounts (portal 0152, 0159): credit, code, coupon, and the cash left to pay.
-  'credit_applied_kobo, promo_code, promo_discount_kobo, coupon_id, coupon_discount_kobo, amount_to_collect_kobo';
+  'credit_applied_kobo, promo_code, promo_discount_kobo, coupon_id, coupon_discount_kobo, amount_to_collect_kobo, ' +
+  // Standard re-weigh (portal 0177). booking_photo_path is left out on
+  // purpose: the customer can't open the photo after booking.
+  'size_extra_status, size_extra_kobo, size_extra_paid_via, verified_weight_kg, verified_chargeable_kg, recheck_by';
 

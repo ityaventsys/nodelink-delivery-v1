@@ -22,6 +22,7 @@ import {
   routeMinsFromSeconds,
 } from '../../lib/routeDuration';
 import { dimsArgs } from '../../lib/interstate';
+import { BookingPhotoError, bookingPhotoErrorText, uploadBookingPhoto } from '../../lib/bookingPhoto';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -236,6 +237,21 @@ export default function ConfirmPriceScreen() {
       customerPhone = client?.phone ?? null;
     }
 
+    // Standard's optional item photo (portal 0177), uploaded just before the
+    // booking. Other speeds never send one: the server refuses it.
+    let bookingPhotoPath = null;
+    if (draft.deliveryOption === 'STANDARD' && draft.bookingPhotoUri) {
+      try {
+        const uploaded = await uploadBookingPhoto(draft);
+        bookingPhotoPath = uploaded.path;
+        patch({ bookingPhotoPath: uploaded.path, bookingPhotoUploadedAt: uploaded.uploadedAt });
+      } catch (err) {
+        setCreating(false);
+        setError(err instanceof BookingPhotoError ? err.message : 'Could not upload the photo. Try again.');
+        return;
+      }
+    }
+
     const { data, error: rpcError } = await supabase.rpc('create_order', {
       p_pickup_node_id: draft.nodeId,
       p_pickup_label: draft.pickupLabel,
@@ -254,7 +270,7 @@ export default function ConfirmPriceScreen() {
       p_package_weight_kg: weightKg,
       p_package_type: draft.packageType,
       p_package_description: draft.packageDescription || null,
-      p_package_photo_url: null,
+      p_package_photo_url: bookingPhotoPath,
       p_customer_phone: customerPhone,
       ...sizeArgs,
       p_vehicle_type: vehicleType,
@@ -289,7 +305,9 @@ export default function ConfirmPriceScreen() {
     // would place another one.
     if (rpcError) {
       setCreating(false);
-      setError(friendlyError(rpcError));
+      // A refused photo is re-taken, not re-sent: forget the upload.
+      if (rpcError.hint === 'photo_invalid') patch({ bookingPhotoPath: null, bookingPhotoUploadedAt: null });
+      setError(bookingPhotoErrorText(rpcError) || friendlyError(rpcError));
       setManualQuoteBlocked(OVER_WEIGHT_ERROR_RE.test(rpcError.message ?? ''));
       return;
     }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator, Modal } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator, Modal, Image } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { looksLikePhoneNumber } from '@nodelink/shared';
@@ -21,6 +21,7 @@ import {
   quoteRouteOrigin,
 } from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
+import { BookingPhotoError, chooseBookingPhoto } from '../../lib/bookingPhoto';
 import {
   DELIVERY_OPTIONS,
   CARGO_WEIGHT_THRESHOLD_KG,
@@ -44,7 +45,6 @@ import {
   fetchInterstateQuote,
   formatLagosDayTime,
   friendlyInterstateError,
-  packageDims,
 } from '../../lib/interstate';
 
 const DEBOUNCE_MS = 350;
@@ -176,8 +176,8 @@ export default function DropoffScreen() {
   // Portal 0158: Standard to another state can't be booked with create_order
   // — it has its own quote and booking (lib/interstate.js, confirm-interstate.js).
   const standardInterstate = isStandard && !!routeRow?.interstate;
-  // Standard asks for the size (portal 0157); interstate prices on it.
-  const hasDims = packageDims(draft) != null;
+  // Portal 0177: Standard is booked on weight alone (plus an optional
+  // photo); the host or the van driver re-weighs it.
   const firstMileAllowed = canUseFirstMile(draft);
   // Portal 0164: the quote says when the host can't collect from this address
   // (outside the origin state, or a drive over 120 minutes) — hide the option then.
@@ -370,7 +370,6 @@ export default function DropoffScreen() {
       !hasDropoffPoint ||
       !hasValidWeight ||
       overBikeLimit ||
-      (isStandard && !hasDims) ||
       checkingRoute ||
       (nodeSendRequired && !isNodeSend)
     ) {
@@ -491,9 +490,6 @@ export default function DropoffScreen() {
     draft.deliveryOption,
     draft.vehicleType,
     weightNum,
-    draft.packageLengthCm,
-    draft.packageWidthCm,
-    draft.packageHeightCm,
     draft.firstMile,
     hasDropoffPoint,
     hasValidWeight,
@@ -569,7 +565,6 @@ export default function DropoffScreen() {
     hasDropoffPoint &&
     !needsDropoffDetail &&
     hasValidWeight &&
-    (!isStandard || hasDims) &&
     !overBikeLimit &&
     !underNodeSendLimit &&
     draft.packageType &&
@@ -580,12 +575,22 @@ export default function DropoffScreen() {
     !checkingRoute
   );
 
+  async function pickBookingPhoto(camera) {
+    try {
+      const photo = await chooseBookingPhoto({ camera });
+      if (photo) patch({ bookingPhotoUri: photo.uri, bookingPhotoPath: null, bookingPhotoUploadedAt: null });
+    } catch (err) {
+      showToast(err instanceof BookingPhotoError ? err.message : 'Could not get that photo. Try again.', {
+        tone: 'error',
+      });
+    }
+  }
+
   function validationMessage() {
     if (!draft.nodeId) return 'Choose a pickup point first.';
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
-    if (isStandard && !hasDims) return 'Enter the package size: length, width and height in cm.';
     if (overBikeLimit) return `Packages over ${CARGO_WEIGHT_THRESHOLD_KG}kg must use NodeSend.`;
     if (underNodeSendLimit) return `NodeSend is strictly for cargo over ${CARGO_WEIGHT_THRESHOLD_KG}kg. Switch to Bike delivery.`;
     if (!draft.packageType) return 'Select a package type.';
@@ -790,33 +795,40 @@ export default function DropoffScreen() {
 
         {isStandard ? (
           <>
-            <Text style={styles.chipsLabel}>Package size (cm)</Text>
-            <View style={styles.sizeRow}>
-              <Field
-                placeholder="Length"
-                keyboardType="decimal-pad"
-                value={draft.packageLengthCm}
-                onChangeText={(packageLengthCm) => patch({ packageLengthCm })}
-                style={styles.sizeField}
-              />
-              <Field
-                placeholder="Width"
-                keyboardType="decimal-pad"
-                value={draft.packageWidthCm}
-                onChangeText={(packageWidthCm) => patch({ packageWidthCm })}
-                style={styles.sizeField}
-              />
-              <Field
-                placeholder="Height"
-                keyboardType="decimal-pad"
-                value={draft.packageHeightCm}
-                onChangeText={(packageHeightCm) => patch({ packageHeightCm })}
-                style={styles.sizeField}
-              />
-            </View>
+            <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
+            {draft.bookingPhotoUri ? (
+              <View style={styles.bookingPhotoRow}>
+                <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
+                    <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
+                    <Text style={styles.bookingPhotoActionText}>Retake</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
+                    hitSlop={6}
+                    style={styles.bookingPhotoAction}
+                  >
+                    <Ionicons name="trash-outline" size={15} color={colors.orange} />
+                    <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.valueRow}>
+                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
+                  <Text style={styles.valuePillText}>Take a photo</Text>
+                </Pressable>
+                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
+                  <Text style={styles.valuePillText}>Choose from gallery</Text>
+                </Pressable>
+              </View>
+            )}
             <Text style={styles.hint}>
-              Measure the packed box. A large, light box is priced on its size (L × W × H ÷ 5000) instead
-              of its weight.
+              {standardInterstate
+                ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
+                : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '}
+              If it's 20% or more over the weight you entered, you pay the difference before it moves.
             </Text>
           </>
         ) : null}
@@ -1461,8 +1473,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   valuePillDisabled: { opacity: 0.5 },
-  sizeRow: { flexDirection: 'row', gap: 8 },
-  sizeField: { flex: 1 },
+  bookingPhotoRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  bookingPhotoThumb: { width: 84, height: 84, borderRadius: radius.md, backgroundColor: '#E2E8F0' },
+  bookingPhotoAction: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  bookingPhotoActionText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
   optionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

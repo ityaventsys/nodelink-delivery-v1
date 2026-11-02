@@ -53,6 +53,11 @@ const empty = {
   packageLengthCm: '',
   packageWidthCm: '',
   packageHeightCm: '',
+  // Standard only, optional (portal 0177): the item photo for the host / van
+  // driver. Local file URI; the upload's path and time once uploaded.
+  bookingPhotoUri: null,
+  bookingPhotoPath: null,
+  bookingPhotoUploadedAt: null,
   // Interstate Standard only: true = "Host collects from me" (the host's
   // driver picks up at pickupLat/Lng), false = the customer drops it at the
   // origin host. interstateQuote is the quote_standard_interstate() row.
