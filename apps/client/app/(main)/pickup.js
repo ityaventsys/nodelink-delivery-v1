@@ -14,6 +14,7 @@ import PickupLabelModal from '../../components/PickupLabelModal';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { supabase } from '../../lib/supabaseClient';
 import { resolvePickupLabel } from '../../lib/pickupLabel';
+import NodeRequestButton from '../../components/NodeRequestButton';
 
 // Nigeria-wide fallback for the very first paint, before we know where the
 // user actually is (permission not yet granted/resolved, or GPS still
@@ -473,6 +474,17 @@ export default function PickupScreen() {
                   </View>
                 )}
 
+                {/* No node covers this spot: let the customer ask for one (portal 0178). */}
+                {outsideNode && !error ? (
+                  <NodeRequestButton
+                    latitude={pin.latitude}
+                    longitude={pin.longitude}
+                    label={draft.pickupLabel}
+                    onCovered={() => applyPoint(pin.latitude, pin.longitude, draft.pickupLabel)}
+                    style={styles.nodeRequest}
+                  />
+                ) : null}
+
                 {nodeHasGeofence && riderCount != null ? (
                   <StatusPill
                     label={ridersLabel(riderCount)}
@@ -518,6 +530,7 @@ export default function PickupScreen() {
 }
 
 const styles = StyleSheet.create({
+  nodeRequest: { marginTop: 10 },
   wrap: { flex: 1, backgroundColor: colors.charcoal },
   map: { ...StyleSheet.absoluteFillObject },
   sheet: {

@@ -12,6 +12,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DotLoader from '../../components/DotLoader';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
+import NodeRequestButton from '../../components/NodeRequestButton';
 import { useOrderDraft } from '../../lib/orderDraft';
 import { searchServiceNodes } from '../../lib/serviceNodeSearch';
 import { autocompletePlaces, getPlaceDetails, newSessionToken } from '../../lib/placesProxy';
@@ -182,6 +183,38 @@ export default function SendElsewhereScreen() {
     });
   }
 
+  // Which node covers this address, if any. Also re-run when a node request
+  // comes back `covered` (a node opened since the first check, portal 0178).
+  async function checkAddressPoint(latitude, longitude, label) {
+    const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
+      p_lat: latitude,
+      p_lng: longitude,
+    });
+    if (rpcError) {
+      setAddressResult({ error: 'Could not check service nodes. Check your connection and try again.' });
+      return;
+    }
+    const found = Array.isArray(data) ? data[0] : data;
+    const inside = found && found.latitude != null && found.longitude != null && found.within_geofence;
+    if (!inside) {
+      setAddressResult({ label, found: false, latitude, longitude });
+      return;
+    }
+
+    const node = {
+      id: found.node_id,
+      name: found.node_name,
+      address: found.location,
+      state: found.state,
+      lat: found.latitude,
+      lng: found.longitude,
+      rider_count: found.rider_count,
+    };
+    setNodes((current) => [node, ...current.filter((n) => n.id !== node.id)]);
+    handleNodeSelect(node, { lat: latitude, lng: longitude, label });
+    setAddressResult({ label, found: true, nodeName: node.name });
+  }
+
   async function handleAddressSelect(suggestion) {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     searchSeqRef.current += 1;
@@ -202,33 +235,7 @@ export default function SendElsewhereScreen() {
       }
       const label = formattedAddress || [suggestion.mainText, suggestion.secondaryText].filter(Boolean).join(', ');
 
-      const { data, error: rpcError } = await supabase.rpc('nearby_service_node', {
-        p_lat: latitude,
-        p_lng: longitude,
-      });
-      if (rpcError) {
-        setAddressResult({ error: 'Could not check service nodes. Check your connection and try again.' });
-        return;
-      }
-      const found = Array.isArray(data) ? data[0] : data;
-      const inside = found && found.latitude != null && found.longitude != null && found.within_geofence;
-      if (!inside) {
-        setAddressResult({ label, found: false });
-        return;
-      }
-
-      const node = {
-        id: found.node_id,
-        name: found.node_name,
-        address: found.location,
-        state: found.state,
-        lat: found.latitude,
-        lng: found.longitude,
-        rider_count: found.rider_count,
-      };
-      setNodes((current) => [node, ...current.filter((n) => n.id !== node.id)]);
-      handleNodeSelect(node, { lat: latitude, lng: longitude, label });
-      setAddressResult({ label, found: true, nodeName: node.name });
+      await checkAddressPoint(latitude, longitude, label);
     } catch {
       setAddressResult({ error: 'Could not check that address. Try again.' });
     } finally {
@@ -328,6 +335,21 @@ export default function SendElsewhereScreen() {
                   No service node found for {addressResult.label}. Pick a node from the list instead.
                 </Text>
               </View>
+            ) : null}
+            {/* Portal 0178: the customer can ask for a node at that address. */}
+            {!checkingAddress && addressResult && addressResult.found === false ? (
+              <NodeRequestButton
+                latitude={addressResult.latitude}
+                longitude={addressResult.longitude}
+                label={addressResult.label}
+                onCovered={() => {
+                  setCheckingAddress(true);
+                  checkAddressPoint(addressResult.latitude, addressResult.longitude, addressResult.label)
+                    .catch(() => setAddressResult({ error: 'Could not check that address. Try again.' }))
+                    .finally(() => setCheckingAddress(false));
+                }}
+                style={{ marginTop: 8 }}
+              />
             ) : null}
 
             {searching ? (
