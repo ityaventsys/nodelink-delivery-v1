@@ -358,13 +358,25 @@ export default function PickupScreen() {
             </Pressable>
             <ScrollView
               style={{ maxHeight: sheetMaxHeight, flexGrow: 0 }}
-              contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + 16 }]}
+              contentContainerStyle={[styles.sheetContent, { paddingBottom: 8 }]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
                 <View style={styles.sheetHeader}>
                   <Text style={styles.title}>Pickup location</Text>
-                  <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
+                  {/* Covered: say so here instead of a separate box, so the sheet
+                      stays short. within_geofence reaches 300 m past the drawn
+                      circle (portal 0141), so a covered pin can sit just outside it. */}
+                  {ready && node ? (
+                    <View style={styles.coveredRow}>
+                      <Ionicons name="checkmark-circle" size={15} color={colors.green} />
+                      <Text style={styles.coveredText} numberOfLines={1}>
+                        Covered by {node.node_name}
+                      </Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.hint}>Drop a pin on the map or use your GPS location</Text>
+                  )}
                 </View>
 
                 <View style={styles.actionsRow}>
@@ -441,20 +453,14 @@ export default function PickupScreen() {
                     </Text>
                   </View>
                 ) : node && nodeHasGeofence ? (
-                  <View style={[styles.statusBox, ready ? styles.statusBoxSuccess : styles.statusBoxWarning]}>
-                    <Ionicons
-                      name={ready ? 'checkmark-circle' : 'alert-circle'}
-                      size={16}
-                      color={ready ? colors.green : colors.orange}
-                    />
-                    <Text style={ready ? styles.statusBoxSuccessText : styles.statusBoxWarningText}>
-                      {/* within_geofence reaches 300 m past the drawn circle (portal
-                          0141), so a covered pin can sit just outside it. */}
-                      {ready
-                        ? `Covered by ${node.node_name}`
-                        : `Outside ${node.node_name} (${Math.round(node.distance_meters)}m away)`}
-                    </Text>
-                  </View>
+                  ready ? null : (
+                    <View style={[styles.statusBox, styles.statusBoxWarning]}>
+                      <Ionicons name="alert-circle" size={16} color={colors.orange} />
+                      <Text style={styles.statusBoxWarningText}>
+                        Outside {node.node_name} ({Math.round(node.distance_meters)}m away)
+                      </Text>
+                    </View>
+                  )
                 ) : outsideNode ? (
                   <View style={[styles.statusBox, styles.statusBoxWarning]}>
                     <Ionicons name="alert-circle" size={16} color={colors.orange} />
@@ -492,14 +498,16 @@ export default function PickupScreen() {
                     }
                   />
                 ) : null}
-
-                <Button
-                  label="Confirm pickup"
-                  disabled={!ready}
-                  onPress={() => setOptionSheetOpen(true)}
-                  style={styles.confirmBtn}
-                />
             </ScrollView>
+            {/* Pinned under the scroll so it's always on screen, however
+                tall the sheet's contents get. */}
+            <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+              <Button
+                label="Confirm pickup"
+                disabled={!ready}
+                onPress={() => setOptionSheetOpen(true)}
+              />
+            </View>
           </>
         )}
       </View>
@@ -699,10 +707,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   statusBoxLoading: { backgroundColor: '#F8FAFC', borderColor: colors.border },
-  statusBoxSuccess: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
   statusBoxWarning: { backgroundColor: '#FFF7ED', borderColor: '#FDBA74' },
   statusBoxText: { color: colors.muted, fontSize: 13, fontWeight: '500' },
-  statusBoxSuccessText: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
   statusBoxWarningText: { color: '#EA580C', fontSize: 13, fontWeight: '700' },
-  confirmBtn: { marginTop: 4 },
+  coveredRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
+  coveredText: { flexShrink: 1, color: '#16A34A', fontSize: 13, fontWeight: '700' },
+  footer: {
+    paddingHorizontal: 22,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+    backgroundColor: colors.surface,
+  },
 });
