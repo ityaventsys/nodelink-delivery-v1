@@ -62,8 +62,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "NodeLink needs access to your photos so you can attach images in chat.",
-          "cameraPermission": "NodeLink uses your camera so you can take a photo to send in chat."
+          "photosPermission": "NodeLink needs access to your photos so you can attach images in chat, or add a photo of a parcel when you book.",
+          "cameraPermission": "NodeLink uses your camera so you can take a photo to send in chat, or of a parcel when you book."
         }
       ],
       [
