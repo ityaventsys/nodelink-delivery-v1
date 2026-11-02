@@ -8,6 +8,7 @@ import { supabase } from './supabaseClient';
 import { normalizeOrder } from './orders';
 import { registerDeviceToken } from './calls';
 import { refreshDiscipline } from './discipline';
+import { notifySizeExtraSettled } from './standardRecheck';
 
 // 1. Configure default in-app notification handler (banner, sound, badge)
 Notifications.setNotificationHandler({
@@ -607,6 +608,13 @@ export function setupNotificationListeners({
       refreshDiscipline({ force: true }).catch(() => {});
       return;
     }
+    if (data?.type === 'order_size_extra_settled') {
+      // The sender accepted / paid the extra for a heavier parcel (portal
+      // 0177): the re-weigh card refreshes and pickup is allowed. Not a new job.
+      notifySizeExtraSettled(data.orderId || data.order_id);
+      playMessageChime();
+      return;
+    }
     if (data?.type === 'order_handover_received') {
       // A node agent handed this rider a job they now carry (portal 0124).
       if (onHandoverReceived) onHandoverReceived(data.orderId || data.order_id, { tapped: false });
@@ -681,6 +689,12 @@ export function setupNotificationListeners({
 
     if (data.type === 'order_handover_received') {
       if (onHandoverReceived) onHandoverReceived(data.orderId || data.order_id, { tapped: true });
+      return;
+    }
+
+    if (data.type === 'order_size_extra_settled') {
+      notifySizeExtraSettled(data.orderId || data.order_id);
+      if (onOrderTap) onOrderTap(data.orderId || data.order_id);
       return;
     }
 

@@ -87,6 +87,8 @@ import { CancelTripSheet } from '../components/CancelTripSheet';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import KeyboardAvoider from '../components/KeyboardAvoider';
+import { StandardRecheckCard } from '../components/StandardRecheckCard';
+import { isInStateStandard, recheckBlockReason } from '../lib/standardRecheck';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -185,6 +187,8 @@ export default function ActiveJobScreen() {
   const [pickupPhotoUri, setPickupPhotoUri] = useState(null);
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
+  // In-state Standard re-weigh row (portal 0177), from StandardRecheckCard.
+  const [recheckRow, setRecheckRow] = useState(null);
   const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
   const [returnModalVisible, setReturnModalVisible] = useState(false);
   const [selectedReturnReason, setSelectedReturnReason] = useState(RETURN_REASONS[0].code);
@@ -438,6 +442,26 @@ export default function ActiveJobScreen() {
 
   const order = localOrder || state.activeOrder;
   const { paidBy: cashPaidBy } = useCashReceived(order);
+  const recheckForOrder = recheckRow && recheckRow.id === order?.id ? recheckRow : null;
+  // The card's fresh row also carries the new price / cash to collect once
+  // the sender accepts the extra, so the cash shown here stays right.
+  const handleRecheckChange = (row) => {
+    setRecheckRow(row);
+    if (!row?.id) return;
+    setLocalOrder((prev) => {
+      const base = prev?.id === row.id ? prev : order?.id === row.id ? order : null;
+      if (!base) return prev;
+      return {
+        ...base,
+        size_extra_status: row.size_extra_status,
+        size_extra_kobo: row.size_extra_kobo,
+        verified_weight_kg: row.verified_weight_kg,
+        price_kobo: row.price_kobo != null ? Number(row.price_kobo) : base.price_kobo,
+        amount_to_collect_kobo:
+          row.amount_to_collect_kobo != null ? Number(row.amount_to_collect_kobo) : base.amount_to_collect_kobo,
+      };
+    });
+  };
   const status = order?.status || null;
 
   const pickup = useMemo(() => pointFrom(order, 'pickup'), [order]);
@@ -761,6 +785,15 @@ export default function ActiveJobScreen() {
   // Actions
   const handleMarkPickedUpAction = async () => {
     if (updatingStatus || !order?.id) return;
+
+    // In-state Standard: weighed, and any extra settled, before pickup
+    // (portal 0177). Checked before the pickup photo is uploaded.
+    const recheckBlock = recheckBlockReason(order, recheckForOrder);
+    if (recheckBlock) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert('Not ready for pickup', recheckBlock);
+      return;
+    }
 
     // Constraint: Rider must snap first state of item before proceeding to pickup
     // Instruction: "just use validation message, don't disable any button"
@@ -2019,6 +2052,10 @@ export default function ActiveJobScreen() {
             ) : (
               <View style={styles.assignedActionCol}>
                 {order?.id ? <ArrivedButton orderId={order.id} /> : null}
+
+                {order?.id && order?.accepted_by_rider_at && isInStateStandard(order) ? (
+                  <StandardRecheckCard order={order} onChange={handleRecheckChange} />
+                ) : null}
 
                 {/* First State of Item Photo Card (Pickup Stage) */}
                 <View style={styles.pickupPhotoCard}>

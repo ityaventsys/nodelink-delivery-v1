@@ -44,7 +44,9 @@ export const ORDER_COLUMNS =
   'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
   'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from, ' +
   // Portal 0159: cash to collect after the customer's discounts.
-  'amount_to_collect_kobo';
+  'amount_to_collect_kobo, ' +
+  // Portal 0177: in-state Standard re-weigh at pickup.
+  'interstate, booking_photo_path, size_extra_status, size_extra_kobo, verified_weight_kg';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -146,6 +148,9 @@ export function compactOrderForCache(norm) {
     payment_method: norm.payment_method,
     customer_paid_at: norm.customer_paid_at,
     cash_received_from: norm.cash_received_from,
+    interstate: norm.interstate,
+    size_extra_status: norm.size_extra_status,
+    size_extra_kobo: norm.size_extra_kobo,
   };
 }
 
@@ -561,7 +566,9 @@ async function withReturnState(rows) {
     const { data, error } = await supabase
       .from('orders')
       .select(
-        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from'
+        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from, ' +
+          // Portal 0177: rider_available_orders doesn't carry these.
+          'interstate, booking_photo_path, size_extra_status, size_extra_kobo, verified_weight_kg'
       )
       .in('id', ids);
     if (error || !Array.isArray(data)) return rows;
@@ -582,6 +589,11 @@ async function withReturnState(rows) {
               : null),
             customer_paid_at: extra.customer_paid_at ?? null,
             cash_received_from: extra.cash_received_from ?? null,
+            interstate: extra.interstate === true,
+            booking_photo_path: extra.booking_photo_path ?? null,
+            size_extra_status: extra.size_extra_status ?? null,
+            size_extra_kobo: extra.size_extra_kobo ?? null,
+            verified_weight_kg: extra.verified_weight_kg ?? null,
           }
         : o;
     });
@@ -937,6 +949,14 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
     // A card trip must be paid before pickup (portal 0096).
     if (error.hint === 'payment_required') {
       throw new Error("The customer hasn't paid yet. Ask them to pay in the app or switch to cash.");
+    }
+    // In-state Standard (portal 0177): weigh before pickup, and wait while
+    // the sender owes an extra for a heavier parcel.
+    if (error.hint === 'recheck_required') {
+      throw new Error('Weigh the parcel first. Open the job and enter its weight under "Check the parcel".');
+    }
+    if (error.hint === 'size_extra_owed') {
+      throw new Error('Waiting for the sender to accept the extra charge. You can pick up once they do.');
     }
     console.error('[Orders] rider_mark_picked_up RPC error:', error);
     throw new Error(error.message || 'Could not mark order as picked up.');

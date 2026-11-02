@@ -29,6 +29,7 @@ import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { PickupPhotoModal } from '../../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../../lib/pickupPhoto';
+import { fetchRecheckState, isInStateStandard, recheckBlockReason } from '../../lib/standardRecheck';
 import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
@@ -641,6 +642,22 @@ export default function Home() {
   // ----------------------------------------------------------------
   const handleMarkPickedUpAction = async () => {
     if (!activeOrder?.id || updatingJob) return;
+
+    // In-state Standard (portal 0177): the parcel is weighed, and any extra
+    // settled, on the job screen first. Read fresh: the sender may have just
+    // accepted.
+    if (isInStateStandard(activeOrder)) {
+      const recheck = await fetchRecheckState(activeOrder.id);
+      const block = recheckBlockReason(activeOrder, recheck);
+      if (block) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        Alert.alert('Not ready for pickup', block, [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open job', onPress: () => router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } }) },
+        ]);
+        return;
+      }
+    }
 
     // Constraint: Rider must snap first state of item before proceeding to pickup
     // Instruction: "just use validation message, don't disable any button"
