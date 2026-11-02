@@ -1,5 +1,6 @@
 import { supabase } from './supabaseClient';
-import { setActiveOrder, removeJob } from './riderState';
+import * as chunkedStore from './secureChunkedStore';
+import { setActiveOrder, removeJob, getState } from './riderState';
 import { ensureRiderSession, handleUnauthenticated } from './authSession';
 
 // rider-auth now requires the rider's own session token (portal 2026-09-23
@@ -41,7 +42,11 @@ export const ORDER_COLUMNS =
   'delivery_pin_attempts, rider_last_lat, rider_last_lng, rider_last_ping_at, ' +
   'status_reason, sender_name, sender_phone, reference_id, package_pickup_photo_path, ' +
   'vehicle_type, created_by_agent_id, sender_verification_id, rider_arrived_at, ' +
-  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from';
+  'return_status, return_settlement, customer_paid_at, cash_received_at, cash_received_from, ' +
+  // Portal 0159: cash to collect after the customer's discounts.
+  'amount_to_collect_kobo, ' +
+  // Portal 0177: in-state Standard re-weigh at pickup.
+  'interstate, booking_photo_path, size_extra_status, size_extra_kobo, verified_weight_kg';
 
 const DECLINED_TRIPS_CACHE_KEY = 'nodelink_declined_trips_v1';
 
@@ -58,13 +63,31 @@ export function isActiveJobStatus(order) {
 }
 
 /**
+ * Who holds an order now and in what state, for a job that dropped out of
+ * the held list. Null when the row can't be read, which is also what a
+ * rider sees once the order is no longer assigned to them.
+ */
+export async function fetchHeldJobState(orderId) {
+  if (!orderId) return null;
+  try {
+    const { data } = await supabase
+      .from('orders')
+      .select('id, status, assigned_rider_id, accepted_by_rider_at')
+      .eq('id', orderId)
+      .maybeSingle();
+    return data || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * Records a declined or cancelled trip into local storage
  * so it appears in the Rider's Trip History under Declined / Cancelled.
  */
 export async function recordDeclinedOrCancelledTrip(entry) {
   try {
-    const SecureStore = await import('expo-secure-store');
-    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    const raw = await chunkedStore.getItem(DECLINED_TRIPS_CACHE_KEY);
     const list = raw ? JSON.parse(raw) : [];
     const item = {
       id: entry.id || entry.order_id || `trip_${Date.now()}`,
@@ -79,7 +102,7 @@ export async function recordDeclinedOrCancelledTrip(entry) {
     const filtered = list.filter((x) => x.order_id !== entry.order_id);
     filtered.unshift(item);
     const capped = filtered.slice(0, 15);
-    await SecureStore.setItemAsync(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
+    await chunkedStore.setItem(DECLINED_TRIPS_CACHE_KEY, JSON.stringify(capped));
     return capped;
   } catch (err) {
     console.warn('[Orders] Could not record declined trip:', err?.message);
@@ -88,7 +111,7 @@ export async function recordDeclinedOrCancelledTrip(entry) {
 }
 
 /**
- * Compacts an order object to fit safely below Android SecureStore's 2048-byte key limit.
+ * Compacts an order object for the local active-order cache.
  */
 export function compactOrderForCache(norm) {
   if (!norm) return null;
@@ -98,6 +121,7 @@ export function compactOrderForCache(norm) {
     status: norm.status,
     accepted_by_rider_at: norm.accepted_by_rider_at,
     price_kobo: norm.price_kobo,
+    amount_to_collect_kobo: norm.amount_to_collect_kobo,
     rider_earning_kobo: norm.rider_earning_kobo,
     estimated_rider_earning_kobo: norm.estimated_rider_earning_kobo,
     pickup_node_id: norm.pickup_node_id,
@@ -124,6 +148,9 @@ export function compactOrderForCache(norm) {
     payment_method: norm.payment_method,
     customer_paid_at: norm.customer_paid_at,
     cash_received_from: norm.cash_received_from,
+    interstate: norm.interstate,
+    size_extra_status: norm.size_extra_status,
+    size_extra_kobo: norm.size_extra_kobo,
   };
 }
 
@@ -133,8 +160,7 @@ export function compactOrderForCache(norm) {
  */
 export async function getDeclinedAndCancelledTrips() {
   try {
-    const SecureStore = await import('expo-secure-store');
-    const raw = await SecureStore.getItemAsync(DECLINED_TRIPS_CACHE_KEY);
+    const raw = await chunkedStore.getItem(DECLINED_TRIPS_CACHE_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch (_) {
     return [];
@@ -222,9 +248,10 @@ export function normalizeOrder(row) {
   const paymentMethod =
     row.payment_method ||
     (row.payment_mode === 'cash' || row.payment_mode === 'pod' ? 'cash' : 'online');
-  // rider_available_orders() doesn't return payment_method, so the 'online'
-  // above can be a guess. Screens must not tell a rider "no cash collection"
-  // on a guess — see isPaymentKnown() in lib/payments.js.
+  // rider_available_orders() returns payment_method since portal 0161; older
+  // rows (other RPCs, the server before 0161) may not, and then the 'online'
+  // above is a guess. Screens must not tell a rider "no cash collection" on a
+  // guess — see isPaymentKnown() in lib/payments.js.
   const paymentKnown = row.payment_known ?? Boolean(row.payment_method || row.payment_mode);
 
   // Who the rider meets at pickup: the named pickup contact when the customer
@@ -309,6 +336,9 @@ export function normalizeOrder(row) {
     receiver_phone: receiverPhone,
     recipient_phone: receiverPhone,
     price_kobo: priceKobo,
+    // rider_available_orders() carries it since portal 0161, so offers show the
+    // discounted cash. Null when a row doesn't — see cashToCollectKobo().
+    amount_to_collect_kobo: row.amount_to_collect_kobo != null ? Number(row.amount_to_collect_kobo) : null,
     rider_earning_kobo: riderEarningKobo,
     status: row.status || 'created',
     assigned_rider_id: row.assigned_rider_id || null,
@@ -389,6 +419,36 @@ export async function fetchAvailableOrders(nodeId) {
     return fetchOpenOrdersForNode(nodeId);
   }
   return [];
+}
+
+/**
+ * Jobs waiting 10+ minutes at other nodes within 5 km that this rider could
+ * do (portal 0142). Read-only: the rider takes one by riding there and
+ * checking in, which auto-offers the oldest waiting job. [] when not checked
+ * in, null when the call failed.
+ *
+ * @returns {Promise<Array|null>}
+ */
+export async function fetchNearbyWaitingJobs() {
+  try {
+    const { data, error } = await supabase.rpc('rider_nearby_waiting_jobs');
+    if (error || !Array.isArray(data)) return null;
+    return data.map((row) => ({
+      ...row,
+      node_lat: Number(row.node_lat),
+      node_lng: Number(row.node_lng),
+      distance_m: row.distance_m != null ? Number(row.distance_m) : null,
+      waiting_mins: Number(row.waiting_mins) || 0,
+      delivery_option: (row.delivery_option || 'INSTANT').toUpperCase(),
+      package_weight_kg: row.package_weight_kg != null ? Number(row.package_weight_kg) : null,
+      estimated_rider_earning_kobo: Number(row.estimated_rider_earning_kobo) || 0,
+      price_boost_kobo: Number(row.price_boost_kobo) || 0,
+      trip_km: row.trip_km != null ? Number(row.trip_km) : null,
+      trip_mins: row.trip_mins != null ? Number(row.trip_mins) : null,
+    }));
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -506,7 +566,9 @@ async function withReturnState(rows) {
     const { data, error } = await supabase
       .from('orders')
       .select(
-        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from'
+        'id, return_status, status_reason, rider_arrived_at, payment_method, customer_paid_at, cash_received_from, ' +
+          // Portal 0177: rider_available_orders doesn't carry these.
+          'interstate, booking_photo_path, size_extra_status, size_extra_kobo, verified_weight_kg'
       )
       .in('id', ids);
     if (error || !Array.isArray(data)) return rows;
@@ -527,6 +589,11 @@ async function withReturnState(rows) {
               : null),
             customer_paid_at: extra.customer_paid_at ?? null,
             cash_received_from: extra.cash_received_from ?? null,
+            interstate: extra.interstate === true,
+            booking_photo_path: extra.booking_photo_path ?? null,
+            size_extra_status: extra.size_extra_status ?? null,
+            size_extra_kobo: extra.size_extra_kobo ?? null,
+            verified_weight_kg: extra.verified_weight_kg ?? null,
           }
         : o;
     });
@@ -544,11 +611,10 @@ export async function fetchActiveOrdersForRider(riderId) {
 
   const cacheList = async (list) => {
     try {
-      const SecureStore = await import('expo-secure-store');
       if (list.length === 0) {
-        await SecureStore.deleteItemAsync(ACTIVE_ORDERS_CACHE_KEY);
+        await chunkedStore.removeItem(ACTIVE_ORDERS_CACHE_KEY);
       } else {
-        await SecureStore.setItemAsync(
+        await chunkedStore.setItem(
           ACTIVE_ORDERS_CACHE_KEY,
           JSON.stringify(list.map(compactOrderForCache))
         );
@@ -589,8 +655,7 @@ export async function fetchActiveOrdersForRider(riderId) {
 
   // 3. Offline: cached list.
   try {
-    const SecureStore = await import('expo-secure-store');
-    const cached = await SecureStore.getItemAsync(ACTIVE_ORDERS_CACHE_KEY);
+    const cached = await chunkedStore.getItem(ACTIVE_ORDERS_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed)) return parsed.filter(isActiveJobStatus);
@@ -791,15 +856,22 @@ export async function startTrip(orderId) {
     updatedRow = fetched || { id: orderId, status: 'in_transit' };
   }
 
-  const norm = normalizeOrder({ ...updatedRow, status: 'in_transit' });
+  const norm = normalizeOrder({ ...withHeldCopy(orderId, updatedRow), status: 'in_transit' });
   setActiveOrder(norm);
 
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
+    await chunkedStore.setItem(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;
+}
+
+// rider_mark_picked_up / rider_start_transit return the bare `orders` row,
+// which has no pickup_node_name (portal 0143), customer or receiver names.
+// Lay it over the copy already held so the job card keeps them.
+function withHeldCopy(orderId, row) {
+  const held = getState().activeJobs.find((j) => j.id === orderId);
+  return held ? { ...held, ...row } : row;
 }
 
 /**
@@ -842,8 +914,7 @@ export async function cancelAcceptedOrder(orderId, reason = 'Cancelled by rider'
   // Immediately drop just this job from rider state (others in the batch stay)
   removeJob(orderId);
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+    await chunkedStore.removeItem(ACTIVE_ORDER_CACHE_KEY);
   } catch (_) {}
 
   return true;
@@ -879,6 +950,14 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
     if (error.hint === 'payment_required') {
       throw new Error("The customer hasn't paid yet. Ask them to pay in the app or switch to cash.");
     }
+    // In-state Standard (portal 0177): weigh before pickup, and wait while
+    // the sender owes an extra for a heavier parcel.
+    if (error.hint === 'recheck_required') {
+      throw new Error('Weigh the parcel first. Open the job and enter its weight under "Check the parcel".');
+    }
+    if (error.hint === 'size_extra_owed') {
+      throw new Error('Waiting for the sender to accept the extra charge. You can pick up once they do.');
+    }
     console.error('[Orders] rider_mark_picked_up RPC error:', error);
     throw new Error(error.message || 'Could not mark order as picked up.');
   }
@@ -897,12 +976,11 @@ export async function markPickedUp(orderId, pickupPhotoPath) {
     updatedRow = fetchRow || { id: orderId, status: 'picked_up', package_pickup_photo_path: pickupPhotoPath };
   }
 
-  const norm = normalizeOrder({ ...updatedRow, status: 'picked_up' });
+  const norm = normalizeOrder({ ...withHeldCopy(orderId, updatedRow), status: 'picked_up' });
   setActiveOrder(norm);
 
   try {
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
+    await chunkedStore.setItem(ACTIVE_ORDER_CACHE_KEY, JSON.stringify(compactOrderForCache(norm)));
   } catch (_) {}
 
   return norm;
@@ -953,8 +1031,7 @@ export async function updateOrderStatus(orderId, nextStatus, meta) {
   if (nextStatus === 'delivered') {
     removeJob(orderId);
     try {
-      const SecureStore = await import('expo-secure-store');
-      await SecureStore.deleteItemAsync(ACTIVE_ORDER_CACHE_KEY);
+      await chunkedStore.removeItem(ACTIVE_ORDER_CACHE_KEY);
     } catch (_) {}
   } else {
     setActiveOrder(norm);

@@ -105,8 +105,12 @@ export function Button({
     onPress();
   };
 
+  // `Remit ({amount})` arrives as an array of strings — still a text label,
+  // and bare strings outside <Text> crash the screen.
+  const isTextPart = (c) => typeof c === 'string' || typeof c === 'number';
+  const isTextLabel = isTextPart(children) || (Array.isArray(children) && children.every(isTextPart));
   const label =
-    typeof children === 'string' || typeof children === 'number' ? (
+    isTextLabel ? (
       <Text style={[styles.label, s.label, { color: fg }]} numberOfLines={1}>
         {children}
       </Text>

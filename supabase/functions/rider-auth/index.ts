@@ -63,6 +63,8 @@ const RETIRED_ACTIONS = new Set([
   "verify_delivery_otp",
 ]);
 
+const MAX_OTP_ATTEMPTS = 5;
+
 const ATTACHMENT_BUCKETS = new Set(["chat-files", "chat-voice", "rider-documents"]);
 
 // Random, never stored or reused: the auth user's password only exists long
@@ -709,7 +711,7 @@ Deno.serve(async (req) => {
       const riderId = sessionRiderId;
       const { data: riderRow } = await supabaseAdmin
         .from("riders")
-        .select("id, phone, first_name, surname, last_name, status, auth_user_id, created_at")
+        .select("id, phone, first_name, surname, last_name, status, auth_user_id, created_at, documents_valid_until")
         .eq("id", riderId)
         .maybeSingle();
       const phoneInput = riderRow?.phone || null;
@@ -785,6 +787,9 @@ Deno.serve(async (req) => {
             rating: 5.0,
             status: riderRow?.status || "active",
             completed_trips: completedTrips,
+            // Portal 0128: past this date the rider is suspended until
+            // NodeLink re-checks their documents.
+            documents_valid_until: riderRow?.documents_valid_until || null,
           },
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -803,6 +808,21 @@ Deno.serve(async (req) => {
           JSON.stringify({ ok: false, error: "rider_id and name are required." }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
+      }
+
+      // The name must match the NIN and documents, so it is fixed once the
+      // rider is approved. Staff change it from the portal if needed.
+      const { data: approvedRider } = await supabaseAdmin
+        .from("riders")
+        .select("approved_at")
+        .eq("id", riderId)
+        .maybeSingle();
+      if (approvedRider?.approved_at) {
+        return json({
+          ok: false,
+          error: "Your name is locked after approval. Contact support to change it.",
+          code: "name_locked",
+        }, 403);
       }
 
       const nameParts = newName.split(" ").filter(Boolean);
@@ -1091,7 +1111,7 @@ Deno.serve(async (req) => {
       if (otpErr) {
         try {
           await supabaseAdmin.from("rider_phone_verifications").insert({
-            account_id: accountId,
+            riders_account_id: accountId,
             code_hash: codeHash,
             expires_at: expiresAt,
           });
@@ -1134,47 +1154,58 @@ Deno.serve(async (req) => {
         );
       }
 
-      let verified = false;
+      // Each call uses up one try before the code is compared, and the count
+      // is committed whatever the result. (verify_phone_otp counts too, but it
+      // raises on a wrong code, which rolled its own count back, so the limit
+      // never applied.) The update only lands if nobody else counted a try in
+      // between, so parallel guesses can't share one try.
+      const { data: active } = await supabaseAdmin
+        .from("rider_phone_verifications")
+        .select("id, code_hash, attempts")
+        .eq("riders_account_id", account_id)
+        .is("verified_at", null)
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!active) {
+        return json({ ok: false, error: "Invalid or expired verification code." }, 400);
+      }
+      const used = active.attempts ?? 0;
+      if (used >= MAX_OTP_ATTEMPTS) {
+        return json({ ok: false, error: "Too many tries. Request a new code.", code: "too_many_attempts" }, 429);
+      }
+      const { data: counted } = await supabaseAdmin
+        .from("rider_phone_verifications")
+        .update({ attempts: used + 1 })
+        .eq("id", active.id)
+        .eq("attempts", used)
+        .select("id");
+      if (!counted || counted.length === 0) {
+        return json({ ok: false, error: "Please try again." }, 409);
+      }
+
       const codeHash = await sha256Hex(String(code).trim());
-      const { error: rpcErr } = await supabaseAdmin.rpc("verify_phone_otp", {
-        p_account_id: account_id,
-        p_code_hash: codeHash,
-      });
-
-      if (!rpcErr) {
-        verified = true;
-      } else {
-        const { data: vRows } = await supabaseAdmin
-          .from("rider_phone_verifications")
-          .select("id, expires_at, verified_at")
-          .eq("account_id", account_id)
-          .eq("code_hash", codeHash)
-          .order("created_at", { ascending: false })
-          .limit(1);
-
-        if (vRows && vRows.length > 0) {
-          const row = vRows[0];
-          const notExpired = !row.expires_at || new Date(row.expires_at).getTime() > Date.now();
-          if (notExpired) {
-            verified = true;
-            await supabaseAdmin
-              .from("rider_phone_verifications")
-              .update({ verified_at: new Date().toISOString() })
-              .eq("id", row.id);
-            await supabaseAdmin
-              .from("riders_account")
-              .update({ phone_verified: true })
-              .eq("id", account_id);
-          }
-        }
+      if (codeHash !== active.code_hash) {
+        const left = MAX_OTP_ATTEMPTS - (used + 1);
+        return json({
+          ok: false,
+          error: left > 0
+            ? `Invalid or expired verification code. ${left} ${left === 1 ? "try" : "tries"} left.`
+            : "Too many tries. Request a new code.",
+        }, 400);
       }
 
-      if (!verified) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "Invalid or expired verification code." }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
+      const now = new Date().toISOString();
+      await supabaseAdmin
+        .from("rider_phone_verifications")
+        .update({ verified_at: now })
+        .eq("id", active.id);
+      await supabaseAdmin
+        .from("riders_account")
+        .update({ phone_verified: true, phone_verified_at: now })
+        .eq("id", account_id);
 
       return new Response(
         JSON.stringify({ ok: true, verified: true }),

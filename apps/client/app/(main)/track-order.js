@@ -36,12 +36,21 @@ import DotLoader from '../../components/DotLoader';
 import RateRiderPrompt from '../../components/RateRiderPrompt';
 import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
+import ConfirmingOrderCard from '../../components/ConfirmingOrderCard';
+import InterstateOrderCard from '../../components/InterstateOrderCard';
+import EtaBubble from '../../components/EtaBubble';
+import { formatLagosClockTime } from '../../lib/deliveryOptions';
+import { isHostHandled } from '../../lib/interstate';
+import { cashToPayKobo, orderDiscountKobo } from '../../lib/rewards';
 import ReturnPanel from '../../components/ReturnPanel';
 import CashShortfallPanel from '../../components/CashShortfallPanel';
 import PaymentCard from '../../components/PaymentCard';
+import PhotoViewer from '../../components/PhotoViewer';
+import SizeExtraCard from '../../components/SizeExtraCard';
 import ReasonModal from '../../components/ReasonModal';
+import ReportRiderSheet from '../../components/ReportRiderSheet';
 import { useRiderChatUnread } from '../../lib/riderChatUnread';
-import { extraForRiderLine, isManualMatching } from '../../lib/riderChoice';
+import { extraForRiderLine, isAwaitingConfirmation, isManualMatching } from '../../lib/riderChoice';
 import { playRiderArrivedChime, setTrackingOrderId } from '../../lib/riderArrived';
 import { formatRiderRating } from '../../lib/ratings';
 
@@ -505,7 +514,15 @@ export default function TrackOrderScreen() {
   const [batchInfo, setBatchInfo] = useState(null);
 
   useEffect(() => {
-    const trackable = selected && ['picked_up', 'in_transit'].includes(selected.status);
+    // Also while an accepted rider is on the way to the pickup: the rider app
+    // broadcasts on every held job's channel from acceptance (order_rider_location
+    // itself only answers from pickup, so that leg is broadcast-only).
+    // Never for interstate: no rider, and in_transit there means on the bus.
+    const trackable =
+      selected &&
+      !isHostHandled(selected) &&
+      (['picked_up', 'in_transit'].includes(selected.status) ||
+        (selected.status === 'assigned' && !!selected.accepted_by_rider_at));
     if (!trackable) {
       setRiderLocation(null);
       setBatchInfo(null);
@@ -557,14 +574,15 @@ export default function TrackOrderScreen() {
       clearInterval(interval);
       supabase.removeChannel(channel);
     };
-  }, [selected?.id, selected?.status]);
+  }, [selected?.id, selected?.status, selected?.accepted_by_rider_at]);
 
   // Dynamic real-time remaining distance and minutes to arrive
-  // (During a return — portal 0094 — the rider is heading back to the pickup
-  // point, so that is what the distance is measured to.)
+  // (Before pickup, and during a return — portal 0094 — the rider is heading
+  // to the pickup point, so that is what the distance is measured to.)
   const isReturning = !!selected?.return_status;
-  const riderTargetLat = isReturning ? selected?.pickup_lat : selected?.dropoff_lat;
-  const riderTargetLng = isReturning ? selected?.pickup_lng : selected?.dropoff_lng;
+  const headingToPickup = isReturning || selected?.status === 'assigned';
+  const riderTargetLat = headingToPickup ? selected?.pickup_lat : selected?.dropoff_lat;
+  const riderTargetLng = headingToPickup ? selected?.pickup_lng : selected?.dropoff_lng;
   const remainingDropoffKm = useMemo(() => {
     if (!riderLocation?.lat || riderTargetLat == null) return null;
     const d = getHaversineDistanceKm(riderLocation.lat, riderLocation.lng, riderTargetLat, riderTargetLng);
@@ -589,8 +607,29 @@ export default function TrackOrderScreen() {
 
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
+
+  // Bubble over the pin the rider is heading to — the pickup until pickup,
+  // the drop-off after — with the live estimate above and its clock time.
+  // Hidden while the location is stale rather than showing an old guess.
+  const etaBubble = useMemo(() => {
+    if (!riderLocation || riderLocation.isStale || liveMinutesLeft == null) return null;
+    if (status === 'assigned' && selected?.rider_arrived_at) {
+      return { atPickup: true, title: 'Rider is here', subtitle: 'At the pickup', tone: 'green' };
+    }
+    const arrivesAt = new Date(Date.now() + liveMinutesLeft * 60000).toISOString();
+    const where = !headingToPickup ? 'Arrives' : isReturning ? 'Back at pickup' : 'At pickup';
+    return {
+      atPickup: headingToPickup,
+      title: `~${liveMinutesLeft} min${stopsAhead > 0 ? '+' : ''}`,
+      subtitle: `${where} ≈ ${formatLagosClockTime(arrivesAt)}`,
+    };
+  }, [riderLocation, liveMinutesLeft, status, selected?.rider_arrived_at, headingToPickup, isReturning, stopsAhead]);
   // A return keeps the order `in_transit`, so the pill says what is really happening.
-  const statusLabel = isReturning ? 'Being returned' : ORDER_STATUS_LABELS[status] || status;
+  const statusLabel = isReturning
+    ? 'Being returned'
+    : isAwaitingConfirmation(selected)
+      ? 'Confirming'
+      : ORDER_STATUS_LABELS[status] || status;
   const currentIndex = status && !isTerminal ? ORDER_STATUSES.indexOf(status) : -1;
 
   // Tracking link stays offered from creation until 7 days after the order
@@ -627,7 +666,14 @@ export default function TrackOrderScreen() {
   }, []);
 
   useEffect(() => {
-    if (!selected || selected.status !== 'created' || isManualMatching(selected)) return;
+    if (
+      !selected ||
+      selected.status !== 'created' ||
+      isAwaitingConfirmation(selected) ||
+      isManualMatching(selected) ||
+      isHostHandled(selected)
+    )
+      return;
 
     const orderId = selected.id;
     // Try straight away too — this also runs the moment an offer lapses and
@@ -635,7 +681,7 @@ export default function TrackOrderScreen() {
     matchOrderNow(orderId);
     const interval = setInterval(() => matchOrderNow(orderId), ORDER_MATCH_POLL_MS);
     return () => clearInterval(interval);
-  }, [selected?.id, selected?.status, selected?.matching_mode, matchOrderNow]);
+  }, [selected?.id, selected?.status, selected?.matching_mode, selected?.awaiting_confirmation_at, matchOrderNow]);
 
   // assigned → created on the same order = the offered rider declined or let
   // the offer expire. Remembered per order so the search card can say so.
@@ -651,8 +697,25 @@ export default function TrackOrderScreen() {
     prevStatusRef.current = { orderId, status: nextStatus };
   }, [selected?.id, selected?.status]);
 
+  // Web order the node agent hasn't confirmed yet (portal 0137): checked
+  // before matching mode, which is 'manual' while it is held.
+  const confirmingOrder =
+    !!selected && selected.status === 'created' && isAwaitingConfirmation(selected);
+
+  // Interstate order (portal 0158): hosts and a bus, never a rider. Shown
+  // when delivered too, for the hosts' steps; not once cancelled.
+  const hostOrder =
+    !!selected &&
+    isHostHandled(selected) &&
+    (selected.status === 'delivered' || !TERMINAL_ORDER_STATUSES.includes(selected.status));
+
   // Automatic order with no rider yet — show the live search card.
-  const findingRider = !!selected && selected.status === 'created' && !isManualMatching(selected);
+  const findingRider =
+    !!selected &&
+    selected.status === 'created' &&
+    !confirmingOrder &&
+    !isManualMatching(selected) &&
+    !isHostHandled(selected);
 
   // Unread rider messages for the Message button (live deliveries only).
   const riderChatUnread = useRiderChatUnread(
@@ -675,14 +738,20 @@ export default function TrackOrderScreen() {
   // replaces the courier card (spec "Screens by order state").
   const choosingRider =
     !!selected &&
+    !confirmingOrder &&
     isManualMatching(selected) &&
     !selected.accepted_by_rider_at &&
     (selected.status === 'created' || selected.status === 'assigned');
 
   // Assigned courier info (name, bike/van, plate)
   const [riderInfo, setRiderInfo] = useState(null);
+  const [reportingRiderId, setReportingRiderId] = useState(null); // order id
   const [pickupPhotoUrl, setPickupPhotoUrl] = useState(null);
   const [loadingPhoto, setLoadingPhoto] = useState(false);
+  // The image itself, after the URL is signed: 'loading' | 'loaded' | 'error'.
+  const [photoImageState, setPhotoImageState] = useState('loading');
+  const [photoAttempt, setPhotoAttempt] = useState(0);
+  const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
 
   useEffect(() => {
     if (!selected?.id || !selected?.assigned_rider_id) {
@@ -698,13 +767,12 @@ export default function TrackOrderScreen() {
     };
   }, [selected?.id, selected?.assigned_rider_id]);
 
-  const photoPath =
-    selected?.package_pickup_photo_path ||
-    selected?.pickup_photo_path ||
-    selected?.package_photo_url ||
-    null;
+  // The rider's pickup photo only. package_photo_url is never shown as one:
+  // a customer's own booking photo (portal 0177) is not proof of pickup.
+  const photoPath = selected?.package_pickup_photo_path || selected?.pickup_photo_path || null;
 
   useEffect(() => {
+    setPhotoImageState('loading');
     if (!photoPath) {
       setPickupPhotoUrl(null);
       return;
@@ -715,24 +783,31 @@ export default function TrackOrderScreen() {
     }
     let cancelled = false;
     setLoadingPhoto(true);
+    setPickupPhotoUrl(null);
     supabase.storage
       .from('pickup-photos')
       .createSignedUrl(photoPath, 3600)
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (cancelled) return;
         setLoadingPhoto(false);
         if (data?.signedUrl) {
           setPickupPhotoUrl(data.signedUrl);
+        } else {
+          console.warn('[TrackOrder] pickup photo signed URL failed:', error?.message);
+          setPhotoImageState('error');
         }
       })
-      .catch(() => {
-        if (!cancelled) setLoadingPhoto(false);
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('[TrackOrder] pickup photo signed URL failed:', err?.message);
+        setLoadingPhoto(false);
+        setPhotoImageState('error');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [photoPath]);
+  }, [photoPath, photoAttempt]);
 
   // Customer self-cancel (customer_cancel_order, rules from portal 0094) —
   // offered until the rider starts the trip. Once a rider has accepted, or
@@ -860,7 +935,9 @@ export default function TrackOrderScreen() {
                     {orderLabel(order)}
                   </Text>
                   <Text style={styles.pickerRowSub}>
-                    {ORDER_STATUS_LABELS[order.status] ?? order.status}
+                    {isAwaitingConfirmation(order)
+                      ? 'Confirming'
+                      : ORDER_STATUS_LABELS[order.status] ?? order.status}
                     {order.created_at ? ` · ${formatTimeAgo(order.created_at)}` : ''}
                   </Text>
                 </Pressable>
@@ -889,12 +966,23 @@ export default function TrackOrderScreen() {
               />
               <Marker
                 coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
-                title="Service Node (Pickup)"
+                title={isHostHandled(selected) ? 'Pickup' : 'Service Node (Pickup)'}
                 description={selected.pickup_label}
                 image={require('../../assets/pins/node.png')}
                 anchor={{ x: 0.5, y: 0.5 }}
                 zIndex={12}
               />
+              {etaBubble?.atPickup ? (
+                <Marker
+                  coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
+                  anchor={{ x: 0.5, y: 1.0 }}
+                  zIndex={20}
+                >
+                  <View style={styles.pickupBubbleWrap}>
+                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                  </View>
+                </Marker>
+              ) : null}
               <Marker
                 coordinate={{ latitude: selected.dropoff_lat, longitude: selected.dropoff_lng }}
                 title="Dropoff Destination"
@@ -903,6 +991,9 @@ export default function TrackOrderScreen() {
                 zIndex={15}
               >
                 <View style={styles.flagPinWrap}>
+                  {etaBubble && !etaBubble.atPickup ? (
+                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                  ) : null}
                   <View style={styles.flagPinBadge}>
                     <Ionicons name="flag" size={13} color="#FFFFFF" />
                   </View>
@@ -943,7 +1034,7 @@ export default function TrackOrderScreen() {
                     title="Your courier"
                     description={
                       liveMinutesLeft
-                        ? `Arriving in ~${liveMinutesLeft} mins${etaHedge} (${remainingDropoffKm || ''} km away)`
+                        ? `${headingToPickup ? 'At pickup' : 'Arriving'} in ~${liveMinutesLeft} mins${etaHedge} (${remainingDropoffKm || ''} km away)`
                         : riderLocation.isStale
                         ? 'Location may be out of date'
                         : 'Courier en route'
@@ -1136,6 +1227,16 @@ export default function TrackOrderScreen() {
         {/* The rider reported being paid short on this cash delivery (portal 0108) */}
         {selected ? <CashShortfallPanel order={selected} /> : null}
 
+        {/* Standard re-weighed at 20%+ over: accept / pay the extra (portal 0177) */}
+        {selected ? (
+          <SizeExtraCard
+            order={selected}
+            onUpdated={(fields) =>
+              setOrders((prev) => prev.map((o) => (o.id === selected.id ? { ...o, ...fields } : o)))
+            }
+          />
+        ) : null}
+
         {riderAtPickup ? (
           <View style={styles.arrivedBanner}>
             <View style={styles.arrivedIconWrap}>
@@ -1151,7 +1252,8 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {/* Cash on delivery — receiver pays the rider on arrival (payment_method 'cash') */}
-        {selected?.payment_method === 'cash' && !isTerminal && !isReturning ? (
+        {/* Interstate: paid to the sending host, said on InterstateOrderCard. */}
+        {selected?.payment_method === 'cash' && !isTerminal && !isReturning && !isHostHandled(selected) ? (
           <View style={styles.codBanner}>
             <View style={styles.codIconWrap}>
               <Ionicons name="cash-outline" size={18} color="#B45309" />
@@ -1163,11 +1265,11 @@ export default function TrackOrderScreen() {
               {/* Who the rider says paid them (portal 0108) */}
               <Text style={styles.codText}>
                 {selected.cash_received_from === 'sender'
-                  ? `Your rider confirmed you paid ${naira(selected.price_kobo)} in cash. The receiver pays nothing. Contact support if that is not right.`
+                  ? `Your rider confirmed you paid ${naira(cashToPayKobo(selected))} in cash. The receiver pays nothing. Contact support if that is not right.`
                   : selected.cash_received_from === 'receiver'
-                    ? `Your rider confirmed the receiver paid ${naira(selected.price_kobo)} in cash.`
+                    ? `Your rider confirmed the receiver paid ${naira(cashToPayKobo(selected))} in cash.`
                     : selected.price_kobo != null
-                      ? `The receiver pays ${naira(selected.price_kobo)} in cash to the courier on delivery.`
+                      ? `The receiver pays ${naira(cashToPayKobo(selected))} in cash to the courier on delivery.`
                       : 'The receiver pays the courier in cash on delivery.'}
               </Text>
             </View>
@@ -1175,7 +1277,8 @@ export default function TrackOrderScreen() {
         ) : null}
 
         {/* Card or cash, the Pay button, and refund status (portal 0096) */}
-        {selected && !isReturning && status !== 'returned' ? (
+        {/* No card payment for interstate (portal 0175 §4). */}
+        {selected && !isReturning && status !== 'returned' && !isHostHandled(selected) ? (
           <PaymentCard
             order={selected}
             autoPay={payParam === '1' && selected.id === initialOrderId}
@@ -1212,6 +1315,10 @@ export default function TrackOrderScreen() {
             Your orders will show up here once you send a package.
           </Text>
         ) : null}
+
+        {confirmingOrder ? <ConfirmingOrderCard order={selected} /> : null}
+
+        {hostOrder ? <InterstateOrderCard order={selected} /> : null}
 
         {findingRider ? (
           <FindingRiderCard
@@ -1251,13 +1358,13 @@ export default function TrackOrderScreen() {
               </View>
 
               <View style={styles.flex}>
-                <View style={styles.courierNameRow}>
-                  <View style={styles.courierNameLeft}>
-                    <Text style={styles.courierName} numberOfLines={1}>
-                      {riderInfo?.name || 'Assigned Courier'}
-                    </Text>
-                    <StatusPill label="COURIER" variant="green" size="sm" />
-                  </View>
+                {/* Name gets its own line: sharing a row with the pills let
+                    them squeeze it to "D…" or nothing on large font sizes. */}
+                <Text style={styles.courierName} numberOfLines={1}>
+                  {riderInfo?.name || 'Assigned Courier'}
+                </Text>
+                <View style={styles.courierPillRow}>
+                  <StatusPill label="COURIER" variant="green" size="sm" />
                   {formatRiderRating(riderInfo?.rating) ? (
                     <View style={styles.courierRatingPill}>
                       <Ionicons name="star" size={11} color="#F59E0B" />
@@ -1323,6 +1430,22 @@ export default function TrackOrderScreen() {
                 <CallButton order={selected} compact style={styles.courierCallBtn} />
               </View>
             ) : null}
+
+            {/* Report the rider to NodeLink support (portal 0118) */}
+            <Pressable
+              style={styles.reportRiderLink}
+              onPress={() => setReportingRiderId(selected.id)}
+              hitSlop={6}
+              accessibilityRole="button"
+            >
+              <Ionicons name="flag-outline" size={13} color={colors.muted} />
+              <Text style={styles.reportRiderText}>Report rider</Text>
+            </Pressable>
+            <ReportRiderSheet
+              visible={reportingRiderId === selected.id}
+              orderId={selected.id}
+              onClose={() => setReportingRiderId(null)}
+            />
           </View>
         ) : null}
 
@@ -1478,6 +1601,13 @@ export default function TrackOrderScreen() {
                     {extraForRiderLine(selected, naira) ? (
                       <Text style={styles.detailsExtraNote}>{extraForRiderLine(selected, naira)}</Text>
                     ) : null}
+                    {orderDiscountKobo(selected) > 0 ? (
+                      <Text style={styles.detailsExtraNote}>
+                        {`${selected.promo_code ? `Code ${selected.promo_code}` : 'Discount'} −${naira(
+                          orderDiscountKobo(selected)
+                        )} · you pay ${naira(cashToPayKobo(selected))}`}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
               ) : null}
@@ -1559,7 +1689,8 @@ export default function TrackOrderScreen() {
             </View>
 
             {/* Pickup verification photo — proof the package was collected. */}
-            {photoPath || ['picked_up', 'in_transit', 'delivered'].includes(status) ? (
+            {/* Not on interstate: no rider takes a pickup photo. */}
+            {photoPath || (['picked_up', 'in_transit', 'delivered'].includes(status) && !isHostHandled(selected)) ? (
               <View style={styles.detailsSection}>
                 <View style={styles.photoHeader}>
                   <View style={styles.photoIconBadge}>
@@ -1583,14 +1714,50 @@ export default function TrackOrderScreen() {
                     <ActivityIndicator size="small" color={colors.green} />
                     <Text style={styles.photoLoadingText}>Loading verified photo…</Text>
                   </View>
+                ) : photoImageState === 'error' ? (
+                  <Pressable
+                    style={styles.photoErrorBox}
+                    onPress={() => setPhotoAttempt((n) => n + 1)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading the pickup photo"
+                  >
+                    <Ionicons name="refresh" size={18} color={colors.charcoal} />
+                    <Text style={styles.photoErrorText}>Couldn't load the photo. Tap to retry.</Text>
+                  </Pressable>
                 ) : pickupPhotoUrl ? (
-                  <View style={styles.photoFrame}>
+                  <Pressable
+                    style={styles.photoFrame}
+                    onPress={() => setPhotoViewerOpen(true)}
+                    disabled={photoImageState !== 'loaded'}
+                    accessibilityRole="imagebutton"
+                    accessibilityLabel="Open the pickup photo"
+                  >
                     <Image
+                      // A new key per attempt makes a retry really re-request it.
+                      key={`${pickupPhotoUrl}#${photoAttempt}`}
                       source={{ uri: pickupPhotoUrl }}
                       style={styles.photoImage}
                       resizeMode="cover"
+                      // Phone photos are ~2000x4000; decode at the frame's
+                      // size, not full resolution, for the thumbnail.
+                      resizeMethod="resize"
+                      onLoad={() => setPhotoImageState('loaded')}
+                      onError={(e) => {
+                        console.warn('[TrackOrder] pickup photo failed to load:', e?.nativeEvent?.error);
+                        setPhotoImageState('error');
+                      }}
                     />
-                  </View>
+                    {photoImageState === 'loading' ? (
+                      <View style={styles.photoOverlay} pointerEvents="none">
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      </View>
+                    ) : (
+                      <View style={styles.photoZoomBadge} pointerEvents="none">
+                        <Ionicons name="expand" size={14} color="#FFFFFF" />
+                        <Text style={styles.photoZoomText}>Tap to view</Text>
+                      </View>
+                    )}
+                  </Pressable>
                 ) : (
                   <View style={styles.photoFallbackBox}>
                     <Ionicons name="shield-checkmark" size={20} color={colors.green} />
@@ -1605,7 +1772,16 @@ export default function TrackOrderScreen() {
           </ViewShot>
         ) : null}
 
-        {selected && status === 'delivered' ? <RateRiderPrompt orderId={selected.id} /> : null}
+        <PhotoViewer
+          visible={photoViewerOpen && !!pickupPhotoUrl}
+          uri={pickupPhotoUrl}
+          title="Pickup photo"
+          onClose={() => setPhotoViewerOpen(false)}
+        />
+
+        {selected && status === 'delivered' && !isHostHandled(selected) ? (
+          <RateRiderPrompt orderId={selected.id} />
+        ) : null}
 
         {selected && isTerminal ? (
           <View style={styles.terminalCard}>
@@ -1615,7 +1791,8 @@ export default function TrackOrderScreen() {
               <Text style={styles.terminalReason}>{selected.status_reason}</Text>
             ) : null}
           </View>
-        ) : selected ? (
+        ) : selected && !isHostHandled(selected) ? (
+          // Interstate shows the hosts' steps on InterstateOrderCard instead.
           <View style={styles.timelineCard}>
             <View style={styles.timelineHeader}>
               <Text style={styles.timelineTitle}>TRIP PROGRESS</Text>
@@ -1632,9 +1809,19 @@ export default function TrackOrderScreen() {
               {['assigned', 'picked_up', 'in_transit', 'delivered'].map((stepKey, idx, arr) => {
                 const stepOrder = ['created', 'assigned', 'picked_up', 'in_transit', 'delivered'];
                 const stepIdx = stepOrder.indexOf(stepKey);
-                const isDelivered = status === 'delivered';
-                const done = isDelivered ? true : currentIndex > stepIdx;
-                const isCurrent = !isDelivered && currentIndex === stepIdx;
+                // Same rule as the rider's OrderStepper: a step is ticked as
+                // soon as the order reaches it, and the dot sits on the next
+                // one. (It used to put the dot on the reached step, so a
+                // picked-up order showed "Picked Up" unticked here while the
+                // rider's app had it ticked.)
+                // `assigned` without accepted_by_rider_at is only an offer
+                // the rider hasn't taken, so it counts as still `created`.
+                // While no rider has accepted, nothing is ticked or marked
+                // next — the finding-a-rider card says what's happening.
+                const reached =
+                  status === 'assigned' && !selected?.accepted_by_rider_at ? 0 : currentIndex;
+                const done = reached >= stepIdx;
+                const isCurrent = reached >= 1 && reached + 1 === stepIdx;
                 const isLast = idx === arr.length - 1;
                 const labels = {
                   assigned: 'Accepted',
@@ -1671,7 +1858,7 @@ export default function TrackOrderScreen() {
                     </View>
                     {!isLast && (
                       <View
-                        style={[styles.stepperLine, (done || isCurrent) && styles.stepperLineDone]}
+                        style={[styles.stepperLine, done && styles.stepperLineDone]}
                       />
                     )}
                   </View>
@@ -1962,6 +2149,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Lifts the pickup bubble's tail clear of the node pin (anchored at its centre).
+  pickupBubbleWrap: { paddingBottom: 20 },
   flagPinBadge: {
     width: 28,
     height: 28,
@@ -2081,23 +2270,17 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
   },
-  courierNameRow: {
+  courierPillRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  courierNameLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
-    flex: 1,
+    marginTop: 4,
   },
   courierName: {
     fontSize: 15,
     fontWeight: '700',
     color: colors.charcoal,
-    flexShrink: 1,
   },
   courierRatingPill: {
     flexDirection: 'row',
@@ -2183,6 +2366,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BFDBFE',
   },
+  reportRiderLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    gap: 5,
+    marginTop: 12,
+    paddingVertical: 2,
+  },
+  reportRiderText: { color: colors.muted, fontSize: 12, fontWeight: '600' },
   cancelBtn: {
     alignItems: 'center',
     backgroundColor: '#FEECEC',
@@ -2316,6 +2509,44 @@ const styles = StyleSheet.create({
   photoImage: {
     width: '100%',
     height: '100%',
+  },
+  photoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoZoomBadge: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: 'rgba(15,23,42,0.7)',
+  },
+  photoZoomText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  photoErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    backgroundColor: '#F8FAFC',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  photoErrorText: {
+    flex: 1,
+    fontSize: 12,
+    color: colors.charcoal,
+    fontWeight: '500',
   },
   photoFallbackBox: {
     flexDirection: 'row',

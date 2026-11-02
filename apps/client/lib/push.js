@@ -24,12 +24,20 @@ const ORDER_CASH_TYPES = [
   'order_cash_shortfall_reported',
   'order_cash_shortfall_charge',
 ];
+// Standard re-weigh (portal 0177): the parcel came in 20%+ heavier and the
+// sender owes an extra; and the extra was paid. Each opens the order.
+const ORDER_SIZE_TYPES = ['order_size_recheck_charge', 'order_size_extra_paid'];
+// A node opened where this customer asked for one (portal 0178). No order:
+// the tap opens the pickup screen (lib/orderNotificationRoute.js).
+const NODE_OPENED_TYPE = 'order_node_opened';
 // Pushes whose tap opens the order (tracking, or rating for delivered).
 // A new message from the rider on an order's chat (portal 0091).
 const CHAT_MESSAGE_PUSH_TYPE = 'chat_message';
 const ORDER_TAP_TYPES = [
   ...ORDER_STATUS_TYPES,
   ...ORDER_CASH_TYPES,
+  ...ORDER_SIZE_TYPES,
+  NODE_OPENED_TYPE,
   RIDER_ARRIVED_PUSH_TYPE,
   CHAT_MESSAGE_PUSH_TYPE,
 ];
@@ -123,7 +131,10 @@ export async function initPush() {
       return;
     }
     if (
-      (ORDER_STATUS_TYPES.includes(type) || ORDER_CASH_TYPES.includes(type)) &&
+      (ORDER_STATUS_TYPES.includes(type) ||
+        ORDER_CASH_TYPES.includes(type) ||
+        ORDER_SIZE_TYPES.includes(type) ||
+        type === NODE_OPENED_TYPE) &&
       remoteMessage?.notification
     ) {
       await showOrderStatusNotification(

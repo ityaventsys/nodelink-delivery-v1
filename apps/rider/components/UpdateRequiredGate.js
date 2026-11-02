@@ -1,16 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Linking, Modal, StyleSheet, Text, View } from 'react-native';
+import { AppState, Modal, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography } from '../lib/theme';
 import { Button } from './Button';
 import { checkUpdateRequired } from '../lib/appVersion';
+import { offerStoreUpdate, openStoreUpdate } from '../lib/storeUpdate';
 import { getState } from '../lib/riderState';
 
 const RECHECK_MS = 15 * 60 * 1000;
 
 /**
  * Full-screen "Update required" block for a build older than the portal's
- * minimum supported version. Checked at launch and when the app returns to
+ * minimum supported version; "Update now" uses Play's in-app update when it
+ * can, else the store page. Checked at launch and when the app returns to
  * the foreground. A rider with a delivery in hand is never blocked — the
  * check runs again once the job is done.
  */
@@ -26,7 +28,10 @@ export function UpdateRequiredGate() {
       if (getState().activeOrder) return;
       lastCheckRef.current = Date.now();
       const result = await checkUpdateRequired();
-      if (!cancelled) setRequired(result);
+      if (cancelled) return;
+      setRequired(result);
+      // Not required: offer Play's optional update if it has one (lib/storeUpdate.js).
+      if (!result) offerStoreUpdate();
     };
 
     check();
@@ -52,11 +57,10 @@ export function UpdateRequiredGate() {
           {required.message ||
             'This version of NodeLink Rider is no longer supported. Update the app to keep receiving jobs.'}
         </Text>
-        {required.storeUrl ? (
-          <Button block size="lg" onPress={() => Linking.openURL(required.storeUrl).catch(() => {})}>
-            Update now
-          </Button>
-        ) : null}
+        {/* Falls back to the Play page when the portal has no store_url. */}
+        <Button block size="lg" onPress={() => openStoreUpdate(required.storeUrl)}>
+          Update now
+        </Button>
       </View>
     </Modal>
   );

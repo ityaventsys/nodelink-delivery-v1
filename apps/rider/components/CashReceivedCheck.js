@@ -27,7 +27,7 @@ export function CashReceivedCheck({ order, style }) {
   const { paidBy, saving, error, setPaidBy } = useCashReceived(order);
   if (!needsCashConfirmation(order)) return null;
 
-  const { totalKobo } = getOrderMoney(order);
+  const { collectKobo } = getOrderMoney(order);
 
   return (
     <View style={[styles.box, paidBy && styles.boxDone, style]}>
@@ -39,8 +39,8 @@ export function CashReceivedCheck({ order, style }) {
         />
         <Text style={[styles.title, paidBy && styles.titleDone]}>
           {paidBy
-            ? `${formatNaira(totalKobo)} received from the ${paidBy}`
-            : `Have you received the ${formatNaira(totalKobo)}?`}
+            ? `${formatNaira(collectKobo)} received from the ${paidBy}`
+            : `Have you received the ${formatNaira(collectKobo)}?`}
         </Text>
       </View>
       <View style={styles.optionRow}>

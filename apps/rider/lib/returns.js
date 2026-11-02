@@ -135,7 +135,7 @@ export async function fetchReturnOutcome(orderId) {
   try {
     const { data } = await supabase
       .from('orders')
-      .select('id, status, return_status, return_settlement, price_kobo, status_reason, reference')
+      .select('id, status, return_status, return_settlement, price_kobo, amount_to_collect_kobo, payment_method, customer_paid_at, status_reason, reference')
       .eq('id', orderId)
       .maybeSingle();
     return data || null;

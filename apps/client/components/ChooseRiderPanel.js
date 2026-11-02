@@ -87,6 +87,11 @@ export default function ChooseRiderPanel({ order, assignedRiderName, onOrderPatc
     setActionError(null);
     const { data, error, code } = await chooseRider(orderId, rider.rider_id);
     setBusyRiderId(null);
+    // Held web order (portal 0137): show the waiting state, not an error.
+    if (code === 'awaiting_confirmation') {
+      onOrderPatch?.({ awaiting_confirmation_at: order.awaiting_confirmation_at ?? new Date().toISOString() });
+      return;
+    }
     if (error) {
       setActionError(error);
       if (code === 'rider_unavailable') loadRiders();
@@ -122,6 +127,10 @@ export default function ChooseRiderPanel({ order, assignedRiderName, onOrderPatc
     setActionError(null);
     const { data, error, code } = await switchToAutoMatching(orderId);
     setSwitching(false);
+    if (code === 'awaiting_confirmation') {
+      onOrderPatch?.({ awaiting_confirmation_at: order.awaiting_confirmation_at ?? new Date().toISOString() });
+      return;
+    }
     if (error && code !== 'auto') {
       setActionError(error);
       return;

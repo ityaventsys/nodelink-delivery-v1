@@ -22,6 +22,19 @@ export function hasOverlayPermission() {
   }
 }
 
+/**
+ * The pill under the bubble icon: `text` as-is (an ETA), or a countdown the
+ * native side keeps ticking when `deadlineAt` (ms) is given. Nothing clears
+ * it. No-op on iOS and on a binary built before setStatus existed.
+ * @param {{ text?: string|null, deadlineAt?: number|null } | null} status
+ */
+export function setOverlayStatus(status) {
+  if (typeof Native?.setStatus !== 'function') return;
+  try {
+    Native.setStatus(status?.text ?? null, status?.deadlineAt > 0 ? status.deadlineAt : 0);
+  } catch (_) {}
+}
+
 /** Opens Android's "Display over other apps" screen for this app. */
 export function openOverlayPermissionSettings() {
   try {
@@ -49,6 +62,7 @@ export async function enableOverlay() {
 }
 
 export async function disableOverlay() {
+  setOverlayStatus(null);
   try {
     Native?.setEnabled(false);
   } catch (_) {}

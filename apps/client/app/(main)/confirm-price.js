@@ -1,13 +1,16 @@
 import { useEffect, useState, useRef } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView, TextInput } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ScrollView, TextInput, Alert } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, elevation, typography } from '../../lib/theme';
 import Button from '../../components/Button';
 import KeyboardAvoider from '../../components/KeyboardAvoider';
+import DiscountCard from '../../components/DiscountCard';
 import { useOrderDraft, dropoffLabel } from '../../lib/orderDraft';
 import { linkReorder } from '../../lib/orderReturns';
-import { fetchCardFee, setPaymentMethod } from '../../lib/orderPayments';
+import { applyOrderDiscounts } from '../../lib/rewards';
+import { cancelOrder } from '../../lib/orderCancel';
+import { fetchCardFee, setPaymentMethod, useCardPaymentsEnabled } from '../../lib/orderPayments';
 import { supabase } from '../../lib/supabaseClient';
 import {
   instantQuoteArgs,
@@ -18,6 +21,8 @@ import {
   isEstimatedQuote,
   routeMinsFromSeconds,
 } from '../../lib/routeDuration';
+import { dimsArgs } from '../../lib/interstate';
+import { BookingPhotoError, bookingPhotoErrorText, uploadBookingPhoto } from '../../lib/bookingPhoto';
 import { formatRbtDuration, formatLagosClockTime, promiseTextFor } from '../../lib/deliveryOptions';
 import { LIABILITY_CAP_FLOOR_NAIRA, LIABILITY_CAP_FEE_MULTIPLIER, formatNaira } from '../../lib/packageValue';
 import { EXTRA_QUICK_PICKS_KOBO, maxExtraKobo } from '../../lib/riderChoice';
@@ -61,9 +66,18 @@ export default function ConfirmPriceScreen() {
   // the rider on delivery; 'online' — the customer pays by card, which must
   // happen before the rider can pick up. Chosen here so the customer can pay
   // straight away instead of when the rider is already waiting.
-  const [paymentMethod, setPaymentMethodChoice] = useState('cash');
+  const [paymentMethodChoice, setPaymentMethodChoice] = useState('cash');
+  const cardEnabled = useCardPaymentsEnabled();
+  const paymentMethod = cardEnabled ? paymentMethodChoice : 'cash';
   const [cardFeeKobo, setCardFeeKobo] = useState(null);
   const payTotalKobo = draft.quoteKobo != null ? draft.quoteKobo + extraKobo : null;
+  // Code / coupon the server accepted in its preview (portal 0159) — applied
+  // to the order straight after create_order. preview.amount_kobo = "You pay".
+  const [discount, setDiscount] = useState({ code: null, couponId: null, preview: null });
+  const youPayKobo =
+    discount.preview && payTotalKobo != null && discount.preview.amount_kobo < payTotalKobo
+      ? discount.preview.amount_kobo
+      : null;
 
   useEffect(() => {
     if (paymentMethod !== 'online' || !payTotalKobo) return;
@@ -82,6 +96,12 @@ export default function ConfirmPriceScreen() {
   }, [paymentMethod, payTotalKobo]);
 
   const isNodesend = draft.vehicleType === 'NODESEND';
+  // Dropoff's one route lookup (pickup → drop-off). Time in traffic when the
+  // lookup had it, else the plain drive time; null when the lookup failed.
+  const tripKm =
+    draft.routeDistanceMeters != null ? (draft.routeDistanceMeters / 1000).toFixed(1) : null;
+  const tripSeconds = draft.routeTrafficSeconds ?? draft.routeDurationSeconds;
+  const tripMins = tripSeconds != null ? Math.max(1, Math.ceil(tripSeconds / 60)) : null;
   const extraCapKobo = maxExtraKobo(draft.quoteKobo);
   const extraOverCap = extraKobo > extraCapKobo;
 
@@ -105,13 +125,21 @@ export default function ConfirmPriceScreen() {
     const weightKg = parseFloat(draft.packageWeightKg);
     const isScheduled = draft.deliveryOption === 'SCHEDULED';
     const isFlatRate = draft.deliveryOption === 'SAME_DAY' || draft.deliveryOption === 'STANDARD';
-    const vehicleType = draft.vehicleType || 'BIKE';
-    // Standard is disabled in this app, but if it's ever re-enabled: on a long
-    // trip it must be priced by quote_long_haul_price, never quote_standard_price
-    // (flat ₦6,000, create_order would reject it) — portal 0084 §2.
-    if (draft.deliveryOption === 'STANDARD' && draft.routeOptions?.STANDARD?.long_haul) {
+    // Portal 0157: Standard is NodeSend-only — create_order refuses it on a Bike.
+    const vehicleType = draft.deliveryOption === 'STANDARD' ? 'NODESEND' : draft.vehicleType || 'BIKE';
+    // Long-distance Standard must be priced by quote_long_haul_price, never
+    // quote_standard_price (portal 0084 §2), and Standard to another state has
+    // its own booking (0158) — Dropoff already stops both; this is the backstop.
+    const standardRow = draft.routeOptions?.STANDARD;
+    // Standard is quoted on the size Dropoff asked for (portal 0157); the
+    // re-quote and create_order must send the same one.
+    const sizeArgs =
+      draft.deliveryOption === 'STANDARD'
+        ? dimsArgs(draft)
+        : { p_length_cm: null, p_width_cm: null, p_height_cm: null };
+    if (draft.deliveryOption === 'STANDARD' && (standardRow?.long_haul || standardRow?.interstate)) {
       setCreating(false);
-      setError('Long-distance Standard delivery isn’t available in the app yet. Choose Instant.');
+      setError('Standard delivery for this trip can’t be booked in the app yet. Go back and choose another speed.');
       return;
     }
     // An option can close while this screen is open (portal 0105: night
@@ -149,9 +177,7 @@ export default function ConfirmPriceScreen() {
       const rpcName = draft.deliveryOption === 'SAME_DAY' ? 'quote_same_day_price' : 'quote_standard_price';
       const { data, error: quoteError } = await supabase.rpc(rpcName, {
         p_package_weight_kg: weightKg,
-        p_length_cm: null,
-        p_width_cm: null,
-        p_height_cm: null,
+        ...sizeArgs,
         p_vehicle_type: vehicleType,
         ...distanceQuoteArgs(draft),
       });
@@ -211,6 +237,21 @@ export default function ConfirmPriceScreen() {
       customerPhone = client?.phone ?? null;
     }
 
+    // Standard's optional item photo (portal 0177), uploaded just before the
+    // booking. Other speeds never send one: the server refuses it.
+    let bookingPhotoPath = null;
+    if (draft.deliveryOption === 'STANDARD' && draft.bookingPhotoUri) {
+      try {
+        const uploaded = await uploadBookingPhoto(draft);
+        bookingPhotoPath = uploaded.path;
+        patch({ bookingPhotoPath: uploaded.path, bookingPhotoUploadedAt: uploaded.uploadedAt });
+      } catch (err) {
+        setCreating(false);
+        setError(err instanceof BookingPhotoError ? err.message : 'Could not upload the photo. Try again.');
+        return;
+      }
+    }
+
     const { data, error: rpcError } = await supabase.rpc('create_order', {
       p_pickup_node_id: draft.nodeId,
       p_pickup_label: draft.pickupLabel,
@@ -229,11 +270,9 @@ export default function ConfirmPriceScreen() {
       p_package_weight_kg: weightKg,
       p_package_type: draft.packageType,
       p_package_description: draft.packageDescription || null,
-      p_package_photo_url: null,
+      p_package_photo_url: bookingPhotoPath,
       p_customer_phone: customerPhone,
-      p_length_cm: null,
-      p_width_cm: null,
-      p_height_cm: null,
+      ...sizeArgs,
       p_vehicle_type: vehicleType,
       // Portal 0104: the road distance every quote above was given.
       ...createOrderDistanceArg(draft),
@@ -261,10 +300,14 @@ export default function ConfirmPriceScreen() {
           : {}),
     });
 
-    setCreating(false);
-
+    // `creating` stays on until the screen leaves: the discount step, payment
+    // switch and matching below all run on the new order, and a second tap
+    // would place another one.
     if (rpcError) {
-      setError(friendlyError(rpcError));
+      setCreating(false);
+      // A refused photo is re-taken, not re-sent: forget the upload.
+      if (rpcError.hint === 'photo_invalid') patch({ bookingPhotoPath: null, bookingPhotoUploadedAt: null });
+      setError(bookingPhotoErrorText(rpcError) || friendlyError(rpcError));
       setManualQuoteBlocked(OVER_WEIGHT_ERROR_RE.test(rpcError.message ?? ''));
       return;
     }
@@ -272,8 +315,28 @@ export default function ConfirmPriceScreen() {
     let order = Array.isArray(data) ? data[0] : data;
 
     if (!order?.id) {
+      setCreating(false);
       setError('Something went wrong creating the order. Try again.');
       return;
+    }
+
+    // Portal 0159: always, and before a rider can accept — it also applies a
+    // friend's code waiting from sign-up. A failure leaves the order at the
+    // full price; the customer keeps it or cancels.
+    const applied = await applyOrderDiscounts(order.id, { code: discount.code, couponId: discount.couponId });
+    if (applied.order) {
+      order = { ...order, ...applied.order };
+    } else if (discount.code || discount.couponId) {
+      const keep = await askKeepWithoutDiscount(applied.error, freshPriceKobo + extraKobo);
+      if (!keep) {
+        const cancelled = await cancelOrder(order.id, 'Discount could not be applied');
+        if (cancelled.ok) {
+          setCreating(false);
+          setError('Order cancelled. Nothing was charged.');
+          return;
+        }
+        setError(cancelled.error || 'Could not cancel the order. Open it from Track to cancel.');
+      }
     }
 
     // Orders are created as cash (portal 0077); card is a switch on the
@@ -390,6 +453,23 @@ export default function ConfirmPriceScreen() {
             </View>
           </View>
 
+          {tripKm != null || tripMins != null ? (
+            <>
+              <View style={styles.divider} />
+              <View style={styles.gridRow}>
+                <View style={styles.gridCol}>
+                  <Text style={styles.k}>Distance</Text>
+                  <Text style={styles.v}>{tripKm != null ? `${tripKm} km` : '—'}</Text>
+                </View>
+
+                <View style={styles.gridCol}>
+                  <Text style={styles.k}>Travel time</Text>
+                  <Text style={styles.v}>{tripMins != null ? formatRbtDuration(tripMins) : '—'}</Text>
+                </View>
+              </View>
+            </>
+          ) : null}
+
           {draft.packageDescription ? (
             <>
               <View style={styles.divider} />
@@ -409,6 +489,9 @@ export default function ConfirmPriceScreen() {
             <Text style={styles.priceBreakdown}>
               ({naira(draft.quoteKobo)} + {naira(extraKobo)} extra)
             </Text>
+          ) : null}
+          {youPayKobo != null ? (
+            <Text style={styles.youPay}>You pay {naira(youPayKobo)} after your discount</Text>
           ) : null}
           {draft.deliveryOption === 'INSTANT' && draft.quoteDetails?.night_surge_kobo > 0 ? (
             <Text style={styles.priceBreakdown}>
@@ -536,13 +619,14 @@ export default function ConfirmPriceScreen() {
               title: 'Cash on delivery',
               sub: 'The receiver pays the rider in cash when the package arrives.',
             },
-            {
+            // Hidden while card payments are switched off (portal 0120).
+            cardEnabled && {
               key: 'online',
               icon: 'card-outline',
               title: 'Pay by card now',
               sub: 'You pay in the app after confirming. The rider can only pick up once it is paid.',
             },
-          ].map((opt) => {
+          ].filter(Boolean).map((opt) => {
             const active = paymentMethod === opt.key;
             return (
               <Pressable
@@ -572,6 +656,13 @@ export default function ConfirmPriceScreen() {
             </Text>
           ) : null}
         </View>
+
+        <DiscountCard
+          priceKobo={payTotalKobo}
+          boostKobo={extraKobo}
+          disabled={creating}
+          onChange={setDiscount}
+        />
 
         {/* Policy Checkbox */}
         <Pressable
@@ -615,6 +706,21 @@ export default function ConfirmPriceScreen() {
       </ScrollView>
     </KeyboardAvoider>
   );
+}
+
+/** Discount refused after the order exists: keep it at full price, or cancel. */
+function askKeepWithoutDiscount(reason, fullKobo) {
+  return new Promise((resolve) => {
+    Alert.alert(
+      'Discount not added',
+      `${reason} Your order is placed at the full price, ${naira(fullKobo)}.`,
+      [
+        { text: 'Cancel order', style: 'destructive', onPress: () => resolve(false) },
+        { text: 'Keep order', onPress: () => resolve(true) },
+      ],
+      { cancelable: false }
+    );
+  });
 }
 
 function friendlyError(error) {
@@ -813,6 +919,7 @@ const styles = StyleSheet.create({
   },
   arrival: { color: '#16A34A', fontSize: 13, fontWeight: '700' },
   priceBreakdown: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 2 },
+  youPay: { color: '#16A34A', fontSize: 14, fontWeight: '800', marginTop: 4 },
   estimateNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',

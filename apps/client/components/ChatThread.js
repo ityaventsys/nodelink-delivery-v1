@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -37,15 +37,20 @@ function formatElapsed(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-const Bubble = memo(function Bubble({ msg, incomingLabel }) {
+const Bubble = memo(function Bubble({ msg, incomingLabel, onLongPress }) {
   const mine = msg.sender_role === 'customer';
   const isVoice = msg.kind === 'voice';
   const isFile = msg.kind === 'file';
   const isNodeAgent = msg.sender_role === 'agent' || /agent/i.test(incomingLabel);
+  const longPress = onLongPress && !mine && !msg.pending ? () => onLongPress(msg) : undefined;
 
   return (
     <View style={[styles.bubbleWrapper, mine ? styles.bubbleMineAlign : styles.bubbleTheirsAlign]}>
-      <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
+      <Pressable
+        style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}
+        onLongPress={longPress}
+        disabled={!longPress}
+      >
         {!mine ? (
           <View style={styles.senderBadgeRow}>
             <View style={[styles.senderPill, isNodeAgent ? styles.senderPillAgent : styles.senderPillCourier]}>
@@ -84,12 +89,12 @@ const Bubble = memo(function Bubble({ msg, incomingLabel }) {
             />
           ) : null}
         </View>
-      </View>
+      </Pressable>
     </View>
   );
 });
 
-const MessageList = memo(function MessageList({ listRef, messages, incomingLabel, emptyText }) {
+const MessageList = memo(function MessageList({ listRef, messages, incomingLabel, emptyText, onLongPressMessage }) {
   return (
     <FlatList
       ref={listRef}
@@ -97,7 +102,9 @@ const MessageList = memo(function MessageList({ listRef, messages, incomingLabel
       keyExtractor={(m) => String(m.id)}
       contentContainerStyle={styles.listContent}
       keyboardShouldPersistTaps="handled"
-      renderItem={({ item }) => <Bubble msg={item} incomingLabel={incomingLabel} />}
+      renderItem={({ item }) => (
+        <Bubble msg={item} incomingLabel={incomingLabel} onLongPress={onLongPressMessage} />
+      )}
       onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
       onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
       showsVerticalScrollIndicator={false}
@@ -138,11 +145,16 @@ export default function ChatThread({
   onSend,
   onSendVoice,
   onSendFile,
+  reportLabel,
+  onReport,
+  onReportMessage,
 }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [input, setInput] = useState('');
   const [attachOpen, setAttachOpen] = useState(false);
+  // Header "more" menu ({ msg: null }) or a long-pressed incoming message.
+  const [menuFor, setMenuFor] = useState(null);
   const listRef = useRef(null);
   const { showToast } = useToast();
 
@@ -227,6 +239,15 @@ export default function ChatThread({
     }
   }
 
+  const openMessageMenu = useCallback((msg) => setMenuFor({ msg }), []);
+
+  function pickReport() {
+    const msg = menuFor?.msg;
+    setMenuFor(null);
+    if (msg) onReportMessage?.(msg);
+    else onReport?.();
+  }
+
   useEffect(() => {
     if (recStatus === 'recording' && recElapsedMs >= MAX_VOICE_MS && !autoStoppedRef.current) {
       autoStoppedRef.current = true;
@@ -271,6 +292,17 @@ export default function ChatThread({
             <Text style={styles.callHeaderText}>Call</Text>
           </Pressable>
         ) : null}
+
+        {onReport ? (
+          <Pressable
+            style={styles.moreBtn}
+            onPress={() => setMenuFor({ msg: null })}
+            hitSlop={6}
+            accessibilityLabel="More options"
+          >
+            <Ionicons name="ellipsis-vertical" size={18} color={colors.charcoal} />
+          </Pressable>
+        ) : null}
       </View>
 
       <KeyboardAvoider style={styles.wrap}>
@@ -293,6 +325,7 @@ export default function ChatThread({
             messages={messages}
             incomingLabel={incomingLabel}
             emptyText={emptyText}
+            onLongPressMessage={onReportMessage ? openMessageMenu : undefined}
           />
         )}
 
@@ -395,6 +428,17 @@ export default function ChatThread({
             </View>
           </Pressable>
         </Modal>
+
+        <Modal visible={Boolean(menuFor)} transparent animationType="fade" onRequestClose={() => setMenuFor(null)}>
+          <Pressable style={styles.sheetBackdrop} onPress={() => setMenuFor(null)}>
+            <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 24) }]}>
+              <Pressable style={styles.sheetRow} onPress={pickReport}>
+                <Ionicons name="flag-outline" size={20} color={colors.orange} />
+                <Text style={styles.sheetLabel}>{menuFor?.msg ? 'Report message' : reportLabel || 'Report'}</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Modal>
       </KeyboardAvoider>
     </View>
   );
@@ -477,6 +521,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 18,
+  },
+  moreBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   callHeaderText: {
     color: '#FFFFFF',

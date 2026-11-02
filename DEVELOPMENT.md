@@ -226,6 +226,37 @@ Preview (`eas build --profile preview`) is later. No Metro, no skip-OTP buttons 
 
 ---
 
+## App updates: minimum version and Play in-app updates
+
+Three layers, from lightest to strongest:
+
+- **OTA (`eas update`):** JS-only fixes, applied silently on the next launch.
+  An OTA reaches only installs whose runtime matches, and the runtime is the
+  app version (`runtimeVersion.policy: appVersion`). Main is on 1.1.0, so
+  1.0.0 installs only get OTAs published from a 1.0.0 branch, for example
+  `hotfix/rider-1.0.0-remit-account`.
+- **Optional store update** (`lib/storeUpdate.js`, `expo-in-app-updates`,
+  Play Core): when Play has a newer version, the app shows Google's own
+  update UI, at launch and when the app returns to the foreground, at most
+  once a day per version once dismissed.
+  - The client uses the **flexible** flow: it downloads in the background,
+    then the library installs it and restarts the app.
+  - The rider app uses the **immediate** flow, and only while the rider holds
+    no jobs, so a restart never lands mid-delivery.
+  - It works only on installs from Play. In dev builds, preview APKs and
+    sideloads every call fails, which is treated as "no update".
+  - The module is `require`d lazily, so an older dev client without its
+    native side doesn't crash.
+- **Required update** (portal 0101, `app_min_version(p_app)` →
+  `lib/appVersion.js`, `components/UpdateRequiredGate.js`): below the
+  portal's `app_versions.min_version` the app shows a blocking "Update
+  required" screen. "Update now" starts Play's immediate update, else opens
+  the store page. A rider holding a job is never blocked; the check runs
+  again later. Raise `min_version` on the portal, with the new version
+  already live on Play, before shipping a server change that old builds
+  can't handle. `latest_version` exists on the table but the apps don't use
+  it; Play decides when the optional update is offered.
+
 ## Brand and assets
 
 Official colours (`packages/shared/src/theme.js`) and typography, confirmed against `NodeLink_Brand_Guideline.pdf` (repo root — the actual source of truth; this table is just a copy for quick reference):
@@ -358,18 +389,13 @@ list (`apps/client/lib/placesProxy.js`, calling the `places-proxy` Edge
 Function, NOT Google directly from the client) is the only way to set the
 dropoff point here, converging on `applyDropoffPoint()`.
 
-**State-level selection (no exact address) is Standard/cargo-only now —
-product decision, 2026-09-13.** It used to be a fallback available from
-every option's Dropoff screen ("Don't know the exact address? Choose a
+**Every option needs a precise dropoff address/pin — product decision,
+2026-09-13.** State-level selection ("Don't know the exact address? Choose a
 state instead," resolving to a state centroid via
-`packages/shared/src/nigeriaStates.js`); Instant/Scheduled/Same-day now
-require a precise address/pin since real-time or same-day automated
-matching needs one. The picker moved to `app/(main)/cargo.js` instead
-(unconditional there as of 2026-09-17, since `cargo.js` is now
-STANDARD-only — see "Cargo cap" under the delivery-options section below):
-Standard skips Dropoff entirely, so it has no dropoff point at all yet when
-it lands there. The weight-cap path used to also land on `cargo.js`
-(`?reason=weight`) but doesn't anymore — see the same "Cargo cap" note.
+`packages/shared/src/nigeriaStates.js`) used to be a fallback here; it moved
+to `app/(main)/cargo.js`, which nothing links to any more (see "Standard is
+NodeSend-only" under the delivery-options section below). Standard now goes
+through Dropoff like the other options, with an exact address.
 
 **"Receive a package" pre-fill (2026-09-17).** `draft.orderMode` (`'send'`
 default, or `'receive'` — set by Home, `lib/orderDraft.js`) drives a
@@ -616,46 +642,87 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   facts explicitly, by product decision (2026-09-13)**: `hint` (a ballpark
   timing promise — Scheduled "2–6 hours", Same-day "3–9 hours", Standard
   "1–2 days"; Instant has none, it's ASAP) and `detail` (the weight/vehicle
-  constraint — "Up to 25kg" for the three automated options, "Any weight —
-  needs a larger vehicle" for Standard). The hour/day ranges are
+  constraint — "Up to 25kg" for the three bike options, "By van / truck —
+  any weight" for Standard). The hour/day ranges are
   expectation-setting copy shown before any specific trip is quoted, not a
   hard SLA — Scheduled's real per-trip promise is still the computed
   `rbt_mins`/`latest_arrival_at` shown later on Dropoff/Confirm, which can
   fall outside this range.
-- **STANDARD is always treated as a cargo trip, independent of weight —
-  product decision (2026-09-13), not in either portal spec.** The portal
-  prices Standard as a normal flat-rate option (`quote_standard_price()`,
-  ₦6,000 base + cargo), but per the product call, "Standard" in this app
-  means a vehicle larger than a 2-wheeler, which this app has no automated
-  pricing/matching story for at all yet — so picking it in either sheet
-  (`cargoRedirectFor()` in `lib/deliveryOptions.js`, checked in both
-  `pickup.js`'s and `dropoff.js`'s `onSelect`) routes straight to
-  `app/(main)/cargo.js` instead of Dropoff, regardless of what weight would
-  eventually be entered. `quote_standard_price()` is consequently unused —
-  Instant/Scheduled/Same-day are the only three that reach an automated
-  quote today. `dropoff.js`'s own quote effect also has a non-navigating
-  guard for `deliveryOption === 'STANDARD'` (skips quoting, no RPC call) —
-  needed because the moment `patch()` sets it, this effect can re-run
-  before the `onSelect` handler's own navigation actually completes, and
-  without the guard it would otherwise fall through to the Instant
-  `quote_price` branch for one render. (An earlier version of this used a
-  *second*, effect-driven redirect as a defensive catch-all — removed once
-  it became clear it could double-fire against the `onSelect` handler's
-  own `router.push`; the guard here intentionally does nothing but block
-  quoting, no navigation, so there's nothing left to race.)
+- **Standard is NodeSend-only, and bookable in the app (Release B,
+  portal 0157/0158).** This replaces the 2026-09-13 "Standard is always a
+  cargo trip → `cargo.js`" redirect and the 2026-09-17 "shown but disabled"
+  row: `STANDARD.enabled` is `true` again and `cargoRedirectFor()` is gone.
+  `create_order` refuses Standard on a Bike and `quote_delivery_options()`
+  always returns `required_vehicle_type: 'NODESEND'` for it, so `dropoff.js`
+  forces `vehicleType: 'NODESEND'` while it's selected (no fleet choice) and
+  requires the package size (length / width / height in cm, `draft.package*Cm`,
+  sent through `dimsArgs()` in `lib/interstate.js`). Three routes, decided by
+  the Standard row of `quote_delivery_options()`:
+  - **Inside a state:** `quote_standard_price()` (with the dimensions), then
+    `confirm-price.js` → `create_order` like Same-day.
+  - **In-state long haul** (`long_haul` on the row): priced by
+    `quote_long_haul_price` (portal 0084 §2), which the app doesn't call yet,
+    so Dropoff shows `STANDARD_NOT_BOOKABLE_MESSAGE` instead of a price.
+  - **Another state** (`interstate`, portal 0158; 0164–0175, see
+    `PORTAL_NOTE_interstate_standard.md`): `fetchInterstateQuote()` in
+    `lib/interstate.js`, then `app/(main)/confirm-interstate.js` →
+    `create_interstate_order` with `p_dims_source: 'manual'` (the origin host
+    re-measures at intake later).
+    - **Hosts:** a route joins one origin host to one destination host. The
+      quote picks the destination host nearest the drop-off ("Delivered by
+      <host>, <town>"), and the origin host nearest the sender: the
+      collection address with first mile, else the pickup node. So toggling
+      "Host collects from me" (`draft.firstMile`) is a new quote. An address
+      no host covers comes back unavailable with the server's own sentence;
+      show it as it is.
+    - **First mile (0164)** is priced like a Scheduled trip from the
+      collection address (the pickup point) to the origin host. The host's
+      position only comes back in a quote, so `fetchInterstateQuote()`
+      quotes, gets Google's drive address → host (`getRouteDuration`, cached
+      per route), and quotes again with `p_collect_distance_m` /
+      `p_collect_route_mins`. It returns that `drive`, and Confirm sends the
+      same values as `p_first_mile_distance_m` / `p_first_mile_route_mins`
+      (`firstMileDriveArgs()`); the server re-checks the price from them.
+      When the quote has `first_mile_unavailable_reason`, Dropoff hides the
+      option, shows the reason, and switches first mile off. With first
+      mile the bus is the first after `first_mile_due_at` ("Collected by …;
+      leaves …").
+    - **Payment:** cash to the sending host at drop-off, or to its driver at
+      collection ("Pay ₦X at <host>"). There is no card for interstate, so
+      Track hides `PaymentCard` and the cash-on-delivery banner.
+    - **Tracking:** orders have `matching_mode: 'host'`: no rider matching
+      (`isHostHandled()`, skipped in `lib/pendingOrders.js`). Status is
+      `created` → `in_transit` (loaded on the bus) → `delivered`, and never
+      `assigned` / `picked_up`. Track replaces the rider parts (the courier
+      card, live location polling, the trip stepper, the pickup photo and
+      Rate rider) with `components/InterstateOrderCard.js`. The card reads
+      `INTERSTATE_ORDER_COLUMNS` on its own every minute and shows the
+      hosts' steps: `host_received_at`, `host_loaded_at` (+ `host_bus_note`),
+      `host_arrived_at` and `host_delivered_at`.
+    - **Delivery PIN:** it is texted to the receiver only when the parcel
+      reaches the receiving host, and the receiver gives it to that host.
+    - **Delivery limit:** an interstate order is late after
+      `expected_arrival_at` + 2 days (`interstateDeliverBy()`).
+    - **Bookings made at a host (0169):** walk-in orders have
+      `pickup_node_id = NULL`, `booked_at_host_id` and `source = 'host'`, and
+      `pickup_label` is "<host name>, <host address>". Nothing on Track or in
+      the order list may assume a pickup node.
+  The server marks Standard unavailable, with its own `reason`, while no
+  NodeSend driver is active; the sheet shows that like any other closed
+  option.
 - **Dropoff's form is intentionally minimal, not one long form with every
   field for every option** — dropoff point, weight, package type, and
-  receiver phone are the only inputs, common to the three options that
-  actually reach this screen (this app doesn't collect package dimensions
+  receiver phone are the only inputs common to every option. Only Standard
+  adds the package size (above); the bike options don't collect dimensions
   — see the cargo-cap bullet below for why that's an acceptable
-  simplification, not an oversight). Scheduled additionally shows a
+  simplification, not an oversight. Scheduled additionally shows a
   computed promised-arrival readout; Same-day shows static promise text
   (`promiseTextFor()`: "Arrives today" — the RPC returns no ETA field).
   The package-description field is collapsed behind a "+ Add a note" link
   (`showDescription` state) rather than always shown, for the same
   keep-it-short reason.
-- **Quoting branches three ways** (not four — Standard never reaches this
-  screen) in `dropoff.js`'s single quote-debounce effect: `SAME_DAY` calls
+- **Quoting branches by option** in `dropoff.js`'s single quote-debounce
+  effect (Standard's three routes are above): `SAME_DAY` calls
   `quote_same_day_price(p_package_weight_kg)` — **no duration/distance call
   at all**, flat option base + cargo, no route timing involved; `SCHEDULED`
   calls `quote_scheduled_price(p_duration_seconds, p_package_weight_kg)`;
@@ -675,17 +742,16 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   `quote_same_day_price` right before `create_order`, same reasoning as
   Instant's existing re-quote: nothing about flat-rate + cargo pricing is
   time/availability-sensitive the way Instant's is, so there's no
-  snapshot rule needed, just consistency). The `isFlatRate` branch still
-  checks for `STANDARD` too and would send `p_delivery_option: 'STANDARD'`
-  correctly if ever reached — dead code today given the redirect above,
-  left in rather than stripped in case Standard gets a real priced flow
-  later. Instant sends no `p_delivery_option` at all, unchanged.
+  snapshot rule needed, just consistency). `isFlatRate` covers `STANDARD`
+  too: it re-quotes with `quote_standard_price` (plus the dimensions) and
+  sends `p_delivery_option: 'STANDARD'` with `p_vehicle_type: 'NODESEND'`.
+  Instant sends no `p_delivery_option` at all, unchanged.
 - **Cargo cap: strictly over 25kg (2026-09-17, was `>= 25`), an in-place
   modal on Dropoff, not a redirect.** `CARGO_WEIGHT_THRESHOLD_KG`
   (`lib/deliveryOptions.js`) — every quote/create RPC rejects a chargeable
   weight over 25kg (2026-09-13 spec §4); the backend cap is genuinely
   `>25kg` (25.0kg exactly still prices fine per its worked fixtures). Since
-  this app collects no package dimensions, chargeable weight *is* the
+  the bike options collect no package dimensions, chargeable weight *is* the
   entered weight (dimensions only ever push it up via
   `max(actual, volumetric)`, never down), so gating client-side with a
   strict `>` on the raw entered value is a complete, accurate proxy for the
@@ -710,29 +776,12 @@ Both are portal-owned; nothing to migrate on this repo's side beyond the
   `confirm-price.js` still catches the cap's rejection message too, purely
   as defense-in-depth for a re-quote-at-confirm race — in normal use the
   modal means it should never actually fire.
-- **`cargo.js` is a stub by product decision (2026-09-13), STANDARD-only
-  now.** No cargo pricing RPC or order-creation path exists on the portal
-  side yet (the spec only says "contact support"), so the screen shows the
-  package summary and hands off to the existing node-agent contact flow
-  (`contact-agent.js`, passing `nodeId`/`nodeName`) rather than inventing an
-  order-creation path — replace with a real cargo quote/booking flow once
-  the portal defines one. It used to also be reachable via the weight-cap
-  redirect above (`?reason=weight`); now that that's an in-place modal
-  instead, `cargo.js` is only ever reached by picking `STANDARD`
-  (`cargoRedirectFor()`), so the `reason` param and its dict-keyed `COPY`
-  were removed as dead code and the state-selection picker (moved here from
-  Dropoff, since Standard skips Dropoff and would otherwise have no dropoff
-  point at all) is now unconditional — the "Contact node agent" button
-  stays disabled until a state is picked.
-- **STANDARD shown-but-disabled on the bottom sheet (2026-09-17).**
-  `DELIVERY_OPTIONS`' `enabled` field existed before this but
-  `DeliveryOptionSheet.js` never actually read it — every row was tappable
-  regardless. Per product decision, `STANDARD.enabled` is now `false`; the
-  sheet renders a disabled row dimmed (50% opacity) with a "Coming soon" tag
-  instead of the selected-dot slot, and tapping it is a no-op instead of
-  calling `onSelect`. `cargoRedirectFor`/`cargo.js`'s `'standard'` path is
-  dormant, not removed — re-enabling is just flipping `enabled` back to
-  `true`.
+- **`cargo.js` is unreachable (Release B).** It was a stub that handed
+  Standard (and, before 2026-09-17, the weight cap) to the node-agent
+  contact flow, with the state-level dropoff picker. Nothing routes to it
+  since Standard became bookable and the weight cap became an in-place
+  modal; it is left in place, not deleted — remove it once Standard has
+  been live for a while.
 - **`orders.dropoff_zone`** (optional, every option) — a `reverse-geocode`
   action on `places-proxy` (classic Google **Geocoding** API, a different
   product from Places (New) used by the other actions — needs its own

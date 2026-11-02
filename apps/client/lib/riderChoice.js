@@ -27,12 +27,23 @@ export function isManualMatching(order) {
   return order?.matching_mode === 'manual';
 }
 
+/**
+ * A web order (portal 0137) held until the pickup node's agent phones the
+ * sender. It has matching_mode 'manual' but nobody can choose a rider or
+ * switch to automatic yet, so check this before isManualMatching.
+ */
+export function isAwaitingConfirmation(order) {
+  return order?.awaiting_confirmation_at != null;
+}
+
 const one = (data) => (Array.isArray(data) ? data[0] : data);
 
 // `message` substrings from the spec's error table → what the customer sees.
 // `code` lets the screen react (refresh the list, drop the picker).
 function mapChoiceError(error) {
   const message = error?.message ?? '';
+  if (error?.hint === 'awaiting_confirmation')
+    return { code: 'awaiting_confirmation', error: 'NodeLink is confirming this order with you first. Our agent will call you.' };
   // Closed hours (portal 0107): the server's message gives the times.
   if (error?.hint === 'night_closed')
     return { code: 'night_closed', error: message.replace(/^[a-z_]+:\s*/i, '') };

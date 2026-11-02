@@ -8,6 +8,7 @@ import { supabase } from './supabaseClient';
 import { normalizeOrder } from './orders';
 import { registerDeviceToken } from './calls';
 import { refreshDiscipline } from './discipline';
+import { notifySizeExtraSettled } from './standardRecheck';
 
 // 1. Configure default in-app notification handler (banner, sound, badge)
 Notifications.setNotificationHandler({
@@ -550,6 +551,9 @@ export async function dismissOrderOfferNotification(orderId) {
  * @param {(orderId: string) => void} [handlers.onReceiverPhoneUpdated]
  * @param {(sanctionId: string) => void} [handlers.onDisciplineTap]
  * @param {(orderId: string) => void} [handlers.onOfferTap]
+ * @param {(orderId: string, opts: { tapped: boolean }) => void} [handlers.onHandoverReceived]
+ * @param {(orderId: string) => void} [handlers.onDeadlineTap]
+ * @param {(nodeId?: string) => void} [handlers.onNearbyJobsTap]
  * @returns {() => void} cleanup function
  */
 const isDisciplinePush = (data) =>
@@ -572,6 +576,9 @@ export function setupNotificationListeners({
   onDisciplineTap,
   onOfferTap,
   onClosedOrderTap,
+  onHandoverReceived,
+  onDeadlineTap,
+  onNearbyJobsTap,
 } = {}) {
   // Ensure categories are registered
   setupNotificationCategories().catch(() => {});
@@ -601,7 +608,27 @@ export function setupNotificationListeners({
       refreshDiscipline({ force: true }).catch(() => {});
       return;
     }
-    if (data?.type === 'chat_message' || data?.type === 'ticket_message') {
+    if (data?.type === 'order_size_extra_settled') {
+      // The sender accepted / paid the extra for a heavier parcel (portal
+      // 0177): the re-weigh card refreshes and pickup is allowed. Not a new job.
+      notifySizeExtraSettled(data.orderId || data.order_id);
+      playMessageChime();
+      return;
+    }
+    if (data?.type === 'order_handover_received') {
+      // A node agent handed this rider a job they now carry (portal 0124).
+      if (onHandoverReceived) onHandoverReceived(data.orderId || data.order_id, { tapped: false });
+      playOrderAlertSound();
+      return;
+    }
+    // Hourly "time left" reminder (portal 0122) and jobs waiting at a
+    // neighbouring node (0142): neither is a new job, so no urgent alarm.
+    if (
+      data?.type === 'chat_message' ||
+      data?.type === 'ticket_message' ||
+      data?.type === 'order_delivery_time_left' ||
+      data?.type === 'nearby_jobs_waiting'
+    ) {
       playMessageChime();
     } else {
       playOrderAlertSound();
@@ -657,6 +684,29 @@ export function setupNotificationListeners({
     // portal 0094/0095), so there is no active job screen to open.
     if (CLOSED_ORDER_PUSH_TYPES.includes(data.type)) {
       if (onClosedOrderTap) onClosedOrderTap(data.type, data.orderId || data.order_id);
+      return;
+    }
+
+    if (data.type === 'order_handover_received') {
+      if (onHandoverReceived) onHandoverReceived(data.orderId || data.order_id, { tapped: true });
+      return;
+    }
+
+    if (data.type === 'order_size_extra_settled') {
+      notifySizeExtraSettled(data.orderId || data.order_id);
+      if (onOrderTap) onOrderTap(data.orderId || data.order_id);
+      return;
+    }
+
+    if (data.type === 'order_delivery_time_left') {
+      if (onDeadlineTap) onDeadlineTap(data.orderId || data.order_id);
+      else if (onOrderTap) onOrderTap(data.orderId || data.order_id);
+      return;
+    }
+
+    // No orderId: the jobs can only be taken by checking in at that node.
+    if (data.type === 'nearby_jobs_waiting') {
+      if (onNearbyJobsTap) onNearbyJobsTap(data.node_id);
       return;
     }
 

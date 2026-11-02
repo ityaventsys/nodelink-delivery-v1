@@ -8,6 +8,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -23,6 +24,7 @@ import { CashBreakdown } from './CashBreakdown';
 import { CashReceivedCheck, needsCashConfirmation } from './CashReceivedCheck';
 import { clearCashReceived, useCashReceived } from '../lib/cashReceived';
 import KeyboardAvoider from './KeyboardAvoider';
+import { fetchSupportContacts } from '../lib/support';
 
 const RESEND_COOLDOWN_SEC = 60;
 const ZONE_CHECK_INTERVAL_MS = 20000;
@@ -65,10 +67,12 @@ export function DeliveryOtpModal({
   const cash = useCashReceived(order);
   // Still saving counts as not confirmed: the server checks its own record.
   const awaitingCash = needsCashConfirmation(order) && (!cash.paidBy || cash.saving);
-  // Only a definite "outside" blocks the button. No answer (offline, older
-  // server) leaves it open: rider_complete_delivery makes the real check.
+  // Outside the zone, or no position to judge by, blocks the button. No
+  // answer at all (offline) leaves it open: rider_complete_delivery makes the
+  // real check.
   const outsideZone = !!zone?.enforced && zone.within === false;
   const zoneNeedsLocation = !!zone?.enforced && zone.has_position === false;
+  const zoneBlocked = outsideZone || zoneNeedsLocation;
 
   const rawReceiverPhone =
     order?.receiver_phone ||
@@ -127,6 +131,26 @@ export function DeliveryOtpModal({
       clearInterval(timer);
     };
   }, [visible, order?.id]);
+
+  // The node agent can lift the zone check for this order, so he is listed
+  // first (portal 0115).
+  const [supportContacts, setSupportContacts] = useState([]);
+  useEffect(() => {
+    if (!visible || !outsideZone || !order?.id) return undefined;
+    let active = true;
+    fetchSupportContacts(order.id).then((rows) => {
+      if (active) setSupportContacts(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [visible, outsideZone, order?.id]);
+
+  const handleCall = (phone) => {
+    Linking.openURL(`tel:${phone}`).catch(() => {
+      Alert.alert('Could not start the call', `Dial ${phone} from your phone.`);
+    });
+  };
 
   const handleContactSupport = () => {
     onClose();
@@ -219,7 +243,7 @@ export function DeliveryOtpModal({
   };
 
   const handleVerifyDeliveryOtp = async () => {
-    if (code.length < 6 || verifying || !order?.id || awaitingCash || outsideZone) return;
+    if (code.length < 6 || verifying || !order?.id || awaitingCash || zoneBlocked) return;
     setVerifying(true);
     setError('');
 
@@ -378,8 +402,28 @@ export function DeliveryOtpModal({
                     You are {formatZoneDistance(zone.distance_m) || 'too far'} from the drop-off point.
                     {' '}Get within {formatZoneDistance(zone.radius_m) || 'the drop zone'} to end the trip.
                   </Text>
-                  <Pressable onPress={handleContactSupport} hitSlop={8}>
-                    <Text style={styles.zoneLink}>Map pin wrong? Contact support</Text>
+                  {supportContacts.length > 0 ? (
+                    <Text style={styles.zoneHint}>Receiver further out, or map pin wrong?</Text>
+                  ) : null}
+                  {supportContacts.map((contact) => (
+                    <Pressable
+                      key={`${contact.kind}-${contact.phone}`}
+                      onPress={() => handleCall(contact.phone)}
+                      hitSlop={6}
+                      style={styles.zoneCallRow}
+                      accessibilityRole="button"
+                    >
+                      <Ionicons name="call-outline" size={14} color="#92400E" />
+                      <Text style={styles.zoneLink}>
+                        {contact.kind === 'node_agent'
+                          ? `Call the node agent (${contact.label})`
+                          : `Call NodeLink support ${contact.phone}`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  <Pressable onPress={handleContactSupport} hitSlop={6} style={styles.zoneCallRow}>
+                    <Ionicons name="chatbox-ellipses-outline" size={14} color="#92400E" />
+                    <Text style={styles.zoneLink}>Send a support ticket</Text>
                   </Pressable>
                 </View>
               </View>
@@ -421,7 +465,7 @@ export function DeliveryOtpModal({
 
             <Button
               onPress={handleVerifyDeliveryOtp}
-              disabled={code.length < 6 || verifying || awaitingCash || outsideZone}
+              disabled={code.length < 6 || verifying || awaitingCash || zoneBlocked}
               loading={verifying}
               size="lg"
               variant="primary"
@@ -550,7 +594,17 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#92400E',
     textDecorationLine: 'underline',
-    marginTop: 6,
+  },
+  zoneHint: {
+    fontSize: 12.5,
+    color: '#92400E',
+    marginTop: 8,
+  },
+  zoneCallRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
   },
   inputWrap: {
     marginVertical: 4,

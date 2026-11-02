@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient';
-import * as SecureStore from 'expo-secure-store';
+import * as chunkedStore from './secureChunkedStore';
 
 function numberValue(...values) {
   const value = values.find((item) => item !== undefined && item !== null && item !== '');
@@ -47,7 +47,11 @@ export function normalizeNode(row) {
     status: row.status,
     lat,
     lng,
+    // radius_m is the check-in radius: the server generates it as
+    // geofence_radius_meters + 100 m grace. geofence_m is the node's own edge,
+    // only used to tell a rider they're in the grace band.
     radius_m: radius,
+    geofence_m: Math.min(radius, numberValue(row.geofence_radius_meters) ?? radius),
   };
 }
 
@@ -69,7 +73,7 @@ export async function fetchActiveNodes() {
       const normalized = data.map(normalizeNode).filter(Boolean);
       // Cache successful response locally
       try {
-        await SecureStore.setItemAsync(NODES_CACHE_KEY, JSON.stringify(normalized));
+        await chunkedStore.setItem(NODES_CACHE_KEY, JSON.stringify(normalized));
       } catch (_) {}
       return normalized;
     }
@@ -79,7 +83,7 @@ export async function fetchActiveNodes() {
 
   // 2. Fallback to cached service nodes if network is slow or offline
   try {
-    const cached = await SecureStore.getItemAsync(NODES_CACHE_KEY);
+    const cached = await chunkedStore.getItem(NODES_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed) && parsed.length > 0) {

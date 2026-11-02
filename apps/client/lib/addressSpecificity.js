@@ -38,6 +38,31 @@ export function isAreaLevelPlace(types, hasStreetLevel) {
   return hasStreetLevel === false;
 }
 
+// A Google plus code ("FH9C+VV6") at the start of an address — what Google
+// puts in place of a street for a place it has no street address for.
+const LEADING_PLUS_CODE = /^[23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{2,3}[\s,.]*/i;
+
+/**
+ * The dropoff label for a Google place pick: the name the customer picked
+ * ("Child of Promise School") in front of Google's address for it, minus any
+ * plus code. Google's formatted address alone drops the name of a school, shop
+ * or landmark, and for one with no street address starts with a plus code a
+ * rider can't read. The coordinates are unaffected — they come from the place.
+ *
+ * @param {string | undefined} name  the suggestion's main text
+ * @param {string | null | undefined} formattedAddress  from place details
+ * @param {string | undefined} fallbackArea  the suggestion's secondary text
+ */
+export function dropoffLabelFor(name, formattedAddress, fallbackArea) {
+  const placeName = (name || '').trim();
+  const address = (formattedAddress || '').trim().replace(LEADING_PLUS_CODE, '') || (fallbackArea || '').trim();
+  if (!placeName) return address;
+  if (!address) return placeName;
+  // A street or area pick: Google's address already starts with it.
+  if (address.toLowerCase().includes(placeName.toLowerCase())) return address;
+  return `${placeName}, ${address}`;
+}
+
 // Long enough to be a real street / house number / landmark, not a stray letter.
 export const DROPOFF_DETAIL_MIN_LENGTH = 5;
 

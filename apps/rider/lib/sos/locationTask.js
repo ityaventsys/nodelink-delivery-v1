@@ -144,14 +144,10 @@ export async function startSosLocationUpdates() {
     await Location.startLocationUpdatesAsync(SOS_LOCATION_TASK, options);
     return true;
   } catch (firstErr) {
-    // Usually a missing background permission. Ask once and retry.
-    try {
-      const { status } = await Location.requestBackgroundPermissionsAsync();
-      if (status === 'granted') {
-        await Location.startLocationUpdatesAsync(SOS_LOCATION_TASK, options);
-        return true;
-      }
-    } catch (_) {}
+    // Usually a missing background permission. It is deliberately NOT asked
+    // for here: Google Play requires the in-app disclosure first (see
+    // requestBackgroundPresencePermission), and an SOS is no moment for a
+    // dialog. The foreground watch below still streams while the app is open.
     console.warn('[SOS] background location unavailable, using foreground watch:', firstErr?.message);
   }
 

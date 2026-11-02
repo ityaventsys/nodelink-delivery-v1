@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, Animated, Easing, ActivityIndicator, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius } from '../lib/theme';
@@ -16,6 +16,64 @@ const naira = (kobo) => '₦' + Math.round((Number(kobo) || 0) / 100).toLocaleSt
 const RING_COUNT = 3;
 const RING_DURATION_MS = 2400;
 const RADAR_SIZE = 96;
+
+// Ring `i` runs a fixed fraction of a cycle ahead of the driver, so the
+// rings stay evenly spaced however long the card is up.
+function ringStyle(driver, i) {
+  const offset = i / RING_COUNT;
+  const progress =
+    offset === 0
+      ? driver
+      : driver.interpolate({
+          inputRange: [0, 1 - offset, 1 - offset + 0.0001, 1],
+          outputRange: [offset, 1, 0, offset],
+        });
+  // Steady expansion; a quick fade-in so a new ring doesn't pop in at the
+  // bike, then a slow fade-out as it reaches the edge.
+  return {
+    opacity: progress.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0, 0.55, 0] }),
+    transform: [{ scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }) }],
+  };
+}
+
+// One looping value drives every ring. JS-driven on purpose: with the
+// native driver the rings ran one pass and stopped on a real device
+// (Galaxy A13, 2026-10-15). Three rings on one card are cheap in JS.
+function useRadarDriver(driver) {
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(driver, {
+        toValue: 1,
+        duration: RING_DURATION_MS,
+        easing: Easing.linear,
+        useNativeDriver: false,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [driver]);
+}
+
+// Its own memoised component, so the once-a-second clock in the card doesn't
+// re-render the animated views.
+const Radar = memo(function Radar({ icon }) {
+  const driver = useRef(new Animated.Value(0)).current;
+  const ringStyles = useRef(
+    Array.from({ length: RING_COUNT }, (_, i) => ringStyle(driver, i))
+  ).current;
+  useRadarDriver(driver);
+
+  return (
+    <View style={styles.radar}>
+      {ringStyles.map((ring, i) => (
+        <Animated.View key={i} style={[styles.ring, ring]} />
+      ))}
+      <View style={styles.core}>
+        <Ionicons name={icon} size={22} color="#FFFFFF" />
+      </View>
+    </View>
+  );
+});
 
 function attemptLabel(lastAttemptAt, now) {
   if (!lastAttemptAt) return 'Searching…';
@@ -46,7 +104,6 @@ export default function FindingRiderCard({
   onRetry,
   onOrderPatch,
 }) {
-  const rings = useRef(Array.from({ length: RING_COUNT }, () => new Animated.Value(0))).current;
   const [now, setNow] = useState(Date.now());
   const [extraOpen, setExtraOpen] = useState(false);
   const [busy, setBusy] = useState(null); // 'extra' | 'manual'
@@ -108,23 +165,6 @@ export default function FindingRiderCard({
     });
   }
 
-  useEffect(() => {
-    const loops = rings.map((value, i) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay((RING_DURATION_MS / RING_COUNT) * i),
-          Animated.timing(value, {
-            toValue: 1,
-            duration: RING_DURATION_MS,
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: true,
-          }),
-        ])
-      )
-    );
-    loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
-  }, [rings]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -133,25 +173,7 @@ export default function FindingRiderCard({
 
   return (
     <View style={styles.card}>
-      <View style={styles.radar}>
-        {rings.map((value, i) => (
-          <Animated.View
-            key={i}
-            style={[
-              styles.ring,
-              {
-                opacity: value.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
-                transform: [
-                  { scale: value.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }) },
-                ],
-              },
-            ]}
-          />
-        ))}
-        <View style={styles.core}>
-          <Ionicons name={closed ? 'moon' : 'bicycle'} size={22} color="#FFFFFF" />
-        </View>
-      </View>
+      <Radar icon={closed ? 'moon' : 'bicycle'} />
 
       <Text style={styles.title}>
         {closed

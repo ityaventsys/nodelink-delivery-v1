@@ -4,18 +4,14 @@
 // Migration 0046 is drafted, not yet confirmed applied — check with the
 // portal before relying on this against production.
 //
-// STANDARD is priced per the second doc (flat ₦6,000 base + cargo), but by
-// product decision (2026-09-13) it's treated as a cargo/large-vehicle trip
-// in this app regardless of weight — Instant/Scheduled/Same-day are the
-// three 2-wheeler-eligible options, Standard implies a vehicle bigger than
-// a bike. It used to still be selectable (routing to the /cargo stub —
-// pickup.js/dropoff.js/cargoRedirectFor), but per product decision
-// (2026-09-17) it's now shown-but-disabled on the bottom sheet instead —
-// visible so customers know it's coming, not tappable yet. `enabled: false`
-// is what DeliveryOptionSheet.js checks to render it that way.
-// cargoRedirectFor/cargo.js's 'standard' path is dormant, not removed —
-// re-enabling is just flipping this back to true. quote_standard_price() is
-// unused either way; wire it back in once Standard gets a real priced flow.
+// STANDARD is NodeSend-only (portal 0157): create_order refuses it on a
+// Bike, and quote_delivery_options() always returns required_vehicle_type
+// 'NODESEND' for it. So it has no fleet choice in this app — Dropoff forces
+// NODESEND while it's selected. Inside a state it's priced by
+// quote_standard_price() and booked with create_order like the others, and
+// the server marks it unavailable (with its own `reason`) while no NodeSend
+// driver is active. A drop-off in another state (`interstate` on its
+// quote_delivery_options() row, portal 0158) can't go through create_order.
 //
 // `hint` is the timing promise, `detail` is the weight/vehicle constraint —
 // shown as two separate lines on the bottom sheet (components/DeliveryOptionSheet.js)
@@ -51,8 +47,8 @@ export const DELIVERY_OPTIONS = [
     value: 'STANDARD',
     label: 'Standard',
     hint: 'Arrives in 1–2 days',
-    detail: 'Any weight — needs a larger vehicle, cargo quote',
-    enabled: false,
+    detail: 'By van / truck — any weight',
+    enabled: true,
   },
 ];
 
@@ -70,32 +66,14 @@ export const DELIVERY_OPTIONS = [
 export const CARGO_WEIGHT_THRESHOLD_KG = 25;
 
 /**
- * A router.push() target if picking `option` should bypass Dropoff's
- * automated quote entirely and go straight to the cargo stub — currently
- * just STANDARD (see DELIVERY_OPTIONS' comment). The weight-based cap is a
- * separate path (dropoff.js's own cargoModalVisible, an in-place modal, not
- * a redirect through here) since it needs to stay on Dropoff rather than
- * navigate away.
- * @param {string} option
- * @returns {{pathname: string, params: {reason: string}}|null}
- */
-export function cargoRedirectFor(option) {
-  if (option === 'STANDARD') {
-    return { pathname: '/(main)/cargo', params: { reason: 'standard' } };
-  }
-  return null;
-}
-
-/**
- * Static promise text for Same-day — doesn't return an ETA field (no
- * per-order timestamp like Scheduled's latest_arrival_at). Standard has no
- * entry here: it never reaches an automated quote in this app (see
- * DELIVERY_OPTIONS' comment above), so it has no promise text to show yet.
+ * Static promise text for Same-day and Standard — neither quote returns an
+ * ETA field (no per-order timestamp like Scheduled's latest_arrival_at).
  * @param {string} deliveryOption
  * @returns {string|null}
  */
 export function promiseTextFor(deliveryOption) {
   if (deliveryOption === 'SAME_DAY') return 'Arrives today';
+  if (deliveryOption === 'STANDARD') return 'Arrives in 1–2 days, by van / truck';
   return null;
 }
 

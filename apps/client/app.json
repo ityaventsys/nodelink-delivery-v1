@@ -2,7 +2,7 @@
   "expo": {
     "name": "NodeLink",
     "slug": "nodelink-client",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-client",
@@ -42,7 +42,8 @@
         "android.permission.CALL_PHONE"
       ],
       "blockedPermissions": [
-        "android.permission.READ_CALL_LOG"
+        "android.permission.READ_CALL_LOG",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",

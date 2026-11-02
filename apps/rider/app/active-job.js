@@ -25,6 +25,7 @@ import { OrderStepper } from '../components/OrderStepper';
 import { StatusPill } from '../components/StatusPill';
 import { EmptyState } from '../components/EmptyState';
 import { ContactCallModal } from '../components/ContactCallModal';
+import { ReportCustomerSheet } from '../components/ReportCustomerSheet';
 import { JobSwitcher } from '../components/JobSwitcher';
 import { OtherJobMarkers } from '../components/OtherJobMarkers';
 import { DeliveryOtpModal } from '../components/DeliveryOtpModal';
@@ -38,6 +39,7 @@ import {
   setActiveOrder,
   removeJob,
   selectJob,
+  setActiveJobs,
   getJobsAwaitingPickup,
 } from '../lib/riderState';
 import {
@@ -52,9 +54,11 @@ import {
   stopOrderTracking,
   normalizeOrder,
   fetchActiveOrdersForRider,
+  fetchHeldJobState,
+  isActiveJobStatus,
 } from '../lib/orders';
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
-import { formatKobo, getOrderMoney } from '../lib/payments';
+import { cashToCollectKobo, formatKobo, getOrderMoney } from '../lib/payments';
 import { CashBreakdown } from '../components/CashBreakdown';
 import { CashReceivedCheck } from '../components/CashReceivedCheck';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
@@ -83,6 +87,8 @@ import { CancelTripSheet } from '../components/CancelTripSheet';
 
 import { fetchActiveNodes } from '../lib/nodes';
 import KeyboardAvoider from '../components/KeyboardAvoider';
+import { StandardRecheckCard } from '../components/StandardRecheckCard';
+import { isInStateStandard, recheckBlockReason } from '../lib/standardRecheck';
 import {
   DECLINE_GROUPS,
   ALL_DECLINE_REASONS,
@@ -181,12 +187,15 @@ export default function ActiveJobScreen() {
   const [pickupPhotoUri, setPickupPhotoUri] = useState(null);
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
+  // In-state Standard re-weigh row (portal 0177), from StandardRecheckCard.
+  const [recheckRow, setRecheckRow] = useState(null);
   const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
   const [returnModalVisible, setReturnModalVisible] = useState(false);
   const [selectedReturnReason, setSelectedReturnReason] = useState(RETURN_REASONS[0].code);
   const [returnNote, setReturnNote] = useState('');
   const [returnBusy, setReturnBusy] = useState(false);
   const [cancelTripVisible, setCancelTripVisible] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
   const [submittingIssueTicket, setSubmittingIssueTicket] = useState(false);
   const [activeOrderTicket, setActiveOrderTicket] = useState(null);
   const [vehicleType, setVehicleType] = useState('motorcycle');
@@ -326,7 +335,7 @@ export default function ActiveJobScreen() {
       Alert.alert(
         'Return complete',
         cashTrip
-          ? `The sender has the package back. Collect ${formatNaira(row.price_kobo)} in cash from the sender.`
+          ? `The sender has the package back. Collect ${formatNaira(cashToCollectKobo(row))} in cash from the sender.`
           : prepaid
           ? 'The sender has the package back. The order was already paid, so collect nothing. NodeLink pays you your share.'
           : 'The node agent has the package. You can file a claim for payment from Trips.',
@@ -338,11 +347,77 @@ export default function ActiveJobScreen() {
     };
   }, [state.activeJobs]);
 
+  // A held job can leave the list without this screen doing it: a node agent
+  // handed it to another rider (portal 0124) or it was cancelled. Every
+  // action on it would fail with "not assigned to you", so say what happened
+  // and move to the next held job, or back Home. Jobs this screen delivers,
+  // cancels or declines itself set leavingRef / justDelivered first; returns
+  // are told by the effect above.
+  const shownHeldRef = useRef(null);
+  const leavingRef = useRef(false);
+  useEffect(() => {
+    const ids = state.activeJobs.map((j) => j.id);
+    const gone = shownHeldRef.current;
+    const current = localOrder || state.activeOrder;
+    shownHeldRef.current = current?.id && ids.includes(current.id) ? current : null;
+    if (!gone || ids.includes(gone.id) || justDelivered || leavingRef.current) return;
+    if (returningIdRef.current === gone.id) return;
+    let isMounted = true;
+    fetchHeldJobState(gone.id).then((row) => {
+      if (!isMounted) return;
+      // Still ours and active: a sync hiccup, the next poll brings it back.
+      if (
+        row &&
+        isActiveJobStatus(row) &&
+        (!gone.assigned_rider_id || row.assigned_rider_id === gone.assigned_rider_id)
+      )
+        return;
+      if (row?.status === 'delivered' || row?.status === 'returned') return;
+      const ref = gone.reference || formatOrderRef(gone.id);
+      const cancelled = row?.status === 'cancelled';
+      const remaining = getState().activeJobs;
+      Alert.alert(
+        cancelled ? 'Order cancelled' : 'Job handed to another rider',
+        cancelled
+          ? `${ref} was cancelled. You don't need to deliver it.`
+          : `The node agent handed ${ref} to another rider. You don't need to deliver it.`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              if (remaining.length === 0) router.replace('/(main)');
+            },
+          },
+        ]
+      );
+      if (remaining.length > 0) setLocalOrder(getState().activeOrder);
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [state.activeJobs, localOrder?.id]);
+
   // Opened for a specific job (e.g. from the Jobs list while holding several):
   // make it the selected one so this screen, chat and calls all target it.
+  // A job just handed over may not be in the list until the next sync.
   useEffect(() => {
     const targetId = params?.orderId;
-    if (targetId && getState().activeOrder?.id !== targetId) selectJob(targetId);
+    if (!targetId || getState().activeOrder?.id === targetId) return;
+    if (getState().activeJobs.some((j) => j.id === targetId)) {
+      selectJob(targetId);
+      return;
+    }
+    let isMounted = true;
+    session.get().then(async (sess) => {
+      if (!sess?.riderId) return;
+      const jobs = await fetchActiveOrdersForRider(sess.riderId).catch(() => null);
+      if (!isMounted || !jobs?.some((j) => j.id === targetId)) return;
+      setActiveJobs(jobs);
+      selectJob(targetId);
+    });
+    return () => {
+      isMounted = false;
+    };
   }, [params?.orderId]);
 
   // Poll / check unread customer messages for active order
@@ -367,6 +442,26 @@ export default function ActiveJobScreen() {
 
   const order = localOrder || state.activeOrder;
   const { paidBy: cashPaidBy } = useCashReceived(order);
+  const recheckForOrder = recheckRow && recheckRow.id === order?.id ? recheckRow : null;
+  // The card's fresh row also carries the new price / cash to collect once
+  // the sender accepts the extra, so the cash shown here stays right.
+  const handleRecheckChange = (row) => {
+    setRecheckRow(row);
+    if (!row?.id) return;
+    setLocalOrder((prev) => {
+      const base = prev?.id === row.id ? prev : order?.id === row.id ? order : null;
+      if (!base) return prev;
+      return {
+        ...base,
+        size_extra_status: row.size_extra_status,
+        size_extra_kobo: row.size_extra_kobo,
+        verified_weight_kg: row.verified_weight_kg,
+        price_kobo: row.price_kobo != null ? Number(row.price_kobo) : base.price_kobo,
+        amount_to_collect_kobo:
+          row.amount_to_collect_kobo != null ? Number(row.amount_to_collect_kobo) : base.amount_to_collect_kobo,
+      };
+    });
+  };
   const status = order?.status || null;
 
   const pickup = useMemo(() => pointFrom(order, 'pickup'), [order]);
@@ -685,11 +780,20 @@ export default function ActiveJobScreen() {
     ? 'This order is already paid, so you collect nothing. NodeLink pays you your share.'
     : senderPaidCash
     ? 'the sender has already paid you, so you collect nothing more.'
-    : `collect ${formatNaira(order?.price_kobo)} in cash from them.`;
+    : `collect ${formatNaira(cashToCollectKobo(order))} in cash from them.`;
 
   // Actions
   const handleMarkPickedUpAction = async () => {
     if (updatingStatus || !order?.id) return;
+
+    // In-state Standard: weighed, and any extra settled, before pickup
+    // (portal 0177). Checked before the pickup photo is uploaded.
+    const recheckBlock = recheckBlockReason(order, recheckForOrder);
+    if (recheckBlock) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      Alert.alert('Not ready for pickup', recheckBlock);
+      return;
+    }
 
     // Constraint: Rider must snap first state of item before proceeding to pickup
     // Instruction: "just use validation message, don't disable any button"
@@ -799,6 +903,7 @@ export default function ActiveJobScreen() {
     setLocalOrder(nextOrder);
     setNavigating(false);
     setJustDelivered(true);
+    leavingRef.current = true;
     removeJob(order.id);
     if (order?.id) {
       resolveTicketsForOrder(
@@ -855,7 +960,7 @@ export default function ActiveJobScreen() {
         order.payment_mode === 'cod' ||
         order.payment_mode === 'pod';
       const paymentInfo = isCodCash
-        ? `Cash on Delivery (COD): ${formatNaira(order.price_kobo)}`
+        ? `Cash on Delivery (COD): ${formatNaira(cashToCollectKobo(order))}`
         : `Prepaid Online: ${formatNaira(order.price_kobo)}`;
 
       const locStr = riderLocation?.latitude && riderLocation?.longitude
@@ -1049,6 +1154,7 @@ export default function ActiveJobScreen() {
         }
       }
 
+      leavingRef.current = true;
       removeJob(order.id);
       setCancelCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -1088,6 +1194,7 @@ export default function ActiveJobScreen() {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       await rejectOrder(order.id, fullReason);
+      leavingRef.current = true;
       removeJob(order.id);
       setDeclineCustomNote('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -1249,11 +1356,16 @@ export default function ActiveJobScreen() {
               <CashBreakdown order={summaryOrder} collected style={{ marginBottom: 8 }} />
               <View style={styles.debtRemitNoticeBox}>
                 <Text style={styles.debtRemitNoticeTitle}>
-                  The receiver pays you the full {formatNaira(summaryMoney.totalKobo)}
+                  {summaryMoney.discountKobo > 0
+                    ? `The receiver pays you ${formatNaira(summaryMoney.collectKobo)}`
+                    : `The receiver pays you the full ${formatNaira(summaryMoney.totalKobo)}`}
                 </Text>
                 <Text style={styles.debtRemitNoticeSub}>
-                  {formatNaira(summaryMoney.commissionKobo)} of it is NodeLink's commission, logged to your Cash Debt
-                  ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
+                  {summaryMoney.discountKobo > 0
+                    ? `NodeLink credits you the ${formatNaira(summaryMoney.discountKobo)} customer discount. `
+                    : ''}
+                  {formatNaira(summaryMoney.commissionKobo)} of the price is NodeLink's commission, logged to your Cash
+                  Debt ledger. Remit on your Earnings & Remittance screen before reaching ₦10,000.
                 </Text>
               </View>
             </>
@@ -1631,6 +1743,13 @@ export default function ActiveJobScreen() {
             </View>
           </View>
 
+          {order?.handed_over ? (
+            <View style={styles.handoverBanner}>
+              <Ionicons name="swap-horizontal" size={16} color="#1D4ED8" />
+              <Text style={styles.handoverText}>Handed to you by the node agent</Text>
+            </View>
+          ) : null}
+
           <ScrollView
             style={styles.cardDetailsScroll}
             showsVerticalScrollIndicator={false}
@@ -1779,6 +1898,18 @@ export default function ActiveJobScreen() {
               </Pressable>
             </View>
           </View>
+
+          {/* Report the customer to NodeLink support (portal 0118) */}
+          <Pressable
+            onPress={() => setReportVisible(true)}
+            style={({ pressed }) => [styles.reportLink, pressed && styles.btnPressed]}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Report customer"
+          >
+            <Ionicons name="flag-outline" size={13} color={colors.muted} />
+            <Text style={styles.reportLinkText}>Report customer</Text>
+          </Pressable>
           </ScrollView>
 
           {/* Primary Action Buttons: Identical to Home screen active job card */}
@@ -1805,7 +1936,7 @@ export default function ActiveJobScreen() {
                       ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
                       : tripCancelled
                       ? senderPaidCash
-                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(order.price_kobo)} they paid you. You are not paid for this trip.`
+                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(cashToCollectKobo(order))} they paid you. You are not paid for this trip.`
                         : 'Take the package back to the pickup address and have the sender confirm they have it. Collect nothing from the sender. You are not paid for this trip.'
                       : order.customer_paid_at
                       ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
@@ -1921,6 +2052,10 @@ export default function ActiveJobScreen() {
             ) : (
               <View style={styles.assignedActionCol}>
                 {order?.id ? <ArrivedButton orderId={order.id} /> : null}
+
+                {order?.id && order?.accepted_by_rider_at && isInStateStandard(order) ? (
+                  <StandardRecheckCard order={order} onChange={handleRecheckChange} />
+                ) : null}
 
                 {/* First State of Item Photo Card (Pickup Stage) */}
                 <View style={styles.pickupPhotoCard}>
@@ -2302,7 +2437,7 @@ export default function ActiveJobScreen() {
                     ? 'You take the package back to the pickup address. The sender is notified. The order is already paid, so you collect nothing and NodeLink pays you your share.'
                     : senderPaidCash
                     ? 'You take the package back to the pickup address. The sender is notified. You recorded that the sender already paid you, so you collect nothing more.'
-                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(order.price_kobo)} in cash when they receive it.`}
+                    : `You take the package back to the pickup address. The sender is notified and pays you ${formatNaira(cashToCollectKobo(order))} in cash when they receive it.`}
                 </Text>
               </View>
             </View>
@@ -2455,6 +2590,12 @@ export default function ActiveJobScreen() {
           </View>
         </KeyboardAvoider>
       </Modal>
+
+      <ReportCustomerSheet
+        visible={reportVisible}
+        orderId={order?.id}
+        onClose={() => setReportVisible(false)}
+      />
 
       <CancelTripSheet
         visible={cancelTripVisible}
@@ -2632,6 +2773,17 @@ const styles = StyleSheet.create({
   pulseDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.green },
   stagePillText: { fontSize: 10, fontWeight: '800', color: colors.charcoal, letterSpacing: 0.3 },
   orderRefText: { fontSize: 13, fontWeight: '700', color: colors.muted },
+  handoverBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#DBEAFE',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  handoverText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1D4ED8' },
   earningBadge: {
     alignItems: 'flex-end',
     flexShrink: 0,
@@ -2801,6 +2953,16 @@ const styles = StyleSheet.create({
   expandedRouteText: { fontSize: 12, fontWeight: '600', color: colors.charcoal, marginTop: 1 },
   expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
 
+  reportLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    marginTop: 4,
+    marginBottom: 6,
+    paddingVertical: 2,
+  },
+  reportLinkText: { fontSize: 12, fontWeight: '600', color: colors.muted },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',

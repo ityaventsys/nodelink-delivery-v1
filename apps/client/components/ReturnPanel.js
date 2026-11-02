@@ -13,7 +13,7 @@ import {
   rejectReturn,
   returnReasonText,
 } from '../lib/orderReturns';
-import { payByCard } from '../lib/orderPayments';
+import { fetchOrderPaymentProvider, payByCard, useCardPaymentsEnabled } from '../lib/orderPayments';
 
 // Everything the sender sees about a return (portal 0094 / 0095), shown on
 // the Track screen:
@@ -47,7 +47,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [paying, setPaying] = useState(false);
+  const cardEnabled = useCardPaymentsEnabled();
   const [payNotice, setPayNotice] = useState(null);
+  const [paidVia, setPaidVia] = useState(null);
 
   // The rider's reason / our rejection live in order_returns, the payment
   // claim in order_return_claims. Re-read whenever the return moves on.
@@ -73,6 +75,22 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
     };
   }, [orderId, returnStatus, isReturned]);
 
+  // How a cancelled trip's payment goes back depends on how it was paid.
+  const needsPaidVia = isTripCancelled(order, ret) && !!order?.customer_paid_at;
+  useEffect(() => {
+    if (!orderId || !needsPaidVia) {
+      setPaidVia(null);
+      return;
+    }
+    let cancelled = false;
+    fetchOrderPaymentProvider(orderId).then((provider) => {
+      if (!cancelled) setPaidVia(provider);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, needsPaidVia]);
+
   if (!order || (!returnStatus && !isReturned)) return null;
 
   const reason = returnReasonText(ret);
@@ -89,9 +107,16 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
   const tripCancelled = isTripCancelled(order, ret);
   const cancelledMoneyNote = paidRiderInCash
     ? `The rider gives you back the ${price} you paid in cash.`
-    : alreadyPaid && order.payment_method === 'online'
-      ? 'Your card payment will be refunded.'
-      : 'You will not be charged.';
+    : !alreadyPaid
+      ? 'You will not be charged.'
+      : paidVia === 'pos'
+        ? 'Your payment at the NodeLink point will be refunded.'
+        : paidVia === 'paystack'
+          ? 'Your card payment will be refunded.'
+          : 'Your payment will be refunded.';
+  // A cancelled trip closes as 'rider_cancelled' even when the sender
+  // rejected the package; `status_reason` says it stayed at the pickup point.
+  const heldAtPickup = /held at the pickup point/i.test(order.status_reason || '');
 
   // Pay NodeLink for a won claim (Paystack, purpose 'return_claim').
   async function handlePayClaim() {
@@ -119,10 +144,10 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
     onChanged?.({
       status: 'returned',
       return_status: null,
-      return_settlement: wasRejected
-        ? 'none'
-        : tripCancelled
-          ? 'rider_cancelled'
+      return_settlement: tripCancelled
+        ? 'rider_cancelled'
+        : wasRejected
+          ? 'none'
           : alreadyPaid
             ? 'prepaid'
             : 'cash_trip',
@@ -152,7 +177,9 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
         </View>
         <Text style={styles.body}>
           {order.return_settlement === 'rider_cancelled'
-            ? `Your rider cancelled the trip and you have the package back. ${cancelledMoneyNote}`
+            ? heldAtPickup
+              ? `Your rider cancelled the trip. The package was not accepted back and is held at the pickup point. ${cancelledMoneyNote}`
+              : `Your rider cancelled the trip and you have the package back. ${cancelledMoneyNote}`
             : order.return_settlement === 'cash_trip'
             ? `You have the package back. The return trip was paid to the rider in cash (${price}).`
             : order.return_settlement === 'prepaid'
@@ -171,12 +198,16 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
           <View style={styles.dueBox}>
             <Text style={styles.dueTitle}>Payment due to NodeLink: {naira(claim.amount_kobo)}</Text>
             <Text style={styles.dueBody}>
-              NodeLink reviewed this return and the delivery fee is owed. Pay by card here (a card charge is
-              added), or on the POS at the node.
+              {cardEnabled
+                ? 'NodeLink reviewed this return and the delivery fee is owed. Pay by card here (a card charge is added), or on the POS at the node.'
+                : 'NodeLink reviewed this return and the delivery fee is owed. Pay it on the POS at the node.'}
             </Text>
             {claim.decision_note ? <Text style={styles.dueBody}>Note: {claim.decision_note}</Text> : null}
             {payNotice ? <Text style={styles.error}>{payNotice}</Text> : null}
-            <Button label="Pay now" loading={paying} disabled={paying} onPress={handlePayClaim} style={styles.action} />
+            {/* No in-app card payment while it is switched off (portal 0120). */}
+            {cardEnabled ? (
+              <Button label="Pay now" loading={paying} disabled={paying} onPress={handlePayClaim} style={styles.action} />
+            ) : null}
           </View>
         ) : null}
 
@@ -233,7 +264,7 @@ export default function ReturnPanel({ order, onChanged, onSendAgain }) {
             />
             <Text style={styles.cashText}>
               {tripCancelled
-                ? `You will not pay for this delivery. ${paidRiderInCash || (alreadyPaid && order.payment_method === 'online') ? cancelledMoneyNote : 'Pay the rider nothing when you receive it.'}`
+                ? `You will not pay for this delivery. ${paidRiderInCash || alreadyPaid ? cancelledMoneyNote : 'Pay the rider nothing when you receive it.'}`
                 : alreadyPaid
                 ? 'Already paid. You pay the rider nothing when you receive it.'
                 : paidRiderInCash

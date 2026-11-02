@@ -4,12 +4,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { formatNaira, getOrderMoney } from '../lib/payments';
 
 /**
- * Cash-on-delivery money breakdown: the full amount the receiver hands over
- * (what the sender was quoted), then how it splits between the rider and
+ * Cash-on-delivery money breakdown: the cash the receiver hands over (the
+ * quote minus any customer discount, portal 0159), the discount NodeLink pays
+ * the rider as credit, then how the price splits between the rider and
  * NodeLink. Renders nothing for prepaid orders.
  */
 export function CashBreakdown({ order, collected = false, style }) {
-  const { isCash, totalKobo, earningKobo, commissionKobo } = getOrderMoney(order);
+  const { isCash, collectKobo, discountKobo, earningKobo, commissionKobo } = getOrderMoney(order);
   if (!isCash) return null;
 
   return (
@@ -21,8 +22,13 @@ export function CashBreakdown({ order, collected = false, style }) {
             {collected ? 'Cash from receiver' : 'Collect cash from receiver'}
           </Text>
         </View>
-        <Text style={styles.collectAmount}>{formatNaira(totalKobo)}</Text>
+        <Text style={styles.collectAmount}>{formatNaira(collectKobo)}</Text>
       </View>
+      {discountKobo > 0 ? (
+        <Text style={styles.discountNote}>
+          Customer discount {formatNaira(discountKobo)}, NodeLink pays you this as credit
+        </Text>
+      ) : null}
       <View style={styles.divider} />
       <View style={styles.splitRow}>
         <Text style={styles.splitLabel}>Your earning</Text>
@@ -71,6 +77,12 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '900',
     color: '#92400E',
+  },
+  discountNote: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#047857',
+    marginTop: 4,
   },
   divider: {
     height: 1,

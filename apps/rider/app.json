@@ -2,7 +2,7 @@
   "expo": {
     "name": "NodeLink Rider",
     "slug": "nodelink-rider",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "newArchEnabled": false,
     "orientation": "portrait",
     "scheme": "nodelink-rider",
@@ -29,7 +29,7 @@
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-padded.png",
-        "backgroundColor": "#172033"
+        "backgroundColor": "#008551"
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
@@ -44,9 +44,12 @@
         "VIBRATE",
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_LOCATION",
-        "FOREGROUND_SERVICE_MICROPHONE",
-        "FOREGROUND_SERVICE_PHONE_CALL",
         "USE_FULL_SCREEN_INTENT"
+      ],
+      "blockedPermissions": [
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.FOREGROUND_SERVICE_PHONE_CALL"
       ]
     },
     "plugins": [

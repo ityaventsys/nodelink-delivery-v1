@@ -48,6 +48,21 @@ const empty = {
   // collected here so the UI/policy exists, persisted once the portal adds
   // one. See dropoff.js for the >₦50k trigger and >₦100k GIT-cover modal.
   declaredValueNaira: '',
+  // Package size in cm (plain text like packageWeightKg) — asked for Standard
+  // only, and required for interstate Standard (lib/interstate.js).
+  packageLengthCm: '',
+  packageWidthCm: '',
+  packageHeightCm: '',
+  // Standard only, optional (portal 0177): the item photo for the host / van
+  // driver. Local file URI; the upload's path and time once uploaded.
+  bookingPhotoUri: null,
+  bookingPhotoPath: null,
+  bookingPhotoUploadedAt: null,
+  // Interstate Standard only: true = "Host collects from me" (the host's
+  // driver picks up at pickupLat/Lng), false = the customer drops it at the
+  // origin host. interstateQuote is the quote_standard_interstate() row.
+  firstMile: false,
+  interstateQuote: null,
   quoteKobo: null,
   deliveryOption: 'INSTANT', // 'INSTANT' | 'SCHEDULED' | 'SAME_DAY' | 'STANDARD'
   vehicleType: 'BIKE', // 'BIKE' | 'NODESEND'
@@ -61,7 +76,8 @@ const empty = {
   // distance); it's reused for every quote and sent to create_order() as
   // p_route_mins so the server judges the same number the customer saw.
   // routeOptions is quote_delivery_options() keyed by delivery_option:
-  // { available, reason, required_vehicle_type, long_haul, route_mins, ... }.
+  // { available, reason, required_vehicle_type, long_haul, route_mins,
+  //   interstate, dropoff_state, ... }.
   routeDurationSeconds: null,
   // Same lookup's road distance and time in current traffic (portal 0092) —
   // null when unknown; the server then prices on the straight line × 1.3.

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator, Modal } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, ActivityIndicator, Modal, Image } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { looksLikePhoneNumber } from '@nodelink/shared';
@@ -10,7 +10,7 @@ import KeyboardAvoider from '../../components/KeyboardAvoider';
 import StatusPill from '../../components/StatusPill';
 import DeliveryOptionSheet from '../../components/DeliveryOptionSheet';
 import { useOrderDraft } from '../../lib/orderDraft';
-import { isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
+import { dropoffLabelFor, isAreaLevelPlace, isDropoffDetailValid } from '../../lib/addressSpecificity';
 import { supabase } from '../../lib/supabaseClient';
 import { autocompletePlaces, getPlaceDetails, newSessionToken, reverseGeocodeZone } from '../../lib/placesProxy';
 import {
@@ -21,10 +21,10 @@ import {
   quoteRouteOrigin,
 } from '../../lib/routeDuration';
 import { useToast } from '../../lib/toast';
+import { BookingPhotoError, chooseBookingPhoto } from '../../lib/bookingPhoto';
 import {
   DELIVERY_OPTIONS,
   CARGO_WEIGHT_THRESHOLD_KG,
-  cargoRedirectFor,
   formatRbtDuration,
   formatLagosClockTime,
   promiseTextFor,
@@ -37,6 +37,15 @@ import {
   formatNaira,
   liabilityCapNaira,
 } from '../../lib/packageValue';
+import {
+  canUseFirstMile,
+  destinationHostText,
+  dimsArgs,
+  dropByAt,
+  fetchInterstateQuote,
+  formatLagosDayTime,
+  friendlyInterstateError,
+} from '../../lib/interstate';
 
 const DEBOUNCE_MS = 350;
 const QUOTE_DEBOUNCE_MS = 400;
@@ -103,10 +112,8 @@ function friendlyScheduledQuoteError(error, sameDayAvailable) {
   return msg ? `${msg} Try Instant delivery instead.` : 'Could not get a Scheduled price. Try Instant delivery instead.';
 }
 
-// quote_same_day_price()'s error surface. Named generically (not
-// same-day-specific) since quote_standard_price() has an identical shape —
-// STANDARD just doesn't call it in this app right now (see DELIVERY_OPTIONS'
-// comment in lib/deliveryOptions.js), reusable as-is if that changes.
+// quote_same_day_price()'s and quote_standard_price()'s error surface —
+// both have the same shape.
 function friendlyFlatRateQuoteError(error) {
   const msg = error?.message ?? '';
   const capMsg = cargoCapMessage(msg);
@@ -119,6 +126,9 @@ function friendlyFlatRateQuoteError(error) {
   }
   return msg || 'Could not get a price. Try again.';
 }
+
+const STANDARD_NOT_BOOKABLE_MESSAGE =
+  'Long-distance Standard delivery can’t be booked in the app yet. Choose another speed.';
 
 export default function DropoffScreen() {
   const scrollRef = useRef(null);
@@ -159,7 +169,19 @@ export default function DropoffScreen() {
   // whatever the weight. null row = route not checked yet (or the check failed;
   // the server still enforces it on create_order).
   const routeRow = draft.routeOptions?.[draft.deliveryOption] ?? null;
-  const nodeSendRequired = routeRow?.required_vehicle_type === 'NODESEND';
+  // Portal 0157: Standard is NodeSend-only on every route, so don't wait for
+  // the route check to say so.
+  const isStandard = draft.deliveryOption === 'STANDARD';
+  const nodeSendRequired = isStandard || routeRow?.required_vehicle_type === 'NODESEND';
+  // Portal 0158: Standard to another state can't be booked with create_order
+  // — it has its own quote and booking (lib/interstate.js, confirm-interstate.js).
+  const standardInterstate = isStandard && !!routeRow?.interstate;
+  // Portal 0177: Standard is booked on weight alone (plus an optional
+  // photo); the host or the van driver re-weighs it.
+  const firstMileAllowed = canUseFirstMile(draft);
+  // Portal 0164: the quote says when the host can't collect from this address
+  // (outside the origin state, or a drive over 120 minutes) — hide the option then.
+  const firstMileBlockedReason = draft.interstateQuote?.first_mile_unavailable_reason || null;
   // Strictly over, not >= — the backend cap is genuinely ">25kg" (25.0kg
   // exactly still prices fine per its worked fixtures, confirmed against the
   // 2026-09-13 doc §4). For BIKE, anything over 25kg requires switching to
@@ -310,28 +332,27 @@ export default function DropoffScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.nodeId, draft.pickupLat, draft.pickupLng, draft.dropoffLat, draft.dropoffLng, hasDropoffPoint]);
 
-  // A long trip is NodeSend-only for Instant/Standard — switch the fleet for
-  // the customer, and switch it back if a later dropoff/option no longer needs it.
+  // Standard, and a long trip on Instant, are NodeSend-only — switch the fleet
+  // for the customer, and switch it back if a later dropoff/option no longer
+  // needs it. (No dropoff yet = no route check to wait for.)
   useEffect(() => {
     if (nodeSendRequired && !isNodeSend) {
       vehicleForcedRef.current = true;
       patch({ vehicleType: 'NODESEND' });
-    } else if (!nodeSendRequired && vehicleForcedRef.current && draft.routeOptions) {
+    } else if (!nodeSendRequired && vehicleForcedRef.current && (draft.routeOptions || !hasDropoffPoint)) {
       vehicleForcedRef.current = false;
       if (isNodeSend && !(hasValidWeight && weightNum > CARGO_WEIGHT_THRESHOLD_KG)) {
         patch({ vehicleType: 'BIKE' });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeSendRequired, isNodeSend, draft.routeOptions]);
+  }, [nodeSendRequired, isNodeSend, draft.routeOptions, hasDropoffPoint]);
 
   // Re-quotes whenever the inputs the active delivery option's quote RPC
   // depends on change — dropoff point, weight, pickup node, or the option
-  // itself. Only three options ever reach an automated quote here (STANDARD
-  // always redirects to /cargo before landing on this screen — see
-  // cargoRedirectFor()). All three are charged on the route Dropoff looked
-  // up once: Instant on distance and time, Scheduled on drive time, and
-  // Scheduled/Same-day on distance past the included km (portal 0104).
+  // itself. All are charged on the route Dropoff looked up once: Instant on
+  // distance and time, Scheduled on drive time, and Scheduled/Same-day/
+  // Standard on distance past the included km (portal 0104).
   useEffect(() => {
     if (quoteDebounceRef.current) clearTimeout(quoteDebounceRef.current);
     setQuoteError(null);
@@ -340,29 +361,19 @@ export default function DropoffScreen() {
     // reject — handleWeightBlur() is the actual redirect, this just avoids
     // a wasted call (and a confusing error flash) in between typing and blur.
     //
-    // deliveryOption === 'STANDARD': it should never actually reach this
-    // effect with weight/dropoff already filled in — both places that can
-    // set it (pickup.js's sheet, this screen's own "Change" sheet) navigate
-    // away immediately on picking it. But that navigation and this effect's
-    // re-run both react to the same patch() synchronously, so without this
-    // guard a brief in-flight moment could otherwise fall through to the
-    // Instant `quote_price` branch below and fire a wrong network call
-    // before the screen finishes navigating away. Pure guard, no navigation
-    // here — the onSelect handlers own that, so there's nothing to race.
-    //
     // checkingRoute / nodeSendRequired-but-still-Bike: wait for the route
     // check and the forced fleet switch above, or the quote would be for the
-    // wrong vehicle (quote_price now errors for a Bike on a long trip).
+    // wrong vehicle (quote_price now errors for a Bike on a long trip, and
+    // create_order refuses Standard on a Bike).
     if (
       !draft.nodeId ||
       !hasDropoffPoint ||
       !hasValidWeight ||
       overBikeLimit ||
-      draft.deliveryOption === 'STANDARD' ||
       checkingRoute ||
       (nodeSendRequired && !isNodeSend)
     ) {
-      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
+      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
       return;
     }
 
@@ -370,20 +381,44 @@ export default function DropoffScreen() {
     // long-distance pricing not set up) — show the server's own reason.
     if (routeRow && !routeRow.available) {
       setQuoteError(routeRow.reason || 'This delivery speed isn’t available for this trip. Choose another.');
-      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
+      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
+      return;
+    }
+
+    // Long-distance Standard inside a state is priced by quote_long_haul_price
+    // (portal 0084 §2), which isn't in the app yet — quote_standard_price
+    // would give a price create_order then refuses.
+    if (isStandard && !standardInterstate && routeRow?.long_haul) {
+      setQuoteError(STANDARD_NOT_BOOKABLE_MESSAGE);
+      patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
       return;
     }
 
     quoteDebounceRef.current = setTimeout(async () => {
       setQuoting(true);
 
-      // STANDARD is filtered out by the early-return guard above.
-      if (draft.deliveryOption === 'SAME_DAY') {
-        const { data, error } = await supabase.rpc('quote_same_day_price', {
+      if (standardInterstate) {
+        const { quote, error } = await fetchInterstateQuote(draft);
+        setQuoting(false);
+        if (error) {
+          setQuoteError(friendlyInterstateError(error));
+          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
+          return;
+        }
+        // First mile was on but the host can't collect from here any more:
+        // switch it off, which quotes again for dropping at the host.
+        if (draft.firstMile && quote.first_mile_unavailable_reason) {
+          patch({ firstMile: false, quoteKobo: null, interstateQuote: quote });
+          return;
+        }
+        patch({ quoteKobo: quote.price_kobo, quoteDetails: null, scheduledQuote: null, interstateQuote: quote });
+        return;
+      }
+
+      if (draft.deliveryOption === 'SAME_DAY' || isStandard) {
+        const { data, error } = await supabase.rpc(isStandard ? 'quote_standard_price' : 'quote_same_day_price', {
           p_package_weight_kg: weightNum,
-          p_length_cm: null,
-          p_width_cm: null,
-          p_height_cm: null,
+          ...(isStandard ? dimsArgs(draft) : { p_length_cm: null, p_width_cm: null, p_height_cm: null }),
           p_vehicle_type: draft.vehicleType || 'BIKE',
           ...distanceQuoteArgs(draft),
         });
@@ -391,11 +426,11 @@ export default function DropoffScreen() {
 
         if (error) {
           setQuoteError(friendlyFlatRateQuoteError(error));
-          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
+          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
           return;
         }
         const quote = Array.isArray(data) ? data[0] : data;
-        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: null });
+        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
         return;
       }
 
@@ -417,11 +452,11 @@ export default function DropoffScreen() {
 
         if (error) {
           setQuoteError(friendlyScheduledQuoteError(error, draft.routeOptions?.SAME_DAY?.available ?? true));
-          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
+          patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
           return;
         }
         const quote = Array.isArray(data) ? data[0] : data;
-        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: quote ?? null });
+        patch({ quoteKobo: quote?.price_kobo ?? null, quoteDetails: null, scheduledQuote: quote ?? null, interstateQuote: null });
         return;
       }
 
@@ -436,12 +471,12 @@ export default function DropoffScreen() {
       const details = Array.isArray(data) ? data[0] : data;
       if (error || details?.price_kobo == null) {
         setQuoteError(friendlyQuoteError(error ?? { message: '' }));
-        patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null });
+        patch({ quoteKobo: null, quoteDetails: null, scheduledQuote: null, interstateQuote: null });
         return;
       }
       // Long trips: vehicleType is NODESEND by now, and quote_price prices
       // that at the long-distance rate itself (portal 0084 §2).
-      patch({ quoteKobo: details.price_kobo, quoteDetails: details, scheduledQuote: null });
+      patch({ quoteKobo: details.price_kobo, quoteDetails: details, scheduledQuote: null, interstateQuote: null });
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, QUOTE_DEBOUNCE_MS);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -455,6 +490,7 @@ export default function DropoffScreen() {
     draft.deliveryOption,
     draft.vehicleType,
     weightNum,
+    draft.firstMile,
     hasDropoffPoint,
     hasValidWeight,
     overBikeLimit,
@@ -508,7 +544,7 @@ export default function DropoffScreen() {
     applyDropoffPoint(
       latitude,
       longitude,
-      formattedAddress || suggestion.mainText,
+      dropoffLabelFor(suggestion.mainText, formattedAddress, suggestion.secondaryText),
       city,
       isAreaLevelPlace(suggestion.types, hasStreetLevel)
     );
@@ -539,7 +575,19 @@ export default function DropoffScreen() {
     !checkingRoute
   );
 
+  async function pickBookingPhoto(camera) {
+    try {
+      const photo = await chooseBookingPhoto({ camera });
+      if (photo) patch({ bookingPhotoUri: photo.uri, bookingPhotoPath: null, bookingPhotoUploadedAt: null });
+    } catch (err) {
+      showToast(err instanceof BookingPhotoError ? err.message : 'Could not get that photo. Try again.', {
+        tone: 'error',
+      });
+    }
+  }
+
   function validationMessage() {
+    if (!draft.nodeId) return 'Choose a pickup point first.';
     if (!hasDropoffPoint) return isReceive ? 'Choose a delivery address first.' : 'Choose a dropoff address first.';
     if (needsDropoffDetail) return 'Add a street, house number or landmark so the rider can find the exact spot.';
     if (!hasValidWeight) return 'Enter the package weight.';
@@ -549,8 +597,13 @@ export default function DropoffScreen() {
     if (!isReceiverPhoneValid) {
       return isReceive ? 'Enter your phone number.' : "Enter the receiver's phone number.";
     }
+    if (!isDeclaredValueValid) {
+      const limit = formatNaira(DECLARED_VALUE_THRESHOLD_NAIRA);
+      return `Enter what the package is worth (over ${limit}), or pick "Under ${limit}".`;
+    }
     if (!selectedOption?.enabled) return 'This delivery option isn’t available yet — choose another.';
     if (routeRow && !routeRow.available) return routeRow.reason || 'This delivery speed isn’t available for this trip.';
+    if (isStandard && !standardInterstate && routeRow?.long_haul) return STANDARD_NOT_BOOKABLE_MESSAGE;
     if (quoting || checkingRoute) return null;
     if (!draft.quoteKobo) return quoteError || 'Could not get a price yet — check the fields above.';
     return null;
@@ -664,9 +717,11 @@ export default function DropoffScreen() {
                 {draft.vehicleType === 'NODESEND' ? 'NodeSend' : 'Bike'}
                 <Text style={styles.fleetSummaryCap}>
                   {draft.vehicleType === 'NODESEND'
-                    ? nodeSendRequired
-                      ? ' • Long distance'
-                      : ' • Above 25kg'
+                    ? isStandard
+                      ? ' • By van / truck'
+                      : nodeSendRequired
+                        ? ' • Long distance'
+                        : ' • Above 25kg'
                     : ' • Up to 25kg'}
                 </Text>
               </Text>
@@ -676,6 +731,12 @@ export default function DropoffScreen() {
             style={styles.changeFleetBtn}
             onPress={() => {
               if (draft.vehicleType === 'NODESEND') {
+                if (isStandard) {
+                  showToast('Standard delivery is by van / truck only. For a bike, choose Instant, Scheduled or Same-day.', {
+                    tone: 'error',
+                  });
+                  return;
+                }
                 if (nodeSendRequired) {
                   showToast(
                     `This trip is about ${formatRbtDuration(routeRow.route_mins)} by road — too long for a bike, so it goes by NodeSend.`,
@@ -704,7 +765,7 @@ export default function DropoffScreen() {
           </Pressable>
         </View>
 
-        {nodeSendRequired && isNodeSend ? (
+        {nodeSendRequired && isNodeSend && !isStandard ? (
           <Text style={styles.hint}>
             Long-distance trip (about {formatRbtDuration(routeRow.route_mins)} by road) — only NodeSend can
             take it, at the long-distance rate.
@@ -730,6 +791,94 @@ export default function DropoffScreen() {
           <Text style={styles.error}>
             NodeSend is strictly for cargo over {CARGO_WEIGHT_THRESHOLD_KG}kg. Please switch fleet to Bike above.
           </Text>
+        ) : null}
+
+        {isStandard ? (
+          <>
+            <Text style={styles.chipsLabel}>Photo of the item (optional)</Text>
+            {draft.bookingPhotoUri ? (
+              <View style={styles.bookingPhotoRow}>
+                <Image source={{ uri: draft.bookingPhotoUri }} style={styles.bookingPhotoThumb} resizeMode="cover" />
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Pressable onPress={() => pickBookingPhoto(true)} hitSlop={6} style={styles.bookingPhotoAction}>
+                    <Ionicons name="camera-reverse-outline" size={15} color={colors.blue} />
+                    <Text style={styles.bookingPhotoActionText}>Retake</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => patch({ bookingPhotoUri: null, bookingPhotoPath: null, bookingPhotoUploadedAt: null })}
+                    hitSlop={6}
+                    style={styles.bookingPhotoAction}
+                  >
+                    <Ionicons name="trash-outline" size={15} color={colors.orange} />
+                    <Text style={[styles.bookingPhotoActionText, { color: colors.orange }]}>Remove</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.valueRow}>
+                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(true)}>
+                  <Text style={styles.valuePillText}>Take a photo</Text>
+                </Pressable>
+                <Pressable style={styles.valuePill} onPress={() => pickBookingPhoto(false)}>
+                  <Text style={styles.valuePillText}>Choose from gallery</Text>
+                </Pressable>
+              </View>
+            )}
+            <Text style={styles.hint}>
+              {standardInterstate
+                ? 'It helps our host plan space for it. The host weighs the parcel when it arrives. '
+                : 'It helps the van driver come with the right van. The driver weighs the parcel at pickup. '}
+              If it's 20% or more over the weight you entered, you pay the difference before it moves.
+            </Text>
+          </>
+        ) : null}
+
+        {standardInterstate ? (
+          <>
+            <Text style={[styles.label, styles.sectionSpacing]}>
+              Getting it to {draft.interstateQuote?.origin_host_name || 'the NodeLink host'}
+            </Text>
+            <Text style={styles.hint}>
+              {routeRow?.dropoff_state
+                ? `This goes to ${routeRow.dropoff_state} by a carrier from our host in your state.`
+                : 'This goes to another state by a carrier from our host in your state.'}
+            </Text>
+            <View style={styles.valueRow}>
+              <Pressable
+                style={[styles.valuePill, !draft.firstMile && styles.valuePillActive]}
+                onPress={() => patch({ firstMile: false })}
+              >
+                <Text style={[styles.valuePillText, !draft.firstMile && styles.valuePillTextActive]}>
+                  I’ll drop it at the host
+                </Text>
+              </Pressable>
+              {!firstMileBlockedReason ? (
+                <Pressable
+                  style={[
+                    styles.valuePill,
+                    draft.firstMile && styles.valuePillActive,
+                    !firstMileAllowed && styles.valuePillDisabled,
+                  ]}
+                  onPress={() => {
+                    if (!firstMileAllowed) {
+                      showToast('Set a pickup location first so the host knows where to collect.', { tone: 'error' });
+                      return;
+                    }
+                    // Another origin host may serve the collection address: Dropoff quotes again.
+                    patch({ firstMile: true });
+                  }}
+                >
+                  <Text style={[styles.valuePillText, draft.firstMile && styles.valuePillTextActive]}>
+                    Host collects from me
+                    {draft.interstateQuote?.first_mile_fee_kobo > 0
+                      ? ` for ${naira(draft.interstateQuote.first_mile_fee_kobo)}`
+                      : ''}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {firstMileBlockedReason ? <Text style={styles.hint}>{firstMileBlockedReason}</Text> : null}
+          </>
         ) : null}
 
         <Text style={styles.chipsLabel}>Package type</Text>
@@ -859,7 +1008,38 @@ export default function DropoffScreen() {
               </View>
             </View>
             <Text style={styles.estimateValue}>{estimate}</Text>
-            {draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
+            {standardInterstate && draft.interstateQuote ? (
+              <>
+                <View style={styles.arrivalBox}>
+                  <Ionicons name="bus-outline" size={15} color={colors.green} />
+                  <Text style={styles.estimateArrival}>
+                    {!draft.interstateQuote.next_departure_at
+                      ? `${draft.interstateQuote.origin_host_name || 'The host'} will call you with the bus time`
+                      : draft.firstMile && draft.interstateQuote.first_mile_due_at
+                        ? // Portal 0164: with first mile the bus is the first one after the collection.
+                          `Collected by ${formatLagosDayTime(draft.interstateQuote.first_mile_due_at)}; leaves ${formatLagosDayTime(
+                            draft.interstateQuote.next_departure_at
+                          )}, arrives about ${formatLagosDayTime(draft.interstateQuote.expected_arrival_at)}`
+                        : `Expected to leave ${formatLagosDayTime(
+                            draft.interstateQuote.next_departure_at
+                          )}, arrive about ${formatLagosDayTime(draft.interstateQuote.expected_arrival_at)}`}
+                  </Text>
+                </View>
+                <Text style={styles.estimateNote}>
+                  {draft.firstMile
+                    ? 'The host’s driver collects it from your pickup point. '
+                    : draft.interstateQuote.next_departure_at
+                      ? `Drop it at ${draft.interstateQuote.origin_host_name || 'the host'} by ${formatLagosDayTime(
+                          dropByAt(draft.interstateQuote)
+                        )}. `
+                      : `Drop it at ${draft.interstateQuote.origin_host_name || 'the host'}. `}
+                  {destinationHostText(draft.interstateQuote)
+                    ? `Delivered by ${destinationHostText(draft.interstateQuote)}. `
+                    : ''}
+                  Price is re-checked upon confirmation.
+                </Text>
+              </>
+            ) : draft.deliveryOption === 'SCHEDULED' && draft.scheduledQuote ? (
               <>
                 <View style={styles.arrivalBox}>
                   <Ionicons name="time-outline" size={15} color={colors.green} />
@@ -893,6 +1073,15 @@ export default function DropoffScreen() {
           </View>
         ) : null}
 
+        {/* The button is disabled until everything is filled in, and a
+            disabled button can't explain itself, so say what's missing. */}
+        {!canProceed && !quoting && !checkingRoute && validationMessage() ? (
+          <View style={styles.missingBox} accessibilityLiveRegion="polite">
+            <Ionicons name="information-circle" size={16} color={colors.orange} />
+            <Text style={styles.missingText}>{validationMessage()}</Text>
+          </View>
+        ) : null}
+
         <Button
           label="See price and confirm"
           disabled={!canProceed || quoting || checkingRoute}
@@ -910,7 +1099,7 @@ export default function DropoffScreen() {
               showToast(message, { tone: 'error' });
               return;
             }
-            router.push('/(main)/confirm-price');
+            router.push(standardInterstate ? '/(main)/confirm-interstate' : '/(main)/confirm-price');
           }}
         />
       </ScrollView>
@@ -923,8 +1112,6 @@ export default function DropoffScreen() {
         onSelect={(option) => {
           patch({ deliveryOption: option });
           setOptionSheetOpen(false);
-          const redirect = cargoRedirectFor(option);
-          if (redirect) router.push(redirect);
         }}
       />
 
@@ -1285,6 +1472,11 @@ const styles = StyleSheet.create({
     color: colors.green,
     fontWeight: '700',
   },
+  valuePillDisabled: { opacity: 0.5 },
+  bookingPhotoRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  bookingPhotoThumb: { width: 84, height: 84, borderRadius: radius.md, backgroundColor: '#E2E8F0' },
+  bookingPhotoAction: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  bookingPhotoActionText: { color: colors.blue, fontSize: 13, fontWeight: '700' },
   optionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1535,6 +1727,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BFDBFE',
     flexShrink: 0,
+  },
+  missingBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 12,
+    marginBottom: 10,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(255, 107, 0, 0.08)',
+  },
+  missingText: {
+    flex: 1,
+    color: colors.charcoal,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
   },
   changeFleetText: {
     color: colors.blue,

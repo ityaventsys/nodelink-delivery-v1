@@ -1,16 +1,54 @@
 import * as SecureStore from 'expo-secure-store';
+import * as chunkedStore from './secureChunkedStore';
 import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from './supabaseClient';
 import { createSupportTicket } from './tickets';
 import { session } from './session';
 import { ensureRiderSession } from './authSession';
 
-export const NODELINK_BANK_DETAILS = {
-  bankName: 'Moniepoint Microfinance Bank',
-  accountName: 'NodeLink Logistics Ltd',
-  accountNumber: '8210349912',
-  supportPhone: '+234 800 NODELINK',
-};
+// NodeLink's remittance account is set by an Admin on the portal (0162) and
+// read with rider_remittance_account(); never hardcode it here.
+const REMIT_ACCOUNT_CACHE_KEY = 'nodelink_remit_account_v1';
+
+export const REMIT_ACCOUNT_NOT_READY =
+  "NodeLink's remittance account isn't ready yet. Don't transfer for now; we'll tell you when it is.";
+
+/**
+ * rider_remittance_account(): one row (bank_name, account_name,
+ * account_number, updated_at), or none while NodeLink hasn't set it or an
+ * Admin switched it off.
+ *
+ * @returns {Promise<{ account: { bankName, accountName, accountNumber, updatedAt } | null, offline: boolean }>}
+ *   `offline` = the server couldn't be asked, so `account` is the saved copy
+ *   (or null if there is none). No row drops the saved copy: the account may
+ *   have been switched off on purpose.
+ */
+export async function fetchRemittanceAccount() {
+  await ensureRiderSession().catch(() => {});
+  const { data, error } = await supabase.rpc('rider_remittance_account');
+  if (error) {
+    console.warn('[Payments] rider_remittance_account failed:', error.message);
+    let saved = null;
+    try {
+      const raw = await SecureStore.getItemAsync(REMIT_ACCOUNT_CACHE_KEY);
+      saved = raw ? JSON.parse(raw) : null;
+    } catch (_) {}
+    return { account: saved, offline: true };
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row?.account_number) {
+    await SecureStore.deleteItemAsync(REMIT_ACCOUNT_CACHE_KEY).catch(() => {});
+    return { account: null, offline: false };
+  }
+  const account = {
+    bankName: row.bank_name,
+    accountName: row.account_name,
+    accountNumber: row.account_number,
+    updatedAt: row.updated_at,
+  };
+  await SecureStore.setItemAsync(REMIT_ACCOUNT_CACHE_KEY, JSON.stringify(account)).catch(() => {});
+  return { account, offline: false };
+}
 
 export const PLATFORM_FEE_PERCENT = 20; // NodeLink 20% commission
 export const RIDER_SHARE_PERCENT = 80;  // Rider 80% share
@@ -89,10 +127,32 @@ export function isPaymentKnown(order) {
 }
 
 /**
- * The three amounts every job surface shows: what the receiver pays
- * (`price_kobo` — the same figure the sender sees), what the rider keeps, and
- * NodeLink's share. Uses the server's earning when present (it carries zone
- * discounts / customer extras), so commission is the remainder, not a flat 20%.
+ * Cash the rider collects for an order (portal 0159): `amount_to_collect_kobo`
+ * — the price minus the customer's credit, code and coupon on an unpaid cash
+ * order. Falls back to `price_kobo` when the column is absent (offer rows,
+ * old server). Use it only for cash still to collect; the rider's earning and
+ * the commission stay on the full price.
+ */
+export function cashToCollectKobo(order) {
+  const price = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
+  if (order?.amount_to_collect_kobo == null) return price;
+  // 0 also means "already paid" — only trust a lower figure on an unpaid cash order.
+  if (!isCashOrder(order) || order?.customer_paid_at) return price;
+  return Math.max(0, Math.round(Number(order.amount_to_collect_kobo) || 0));
+}
+
+/** The customer's discount NodeLink pays the rider as credit; 0 when none. */
+export function customerDiscountKobo(order) {
+  const price = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
+  return Math.max(0, price - cashToCollectKobo(order));
+}
+
+/**
+ * The amounts every job surface shows: the price (`price_kobo` — the same
+ * figure the sender sees), the cash to collect after any customer discount,
+ * what the rider keeps, and NodeLink's share. Uses the server's earning when
+ * present (it carries zone discounts / customer extras), so commission is the
+ * remainder, not a flat 20%.
  */
 export function getOrderMoney(order) {
   const totalKobo = Math.max(0, Math.round(Number(order?.price_kobo) || 0));
@@ -103,6 +163,8 @@ export function getOrderMoney(order) {
   return {
     isCash: isCashOrder(order),
     totalKobo,
+    collectKobo: cashToCollectKobo(order),
+    discountKobo: customerDiscountKobo(order),
     earningKobo,
     commissionKobo: Math.max(0, totalKobo - earningKobo),
   };
@@ -316,7 +378,7 @@ export function formatTripTime(isoString) {
  */
 async function getCachedRemittances(riderId) {
   try {
-    const raw = await SecureStore.getItemAsync(REMITTANCES_CACHE_KEY);
+    const raw = await chunkedStore.getItem(REMITTANCES_CACHE_KEY);
     const cached = raw ? JSON.parse(raw) : null;
     return cached && cached.riderId === riderId && Array.isArray(cached.rows) ? cached.rows : [];
   } catch {
@@ -326,7 +388,7 @@ async function getCachedRemittances(riderId) {
 
 async function saveCachedRemittances(riderId, rows) {
   try {
-    await SecureStore.setItemAsync(REMITTANCES_CACHE_KEY, JSON.stringify({ riderId, rows }));
+    await chunkedStore.setItem(REMITTANCES_CACHE_KEY, JSON.stringify({ riderId, rows }));
   } catch (_) {}
 }
 
@@ -595,4 +657,70 @@ export async function submitRemittanceProof({
   await saveCachedRemittances(riderId, [remittanceRecord, ...cached]);
 
   return remittanceRecord;
+}
+
+// Lines on the rider's cash balance (portal 0160/0161, rider_credit_history):
+// positive = owed to NodeLink, negative = credit to the rider. Credits lower
+// cash_debt_kobo in rider_earnings_summary, so the remittance owed drops.
+export const CREDIT_KIND_LABELS = {
+  cash_trip_commission: 'Commission on a cash trip',
+  customer_discount: 'Customer discount, paid by NodeLink',
+  target_bonus: 'Target bonus',
+  referral_reward: 'Rider invite reward',
+  adjustment: 'Adjustment',
+  settlement: 'Remittance accepted',
+  shortfall_hold: 'Shortfall under review',
+  shortfall_release: 'Shortfall decided',
+  shortfall_credit: 'Shortfall credit',
+  trip_cancel_commission: 'Commission on a closed trip',
+};
+
+/**
+ * rider_credit_history(): id, kind, amount_kobo, note, order_id,
+ * order_reference, created_at, expires_at (0161) — newest first. [] when it
+ * can't be read.
+ */
+export async function fetchCreditHistory(limit = 50) {
+  await ensureRiderSession().catch(() => {});
+  const { data, error } = await supabase.rpc('rider_credit_history', { p_limit: limit });
+  if (error) {
+    console.warn('[Payments] rider_credit_history failed:', error.message);
+    return [];
+  }
+  return Array.isArray(data) ? data : [];
+}
+
+// Welcome credit (portal 0125): the grant's line carries `expires_at` (portal
+// 0161; null on every other line). Before 0161 the expiry is worked out from
+// the note, "Welcome credit (<campaign>), valid N days", written in the same
+// moment: created_at + N days. Whatever is unused then is taken back by a
+// line noted "Welcome credit expired (unused part)".
+const WELCOME_RE = /^Welcome credit \(.*\), valid (\d+) days?$/;
+
+function welcomeExpiresAt(line) {
+  if (line?.expires_at) return line.expires_at;
+  const m = line?.kind === 'adjustment' && typeof line.note === 'string' ? line.note.match(WELCOME_RE) : null;
+  const given = Date.parse(line?.created_at);
+  if (!m || !Number.isFinite(given)) return null;
+  return new Date(given + Number(m[1]) * 86400_000).toISOString();
+}
+
+/** Row title on the balance history: welcome credit lines get their own wording. */
+export function creditLineLabel(line) {
+  const expiresAt = welcomeExpiresAt(line);
+  if (expiresAt) return `Welcome credit, expires ${formatTripDate(expiresAt)}`;
+  if (line?.kind === 'adjustment' && /^Welcome credit expired/.test(line.note || '')) {
+    return 'Welcome credit expired (unused part)';
+  }
+  return CREDIT_KIND_LABELS[line?.kind] || line?.note || line?.kind || 'Balance change';
+}
+
+/** Expiry (ISO) of a welcome credit still running, from the history lines; else null. */
+export function activeWelcomeCreditExpiry(lines) {
+  if ((lines || []).some((l) => l.kind === 'adjustment' && /^Welcome credit expired/.test(l.note || ''))) return null;
+  for (const line of lines || []) {
+    const expiresAt = welcomeExpiresAt(line);
+    if (expiresAt) return Date.parse(expiresAt) > Date.now() ? expiresAt : null;
+  }
+  return null;
 }

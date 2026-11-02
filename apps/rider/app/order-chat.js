@@ -23,6 +23,7 @@ import { colors, spacing, radius, typography, elevation } from '../lib/theme';
 import { session } from '../lib/session';
 import { supabase } from '../lib/supabaseClient';
 import { ChatDoodleBackground } from '../components/ChatDoodleBackground';
+import { ReportCustomerSheet } from '../components/ReportCustomerSheet';
 import {
   getOrderChatThread,
   fetchChatMessages,
@@ -368,6 +369,8 @@ export default function OrderChatScreen() {
   const [sending, setSending] = useState(false);
   const [isClosed, setIsClosed] = useState(false);
   const [isExpired, setIsExpired] = useState(false);
+  // null = closed; { messageId } — messageId null reports the customer as a whole.
+  const [report, setReport] = useState(null);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -737,10 +740,27 @@ export default function OrderChatScreen() {
     }
   };
 
+  const openMoreMenu = () => {
+    Alert.alert('Options', null, [
+      { text: 'Report customer', onPress: () => setReport({ messageId: null }) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  // Long-press on a message the customer sent (portal 0118).
+  const openMessageMenu = useCallback((msg) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    Alert.alert('Message', null, [
+      { text: 'Report message', onPress: () => setReport({ messageId: msg.id }) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }, []);
+
   // Render individual message
   const renderItem = useCallback(
     ({ item }) => {
       const isRider = item.sender_role === 'rider';
+      const reportable = !isRider && !item.pending && item.id && !String(item.id).startsWith('temp-');
       const timeStr = item.created_at
         ? new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
@@ -769,7 +789,11 @@ export default function OrderChatScreen() {
 
       return (
         <View style={[styles.bubbleWrapper, isRider ? styles.bubbleRiderAlign : styles.bubbleCustomerAlign]}>
-          <View style={[styles.bubble, isRider ? styles.bubbleRider : styles.bubbleCustomer]}>
+          <Pressable
+            style={[styles.bubble, isRider ? styles.bubbleRider : styles.bubbleCustomer]}
+            onLongPress={reportable && orderId ? () => openMessageMenu(item) : undefined}
+            disabled={!reportable || !orderId}
+          >
             {voicePayload ? (
               <VoiceBubblePlayer payload={voicePayload} isRider={isRider} />
             ) : filePayload ? (
@@ -793,11 +817,11 @@ export default function OrderChatScreen() {
                 />
               )}
             </View>
-          </View>
+          </Pressable>
         </View>
       );
     },
-    []
+    [orderId, openMessageMenu]
   );
 
   return (
@@ -845,6 +869,18 @@ export default function OrderChatScreen() {
               </View>
             </Pressable>
           )}
+
+          {orderId ? (
+            <Pressable
+              style={({ pressed }) => [styles.moreBtn, pressed && styles.btnPressed]}
+              onPress={openMoreMenu}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="More options"
+            >
+              <Ionicons name="ellipsis-vertical" size={18} color={colors.charcoal} />
+            </Pressable>
+          ) : null}
         </View>
 
         {/* Main Chat Flow */}
@@ -1006,6 +1042,13 @@ export default function OrderChatScreen() {
           )}
         </View>
       </SafeAreaView>
+
+      <ReportCustomerSheet
+        visible={Boolean(report)}
+        orderId={orderId}
+        chatMessageId={report?.messageId ?? null}
+        onClose={() => setReport(null)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1085,6 +1128,13 @@ const styles = StyleSheet.create({
     ...elevation.sm,
     shadowColor: '#10B981',
     shadowOpacity: 0.28,
+  },
+  moreBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   callHeaderInner: {
     flexDirection: 'row',

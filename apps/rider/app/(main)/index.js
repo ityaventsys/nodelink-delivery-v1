@@ -29,6 +29,7 @@ import { ActiveZoneModal } from '../../components/ActiveZoneModal';
 import { ContactCallModal } from '../../components/ContactCallModal';
 import { PickupPhotoModal } from '../../components/PickupPhotoModal';
 import { uploadPickupPhoto } from '../../lib/pickupPhoto';
+import { fetchRecheckState, isInStateStandard, recheckBlockReason } from '../../lib/standardRecheck';
 import { useTabBarClearance } from '../../components/FloatingTabBar';
 import { AccountSkeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
@@ -80,6 +81,7 @@ import {
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
+import { scheduleDocumentsReminder } from '../../lib/documentsExpiry';
 import { supabase } from '../../lib/supabaseClient';
 import { getRiderDebtStatus, formatKobo, calculateOrderSplit } from '../../lib/payments';
 import { onNetworkRestored } from '../../lib/network';
@@ -187,6 +189,7 @@ export default function Home() {
       if (sess?.riderId || sess?.phone) {
         fetchRiderLiveProfile(sess?.riderId, sess?.phone)
           .then((prof) => {
+            if (prof?.documents_valid_until) scheduleDocumentsReminder(prof.documents_valid_until);
             if (prof && (prof.first_name || prof.full_name)) {
               const bestName = prof.first_name || prof.full_name;
               setRiderSession((prev) => ({ ...prev, name: bestName, first_name: prof.first_name }));
@@ -470,9 +473,18 @@ export default function Home() {
     return nodes
       .map((node) => {
         const distance = distanceBetween(location, { latitude: node.lat, longitude: node.lng });
-        return { node, distance, inside: distance <= node.radius_m };
+        const inside = distance <= node.radius_m;
+        return {
+          node,
+          distance,
+          inside,
+          // Inside the check-in radius but past the node's own edge.
+          inGraceBand: inside && distance > node.geofence_m,
+        };
       })
-      .sort((a, b) => a.distance - b.distance)[0];
+      // Nearest edge, not nearest centre: the same rule rider_self_check_in uses
+      // to pick the node, so the app names the node the server will check into.
+      .sort((a, b) => (a.distance - a.node.radius_m) - (b.distance - b.node.radius_m))[0];
   }, [isOnActiveJob, location, nodes]);
 
   const checkedIn = Boolean(state.currentNode);
@@ -599,7 +611,9 @@ export default function Home() {
         ? 'Location needed'
         : nodesError
           ? 'Network Offline'
-          : nearest?.inside
+          : nearest?.inGraceBand
+            ? 'Close enough to check in'
+            : nearest?.inside
             ? 'Inside service node'
             : nearest
               ? 'Outside service node'
@@ -628,6 +642,22 @@ export default function Home() {
   // ----------------------------------------------------------------
   const handleMarkPickedUpAction = async () => {
     if (!activeOrder?.id || updatingJob) return;
+
+    // In-state Standard (portal 0177): the parcel is weighed, and any extra
+    // settled, on the job screen first. Read fresh: the sender may have just
+    // accepted.
+    if (isInStateStandard(activeOrder)) {
+      const recheck = await fetchRecheckState(activeOrder.id);
+      const block = recheckBlockReason(activeOrder, recheck);
+      if (block) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        Alert.alert('Not ready for pickup', block, [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open job', onPress: () => router.push({ pathname: '/active-job', params: { orderId: activeOrder.id } }) },
+        ]);
+        return;
+      }
+    }
 
     // Constraint: Rider must snap first state of item before proceeding to pickup
     // Instruction: "just use validation message, don't disable any button"
@@ -851,8 +881,13 @@ export default function Home() {
     } catch (error) {
       if (isRiderBlockedError(error)) {
         // Suspended / on hold / deactivated: the discipline card that replaces
-        // this button explains it, so don't show a generic error.
-        await refreshDiscipline({ force: true });
+        // this button explains it, so don't show a generic error. If the
+        // re-read doesn't come back with a block, the card never appears, so
+        // show the server's message rather than leaving the tap silent.
+        const data = await refreshDiscipline({ force: true }).catch(() => null);
+        if (!data?.block) {
+          setPresenceError(error?.message || 'Your account is not allowed to check in right now.');
+        }
       } else {
         setPresenceError(error?.message || 'Could not check in at this service node.');
       }
@@ -1499,7 +1534,9 @@ export default function Home() {
               </View>
             ) : !checkedIn && nearest ? (
               <Text style={[styles.boundaryText, { color: nearest.inside ? colors.green : colors.orange }]}>
-                {nearest.inside
+                {nearest.inGraceBand
+                  ? `✓ Close enough to check in (${Math.round(nearest.distance)}m to center)`
+                  : nearest.inside
                   ? `✓ Inside service node boundary (${Math.round(nearest.distance)}m to center)`
                   : `→ ${formatDistance(Math.max(0, nearest.distance - nearest.node.radius_m))} to enter boundary`}
               </Text>

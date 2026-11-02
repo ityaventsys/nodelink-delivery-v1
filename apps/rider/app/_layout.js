@@ -27,7 +27,10 @@ import { watchPresenceHeartbeat } from '../lib/presenceHeartbeat';
 import { watchArrivals } from '../lib/arrivalWatch';
 import { watchDiscipline } from '../lib/discipline';
 import { openDiscipline } from '../lib/disciplineNav';
+import { markHandedOver, selectJob, setActiveJobs } from '../lib/riderState';
+import { fetchActiveOrdersForRider } from '../lib/orders';
 import { restoreOverlay } from '../lib/overlayBubble';
+import { fetchRemittanceAccount } from '../lib/payments';
 
 LogBox.ignoreLogs([
   // Dev-only: Expo's withDevTools keep-awake hook rejects when it runs before
@@ -45,6 +48,11 @@ export default function RootLayout() {
     ensureNotificationChannels().catch(() => {});
     requestAllAppPermissions().catch((err) => {
       console.warn('[RootLayout] Error requesting permissions:', err);
+    });
+
+    // Refresh the saved remittance account (portal 0162) while online.
+    session.get().then((sess) => {
+      if (sess?.riderId) fetchRemittanceAccount().catch(() => {});
     });
 
     // 1. Setup notification tap responses (auto-navigates on tap)
@@ -77,6 +85,29 @@ export default function RootLayout() {
         session.get().then((sess) => {
           if (sess?.riderId) router.push('/(main)/jobs');
         });
+      },
+      onHandoverReceived: (orderId, { tapped }) => {
+        if (!orderId) return;
+        markHandedOver(orderId);
+        // The job may not be in the held list until the next sync; fetch it
+        // now so it can be selected straight away.
+        session.get().then(async (sess) => {
+          if (!sess?.riderId) return;
+          const jobs = await fetchActiveOrdersForRider(sess.riderId).catch(() => null);
+          if (jobs?.some((j) => j.id === orderId)) {
+            setActiveJobs(jobs);
+            markHandedOver(orderId);
+          }
+          if (tapped) router.push({ pathname: '/active-job', params: { orderId } });
+        });
+      },
+      onDeadlineTap: (orderId) => {
+        if (!orderId) return;
+        selectJob(orderId);
+        router.push({ pathname: '/active-job', params: { orderId } });
+      },
+      onNearbyJobsTap: (nodeId) => {
+        router.push({ pathname: '/(main)/jobs', params: { nearbyNodeId: nodeId || '' } });
       },
       onReceiverPhoneUpdated: (orderId) => {
         // Navigate to active job screen to trigger order refresh with new phone number
@@ -135,6 +166,7 @@ export default function RootLayout() {
         <Stack.Screen name="ticket-detail" options={{ headerShown: false }} />
         <Stack.Screen name="order-chat" options={{ headerShown: false }} />
         <Stack.Screen name="discipline" options={{ headerShown: false }} />
+        <Stack.Screen name="rewards" options={{ headerShown: false }} />
       </Stack>
       <OrderAlertModal />
       <IncomingCallModal />

@@ -372,6 +372,13 @@ export default function ProfileScreen() {
             label="Live Order Tracking"
             subtitle="Track packages currently in transit with couriers"
             onPress={() => router.push('/(main)/track-order')}
+          />
+          <SettingsRow
+            icon="gift-outline"
+            iconColor="#F59E0B"
+            label="Invite & coupons"
+            subtitle="Share your code, see your coupons"
+            onPress={() => router.push('/(main)/rewards')}
             isLast
           />
         </View>

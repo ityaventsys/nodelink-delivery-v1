@@ -3,7 +3,8 @@ import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import notifee from '@notifee/react-native';
 import { supabase } from './supabaseClient';
-import { isManualMatching } from './riderChoice';
+import { isAwaitingConfirmation, isManualMatching } from './riderChoice';
+import { isHostHandled } from './interstate';
 import { showOrderStatusNotification } from './orderStatusNotification';
 
 // Orders that still have no rider committed: `created`, or `assigned` with
@@ -14,7 +15,8 @@ import { showOrderStatusNotification } from './orderStatusNotification';
 // sent to the background (startPendingOrderReminder).
 
 const PENDING_COLUMNS =
-  'id, reference, status, matching_mode, assigned_rider_id, accepted_by_rider_at, created_at';
+  'id, reference, status, matching_mode, assigned_rider_id, accepted_by_rider_at, created_at, ' +
+  'awaiting_confirmation_at';
 const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const POLL_MS = 20000; // same cadence as Track's own match retry
 const REMINDER_STATUS = 'needs_attention';
@@ -44,6 +46,20 @@ export function orderRef(order) {
 /** What the customer should know about one pending order. */
 export function pendingOrderCopy(order) {
   const ref = orderRef(order);
+  // Held web order (portal 0137): nothing for the customer to do but answer.
+  if (isAwaitingConfirmation(order)) {
+    return {
+      title: `Confirming ${ref}`,
+      body: 'NodeLink will call you shortly to confirm this order. Once confirmed, we find you a rider.',
+    };
+  }
+  // Interstate (portal 0158): no rider to find or wait for.
+  if (isHostHandled(order)) {
+    return {
+      title: `Interstate order ${ref}`,
+      body: 'It goes by carrier from the NodeLink host. See the times on the tracking screen.',
+    };
+  }
   if (isManualMatching(order)) {
     return order.status === 'assigned'
       ? {
@@ -86,7 +102,10 @@ export function usePendingOrders() {
           const pending = await fetchPendingOrders();
           if (cancelled || !pending) return;
           setOrders(pending);
-          const unmatched = pending.filter((o) => o.status === 'created' && !isManualMatching(o));
+          const unmatched = pending.filter(
+            (o) =>
+              o.status === 'created' && !isAwaitingConfirmation(o) && !isManualMatching(o) && !isHostHandled(o)
+          );
           if (unmatched.length === 0) return;
           // No-op server-side when nobody is available (portal 0027).
           await Promise.all(

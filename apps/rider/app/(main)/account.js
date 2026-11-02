@@ -30,6 +30,12 @@ import { presenceStore } from '../../lib/presenceStore';
 import { checkOut as checkOutPresence } from '../../lib/presence';
 import { supabase } from '../../lib/supabaseClient';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
+import {
+  DOCUMENTS_REMINDER_DAYS,
+  daysUntilDocumentsExpire,
+  formatDocumentsDate,
+  scheduleDocumentsReminder,
+} from '../../lib/documentsExpiry';
 import { ensureRiderSession } from '../../lib/authSession';
 import { unregisterDeviceToken } from '../../lib/deviceToken';
 import { setSosVisibility, useSosVisibility } from '../../lib/sos/visibility';
@@ -328,6 +334,7 @@ export default function AccountScreen() {
   const [signOutLoading, setSignOutLoading] = useState(false);
   const [safetyModalVisible, setSafetyModalVisible] = useState(false);
   const [stats, setStats] = useState({ completedTrips: 0, rating: null, ratingCount: null });
+  const [documentsValidUntil, setDocumentsValidUntil] = useState(null);
 
 
 
@@ -356,6 +363,10 @@ export default function AccountScreen() {
               full_name: realFullName,
               phone: liveProfile.phone || prev?.phone,
             }));
+          }
+          if (liveProfile.documents_valid_until) {
+            setDocumentsValidUntil(liveProfile.documents_valid_until);
+            scheduleDocumentsReminder(liveProfile.documents_valid_until);
           }
           setStats({
             completedTrips: liveProfile.completed_trips || 0,
@@ -568,6 +579,34 @@ export default function AccountScreen() {
           </View>
         </View>
 
+        {/* Section: Documents (portal 0128) */}
+        {documentsValidUntil ? (
+          <>
+            <Text style={styles.sectionHeader}>DOCUMENTS</Text>
+            <View style={styles.cardGroup}>
+              {(() => {
+                const days = daysUntilDocumentsExpire(documentsValidUntil);
+                const soon = days != null && days <= DOCUMENTS_REMINDER_DAYS;
+                return (
+                  <SettingsRow
+                    icon={soon ? 'alert-circle-outline' : 'document-text-outline'}
+                    iconColor={soon ? '#EA580C' : '#0284C7'}
+                    label={`Documents valid until ${formatDocumentsDate(documentsValidUntil)}`}
+                    subtitle={
+                      soon
+                        ? days > 0
+                          ? `${days} ${days === 1 ? 'day' : 'days'} left. Renew them with NodeLink before then, or your account is paused.`
+                          : 'Renew them with NodeLink today, or your account is paused.'
+                        : 'Your licence and papers on file with NodeLink'
+                    }
+                    isLast
+                  />
+                );
+              })()}
+            </View>
+          </>
+        ) : null}
+
         {/* Section: Finances & History */}
         <Text style={styles.sectionHeader}>FINANCES & TRIPS</Text>
         <View style={styles.cardGroup}>
@@ -577,6 +616,13 @@ export default function AccountScreen() {
             label="Earnings & Remittance"
             subtitle="Commission remittance, payouts & delivery history"
             onPress={() => router.push('/trips')}
+          />
+          <SettingsRow
+            icon="gift-outline"
+            iconColor="#F59E0B"
+            label="Rewards"
+            subtitle="Badges, target bonus and rider invites"
+            onPress={() => router.push('/rewards')}
             isLast
           />
         </View>
