@@ -724,6 +724,10 @@ function askKeepWithoutDiscount(reason, fullKobo) {
 }
 
 function friendlyError(error) {
+  // Portal 0179: NodeSend can't be priced until its prices are set.
+  if (error?.hint === 'nodesend_prices_not_set') {
+    return 'NodeSend prices aren’t set yet, so NodeSend can’t be booked for now. Go back and choose Bike.';
+  }
   const msg = error?.message ?? '';
   const extraCap = msg.match(/the extra can be at most (₦[\d,]+)/i);
   if (extraCap) {
