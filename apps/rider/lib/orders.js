@@ -1076,6 +1076,11 @@ export function subscribeToNodeOrders(nodeId, onUpdate) {
 // server updates every picked_up/in_transit order this rider holds (0062).
 const trackingChannels = new Map(); // orderId -> realtime channel
 let lastOrderDbPingTime = 0;
+// Orders the server refused a ping for (not picked up yet), so the next ping
+// goes to another held order. Retried after a while: the portal may start
+// accepting pings from acceptance, and an order moves on to picked_up.
+const pingRefusedAt = new Map(); // orderId -> ms
+const PING_REFUSED_RETRY_MS = 5 * 60 * 1000;
 
 /**
  * Pings the delivery coordinates to the database via rider_delivery_location_ping RPC.
@@ -1100,6 +1105,52 @@ export async function pingOrderDeliveryLocation(orderId, lat, lng) {
 }
 
 /**
+ * One location ping for all held orders, at most every `minGapMs`. The server
+ * fans it out to every order of this rider it accepts, but refuses the call
+ * outright when the order named isn't one of them (not picked up yet), so
+ * try the held orders in turn until one is accepted.
+ *
+ * Called from the foreground GPS watchers (via broadcastOrderLocation) and
+ * from the background location tasks (lib/arrivalWatch.js), so the
+ * customer's map keeps moving with the phone locked or Google Maps open.
+ *
+ * @param {string[]} orderIds
+ * @param {{ latitude: number, longitude: number }} coords
+ * @param {number} [minGapMs]
+ */
+export async function pingHeldDeliveryLocation(orderIds, coords, minGapMs = 3000) {
+  const ids = (orderIds || []).filter(Boolean);
+  if (!ids.length || coords?.latitude == null || coords?.longitude == null) return false;
+  const now = Date.now();
+  if (now - lastOrderDbPingTime < minGapMs) return false;
+  lastOrderDbPingTime = now;
+
+  const fresh = (id) => now - (pingRefusedAt.get(id) || 0) >= PING_REFUSED_RETRY_MS;
+  // Orders not refused lately first; the rest are skipped this round.
+  for (const id of ids.filter(fresh)) {
+    try {
+      const { error } = await supabase.rpc('rider_delivery_location_ping', {
+        p_order_id: id,
+        p_lat: Number(coords.latitude),
+        p_lng: Number(coords.longitude),
+      });
+      if (!error) {
+        pingRefusedAt.delete(id);
+        return true;
+      }
+      if (/not an active delivery|not assigned|not found/i.test(error.message || '')) {
+        pingRefusedAt.set(id, now);
+        continue;
+      }
+      return false; // offline, auth: try again next fix
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
  * Broadcasts the rider's live coordinates to the portal and customer tracking screens
  * over the Supabase Realtime broadcast channel 'order-tracking-<orderId>', and persists
  * them to public.orders table via rider_delivery_location_ping RPC.
@@ -1111,13 +1162,9 @@ export async function broadcastOrderLocation(orderIds, coords) {
   const ids = (Array.isArray(orderIds) ? orderIds : [orderIds]).filter(Boolean);
   if (ids.length === 0 || !coords?.latitude || !coords?.longitude) return;
 
-  // 1. Persist coordinates once — any held order id works, the server fans
-  //    it out to every order the rider holds.
-  const now = Date.now();
-  if (now - lastOrderDbPingTime >= 3000) {
-    lastOrderDbPingTime = now;
-    pingOrderDeliveryLocation(ids[0], coords.latitude, coords.longitude).catch(() => {});
-  }
+  // 1. Persist coordinates once — the server fans it out to every order the
+  //    rider holds that it accepts pings for.
+  pingHeldDeliveryLocation(ids, coords).catch(() => {});
 
   // 2. Drop channels for orders no longer held.
   for (const [id, channel] of trackingChannels) {

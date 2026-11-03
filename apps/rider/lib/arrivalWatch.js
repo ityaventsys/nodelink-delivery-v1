@@ -6,7 +6,7 @@ import * as Notifications from 'expo-notifications';
 import { supabase } from './supabaseClient';
 import { getState, noteRiderLocation, subscribe } from './riderState';
 import { getJobTarget } from './jobTarget';
-import { formatOrderRef } from './orders';
+import { formatOrderRef, pingHeldDeliveryLocation } from './orders';
 import { fetchActiveNodes } from './nodes';
 import { playArrivalChime } from './arrivalChime';
 import { deliveryDueAt, updateBubbleStatus } from './bubbleStatus';
@@ -43,6 +43,9 @@ const SERVER_NEAR_INTERVAL_MS = 12_000;
 const SERVER_FAR_INTERVAL_MS = 60_000;
 // How long a server verdict outranks the local check.
 const SERVER_FRESH_MS = 60_000;
+// Delivery-location pings from the background: often enough for the
+// customer's map, rarely enough for the battery and the server.
+const BACKGROUND_PING_GAP_MS = 10_000;
 
 const lastReportAt = new Map(); // orderId -> ms
 const serverVerdictAt = new Map(); // orderId -> ms of last successful answer
@@ -150,6 +153,16 @@ export function checkArrival(coords) {
     lastCoords = coords;
     noteRiderLocation(coords);
     if (!list.length) return;
+    // Keep the customer's map moving whatever screen the rider is on, or with
+    // the app in the background (this runs from both background tasks too).
+    // Carried orders first: the server only stores pings for those today.
+    if (AppState.currentState !== 'active') {
+      const ids = [...new Set([
+        ...list.filter((t) => t.stage !== 'pickup').map((t) => t.orderId),
+        ...list.filter((t) => t.stage === 'pickup').map((t) => t.orderId),
+      ])];
+      pingHeldDeliveryLocation(ids, coords, BACKGROUND_PING_GAP_MS).catch(() => {});
+    }
     const flipped = [];
     const now = Date.now();
     const next = list.map((t) => {

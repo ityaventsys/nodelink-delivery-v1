@@ -77,7 +77,6 @@ import {
   normalizeOrder,
   isActiveJobStatus,
   broadcastOrderLocation,
-  pingOrderDeliveryLocation,
 } from '../../lib/orders';
 import { session } from '../../lib/session';
 import { fetchRiderLiveProfile } from '../../lib/riderProfile';
@@ -331,7 +330,6 @@ export default function Home() {
         if (heldIds.length > 0) {
           // One ping keeps every held order's dot live (server fans it out);
           // broadcast goes to each order's own tracking channel.
-          pingOrderDeliveryLocation(heldIds[0], position.coords.latitude, position.coords.longitude).catch(() => {});
           broadcastOrderLocation(heldIds, position.coords).catch(() => {});
         }
       }
@@ -374,7 +372,6 @@ export default function Home() {
             setLocation(position.coords);
             const heldIds = getState().activeJobs.map((j) => j.id);
             if (heldIds.length > 0) {
-              pingOrderDeliveryLocation(heldIds[0], position.coords.latitude, position.coords.longitude).catch(() => {});
               broadcastOrderLocation(heldIds, position.coords).catch(() => {});
             }
           }
@@ -390,7 +387,6 @@ export default function Home() {
                 checkArrival(nextPosition.coords).catch(() => {});
                 const heldIds = getState().activeJobs.map((j) => j.id);
                 if (heldIds.length > 0) {
-                  pingOrderDeliveryLocation(heldIds[0], nextPosition.coords.latitude, nextPosition.coords.longitude).catch(() => {});
                   broadcastOrderLocation(heldIds, nextPosition.coords).catch(() => {});
                 }
               }
