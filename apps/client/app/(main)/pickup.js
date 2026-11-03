@@ -1,9 +1,9 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, Pressable, ActivityIndicator, ScrollView, useWindowDimensions } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ActivityIndicator, ScrollView, useWindowDimensions, AppState } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import * as Location from 'expo-location';
-import { useRouter, Stack } from 'expo-router';
+import { useRouter, Stack, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, radius, elevation, typography } from '../../lib/theme';
@@ -40,6 +40,8 @@ const MAX_FRAMED_NODE_DISTANCE_M = 30000;
 // a circle that size doesn't render, and framing it would zoom out to the
 // planet. Drawing/framing only — the geofence check is server-side.
 const MAX_DRAWN_RADIUS_M = 50000;
+// How often the node's courier count is re-read while this screen is open.
+const COURIER_REFRESH_MS = 20000;
 
 export default function PickupScreen() {
   const router = useRouter();
@@ -255,6 +257,38 @@ export default function PickupScreen() {
   }
 
   const ready = Boolean(draft.nodeId);
+
+  // Keep "N couriers waiting" current while the customer is on this screen:
+  // couriers check in and out all the time, and the count was only read when
+  // the pin moved. Re-reads the same spot quietly, without moving the map or
+  // touching the booking; only the counts on the node card change.
+  const pinLat = pin?.latitude ?? null;
+  const pinLng = pin?.longitude ?? null;
+  const nodeId = node?.node_id ?? null;
+  useFocusEffect(
+    useCallback(() => {
+      if (pinLat == null || pinLng == null || !nodeId) return undefined;
+      let cancelled = false;
+      const refresh = async () => {
+        if (AppState.currentState !== 'active') return;
+        const { data, error: rpcError } = await supabase.rpc('nearby_service_node', { p_lat: pinLat, p_lng: pinLng });
+        if (cancelled || rpcError) return;
+        const found = Array.isArray(data) ? data[0] : data;
+        if (!found || found.node_id !== nodeId) return; // the spot changed hands: leave it to a pin move
+        setNode(found);
+        if (found.latitude != null && found.longitude != null) setCouriers(found);
+      };
+      const t = setInterval(refresh, COURIER_REFRESH_MS);
+      const sub = AppState.addEventListener('change', (next) => {
+        if (next === 'active') refresh();
+      });
+      return () => {
+        cancelled = true;
+        clearInterval(t);
+        sub.remove();
+      };
+    }, [pinLat, pinLng, nodeId])
+  );
   const outsideNode = Boolean(pin) && !checkingNode && !ready;
   const nodeHasGeofence = node && node.latitude != null && node.longitude != null;
 
