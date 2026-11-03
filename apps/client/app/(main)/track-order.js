@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, MarkerAnimated, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useGlidingMarker } from '../../lib/useGlidingMarker';
+import { useMarkerRedraw } from '../../lib/useMarkerRedraw';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -698,6 +699,13 @@ export default function TrackOrderScreen() {
       caption: `${stage} · ≈ ${formatLagosClockTime(arrivesAt)}`,
     };
   }, [selected, status, riderLocation, liveMinutesLeft, headingToPickup, isReturning, stopsAhead]);
+  // Redraw the pin bitmaps only when the card's text actually changes.
+  const bubbleKey = etaBubble
+    ? [etaBubble.atPickup, etaBubble.minutes, etaBubble.plus, etaBubble.icon, etaBubble.place, etaBubble.caption, etaBubble.tone].join('|')
+    : 'none';
+  const pickupPinRedraw = useMarkerRedraw(`${selected?.id}|${etaBubble?.atPickup ? bubbleKey : 'none'}`);
+  const dropoffPinRedraw = useMarkerRedraw(`${selected?.id}|${etaBubble && !etaBubble.atPickup ? bubbleKey : 'none'}`);
+
   // A return keeps the order `in_transit`, so the pill says what is really happening.
   const statusLabel = isReturning
     ? 'Being returned'
@@ -1051,6 +1059,7 @@ export default function TrackOrderScreen() {
                   coordinate={{ latitude: selected.pickup_lat, longitude: selected.pickup_lng }}
                   anchor={{ x: 0.5, y: 1.0 }}
                   zIndex={20}
+                  tracksViewChanges={pickupPinRedraw}
                 >
                   <View style={styles.pickupBubbleWrap}>
                     <EtaBubble {...etaBubble} />
@@ -1063,6 +1072,7 @@ export default function TrackOrderScreen() {
                 description={selected.dropoff_label}
                 anchor={{ x: 0.5, y: 1.0 }}
                 zIndex={15}
+                tracksViewChanges={dropoffPinRedraw}
               >
                 <View style={styles.flagPinWrap}>
                   {etaBubble && !etaBubble.atPickup ? (
