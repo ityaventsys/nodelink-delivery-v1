@@ -38,7 +38,7 @@ import ChooseRiderPanel from '../../components/ChooseRiderPanel';
 import FindingRiderCard from '../../components/FindingRiderCard';
 import ConfirmingOrderCard from '../../components/ConfirmingOrderCard';
 import InterstateOrderCard from '../../components/InterstateOrderCard';
-import EtaBubble from '../../components/EtaBubble';
+import EtaBubble, { shortPlaceName } from '../../components/EtaBubble';
 import { formatLagosClockTime } from '../../lib/deliveryOptions';
 import { isHostHandled } from '../../lib/interstate';
 import { cashToPayKobo, orderDiscountKobo } from '../../lib/rewards';
@@ -622,22 +622,35 @@ export default function TrackOrderScreen() {
   const status = selected?.status ?? null;
   const isTerminal = TERMINAL_ORDER_STATUSES.includes(status);
 
-  // Bubble over the pin the rider is heading to — the pickup until pickup,
-  // the drop-off after — with the live estimate above and its clock time.
-  // Hidden while the location is stale rather than showing an old guess.
+  // Card over the pin the courier is heading to — the pickup until pickup,
+  // the drop-off after (ride-hailing style): minutes left in a coloured block,
+  // then the place name and the clock time. With no fresh position the card
+  // stays, minus the minutes, rather than showing an old guess.
   const etaBubble = useMemo(() => {
-    if (!riderLocation || riderLocation.isStale || liveMinutesLeft == null) return null;
-    if (status === 'assigned' && selected?.rider_arrived_at) {
-      return { atPickup: true, title: 'Rider is here', subtitle: 'At the pickup', tone: 'green' };
+    const tracking =
+      selected &&
+      !isHostHandled(selected) &&
+      (['picked_up', 'in_transit'].includes(status) || (status === 'assigned' && !!selected.accepted_by_rider_at));
+    if (!tracking) return null;
+    const atPickup = headingToPickup;
+    const place = shortPlaceName(atPickup ? selected.pickup_label : selected.dropoff_label);
+    const stage = !atPickup ? 'Drop-off' : isReturning ? 'Back to pickup' : 'Pickup';
+    if (status === 'assigned' && selected.rider_arrived_at) {
+      return { atPickup: true, icon: 'checkmark', place, caption: 'Courier is here', tone: 'green' };
+    }
+    const live = riderLocation && !riderLocation.isStale && liveMinutesLeft != null;
+    if (!live) {
+      return { atPickup, icon: atPickup ? 'location' : 'flag', place, caption: stage };
     }
     const arrivesAt = new Date(Date.now() + liveMinutesLeft * 60000).toISOString();
-    const where = !headingToPickup ? 'Arrives' : isReturning ? 'Back at pickup' : 'At pickup';
     return {
-      atPickup: headingToPickup,
-      title: `~${liveMinutesLeft} min${stopsAhead > 0 ? '+' : ''}`,
-      subtitle: `${where} ≈ ${formatLagosClockTime(arrivesAt)}`,
+      atPickup,
+      minutes: liveMinutesLeft,
+      plus: stopsAhead > 0,
+      place,
+      caption: `${stage} · ≈ ${formatLagosClockTime(arrivesAt)}`,
     };
-  }, [riderLocation, liveMinutesLeft, status, selected?.rider_arrived_at, headingToPickup, isReturning, stopsAhead]);
+  }, [selected, status, riderLocation, liveMinutesLeft, headingToPickup, isReturning, stopsAhead]);
   // A return keeps the order `in_transit`, so the pill says what is really happening.
   const statusLabel = isReturning
     ? 'Being returned'
@@ -993,7 +1006,7 @@ export default function TrackOrderScreen() {
                   zIndex={20}
                 >
                   <View style={styles.pickupBubbleWrap}>
-                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                    <EtaBubble {...etaBubble} />
                   </View>
                 </Marker>
               ) : null}
@@ -1006,7 +1019,7 @@ export default function TrackOrderScreen() {
               >
                 <View style={styles.flagPinWrap}>
                   {etaBubble && !etaBubble.atPickup ? (
-                    <EtaBubble title={etaBubble.title} subtitle={etaBubble.subtitle} tone={etaBubble.tone} />
+                    <EtaBubble {...etaBubble} />
                   ) : null}
                   <View style={styles.flagPinBadge}>
                     <Ionicons name="flag" size={13} color="#FFFFFF" />
