@@ -89,6 +89,9 @@ function getClientVehiclePin(vehicleType) {
 // screen is open — same cadence as RIDER_LOCATION_POLL_MS, no cadence spec
 // from the portal for this either.
 const ORDER_MATCH_POLL_MS = 20000;
+// A broadcast-only rider position (before pickup) older than this is shown
+// as possibly out of date. The server uses 3 minutes for stored pings.
+const BROADCAST_STALE_MS = 120000;
 
 // Nigeria-wide first paint, same rationale as pickup.js — never a specific
 // city, replaced the moment an order is selected and the camera fits its route.
@@ -552,6 +555,17 @@ export default function TrackOrderScreen() {
     // 2. Database RPC polling every 4 seconds as fallback
     async function poll() {
       const { location } = await getRiderLocation(selected.id);
+      // Nothing stored for this order (before pickup the server keeps no
+      // position): a position only from the live broadcast goes stale when the
+      // rider app stops sending, so say so rather than show it as live.
+      if (!cancelled && !location) {
+        setRiderLocation((prev) =>
+          prev && !prev.isStale && prev.timestamp && Date.now() - prev.timestamp > BROADCAST_STALE_MS
+            ? { ...prev, isStale: true }
+            : prev
+        );
+        return;
+      }
       if (!cancelled && location) {
         setBatchInfo({
           hasOtherJobs: location.hasOtherJobs,
@@ -1148,7 +1162,7 @@ export default function TrackOrderScreen() {
 
         {riderLocation?.isStale ? (
           <Text style={styles.routeNote}>
-            Your rider's location hasn't updated recently.
+            Your courier's location hasn't updated recently.
           </Text>
         ) : null}
 
