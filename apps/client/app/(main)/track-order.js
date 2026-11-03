@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder, Share, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import MapView, { Marker, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
+import MapView, { Marker, MarkerAnimated, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
+import { useGlidingMarker } from '../../lib/useGlidingMarker';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -603,6 +604,9 @@ export default function TrackOrderScreen() {
     return d != null ? Number((d * 1.25).toFixed(1)) : null;
   }, [riderLocation?.lat, riderLocation?.lng, riderTargetLat, riderTargetLng]);
 
+  // The courier's vehicle glides between updates and faces where it's going.
+  const riderMarker = useGlidingMarker(riderLocation);
+
   const liveMinutesLeft = useMemo(() => {
     if (remainingDropoffKm == null) return null;
     return Math.max(1, Math.round((remainingDropoffKm / 24) * 60));
@@ -1046,18 +1050,10 @@ export default function TrackOrderScreen() {
                   />
                 </>
               ) : null}
-              {riderLocation ? (
+              {riderLocation && riderMarker.coordinate ? (
                 <>
-                  <Circle
-                    center={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
-                    radius={28}
-                    fillColor="rgba(16, 185, 129, 0.18)"
-                    strokeColor="rgba(16, 185, 129, 0.45)"
-                    strokeWidth={1.5}
-                    zIndex={18}
-                  />
-                  <Marker
-                    coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+                  <MarkerAnimated
+                    coordinate={riderMarker.coordinate}
                     title="Your courier"
                     description={
                       liveMinutesLeft
@@ -1067,10 +1063,11 @@ export default function TrackOrderScreen() {
                         : 'Courier en route'
                     }
                     image={getClientVehiclePin(riderInfo?.vehicle_type || selected?.vehicle_type)}
-                    rotation={riderLocation.heading || 0}
+                    rotation={riderMarker.rotation}
                     anchor={{ x: 0.5, y: 0.5 }}
                     flat={true}
                     zIndex={25}
+                    opacity={riderLocation.isStale ? 0.55 : 1}
                   />
                 </>
               ) : null}
