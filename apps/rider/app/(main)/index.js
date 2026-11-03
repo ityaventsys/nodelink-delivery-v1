@@ -68,6 +68,7 @@ import {
   requestBackgroundPresencePermission,
 } from '../../lib/presenceHeartbeat';
 import {
+  pickupPlaceText,
   fetchActiveOrdersForRider,
   updateOrderStatus,
   startTrip,
@@ -933,7 +934,7 @@ export default function Home() {
       : '5.0';
   const pickupNode = nodes.find((n) => n.id === activeOrder?.pickup_node_id) || null;
   const pickupNodeName = activeOrder?.pickup_node_name || activeOrder?.node_name || pickupNode?.name || 'Service Node';
-  const pickupLabel = pickupNodeName;
+  const pickupLabel = pickupPlaceText(activeOrder) || pickupNodeName;
   const senderName = activeOrder?.customer_name || activeOrder?.sender_name || 'Sender / Merchant';
   const senderPhone = activeOrder?.customer_phone || activeOrder?.sender_phone || activeOrder?.pickup_phone || '';
   const senderInstructions = activeOrder?.pickup_instructions || activeOrder?.pickup_notes || '';
@@ -1299,7 +1300,7 @@ export default function Home() {
                     ? `Job ${state.activeJobs.findIndex((j) => j.id === activeOrder.id) + 1}/${state.activeJobs.length} · `
                     : ''}
                   {activeOrder.status === 'assigned' || isReturning(activeOrder)
-                    ? `To: ${pickupNodeName}`
+                    ? `To: ${pickupLabel}`
                     : `To: ${recipientName || dropoffAddress}`}
                 </Text>
               </View>
@@ -1391,9 +1392,9 @@ export default function Home() {
               <View style={styles.compactRouteStack}>
                 <View style={styles.compactRouteLine}>
                   <Ionicons name="business" size={14} color="#059669" />
-                  <Text style={styles.compactRouteLabel}>Pickup Node:</Text>
+                  <Text style={styles.compactRouteLabel}>Pickup:</Text>
                   <Text style={styles.compactRouteValue} numberOfLines={1}>
-                    {pickupNodeName}
+                    {pickupLabel}
                   </Text>
                 </View>
                 <View style={styles.compactDeliverToBlock}>

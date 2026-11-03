@@ -182,6 +182,20 @@ export async function getDeclinedAndCancelledTrips() {
  * @param {string|null|undefined} orderId
  * @returns {string}
  */
+// Fallback strings some code stores in pickup_label when there's no real one.
+const PICKUP_PLACEHOLDERS = new Set(['service node', 'service node merchant', 'inside the service node']);
+
+/**
+ * Where the rider actually collects the parcel: the sender's pickup point
+ * (orders.pickup_label, e.g. "Near Lekki Phase 1 Gate"), which can be
+ * anywhere inside the node's zone. The node name is only the area; show it
+ * as a second line. Null when the order has no real pickup label.
+ */
+export function pickupPlaceText(order) {
+  const label = String(order?.pickup_label || '').trim();
+  return label && !PICKUP_PLACEHOLDERS.has(label.toLowerCase()) ? label : null;
+}
+
 export function formatOrderRef(orderOrId) {
   if (!orderOrId) return 'NL-ORDER';
   if (typeof orderOrId === 'object') {

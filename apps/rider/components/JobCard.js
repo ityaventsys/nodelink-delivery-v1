@@ -6,7 +6,7 @@ import { colors, spacing, radius, typography } from '../lib/theme';
 import { Button } from './Button';
 import { formatKobo, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
-import { formatOrderRef, formatTripLine } from '../lib/orders';
+import { formatOrderRef, formatTripLine, pickupPlaceText } from '../lib/orders';
 import { formatLagosDateTime } from '../lib/discipline';
 
 function timeAgo(iso) {
@@ -48,7 +48,10 @@ export function JobCard({
     order.pickup_label ||
     order.customer_address ||
     'Service Node';
-  const pickupText = pickupNodeName;
+  // The sender's pickup point first; the node name is the area it's in.
+  const pickupPlace = pickupPlaceText(order);
+  const pickupText = pickupPlace || pickupNodeName;
+  const pickupArea = pickupPlace && pickupNodeName !== pickupPlace ? pickupNodeName : null;
   const dropoffText = order.dropoff_address || order.dropoff_label || 'Delivery Destination';
   const shortRef = order.ref || order.order_code || formatOrderRef(order.id);
   const tripLine = formatTripLine(order);
@@ -304,10 +307,15 @@ export function JobCard({
             <Ionicons name="business" size={14} color="#10B981" />
           </View>
           <View style={styles.routeCopy}>
-            <Text style={[styles.kicker, { color: '#059669' }]}>Pickup Node (Order Origin)</Text>
+            <Text style={[styles.kicker, { color: '#059669' }]}>Pickup</Text>
             <Text style={styles.address} numberOfLines={2}>
               {pickupText}
             </Text>
+            {pickupArea ? (
+              <Text style={styles.pickupArea} numberOfLines={1}>
+                {pickupArea} node
+              </Text>
+            ) : null}
           </View>
         </View>
 
@@ -719,6 +727,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
     lineHeight: 16,
   },
+  pickupArea: { fontSize: 11, color: colors.muted, fontWeight: '600', marginTop: 1 },
   cta: {
     borderRadius: 12,
   },

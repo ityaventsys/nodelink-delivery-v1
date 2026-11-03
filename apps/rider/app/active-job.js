@@ -43,6 +43,7 @@ import {
   getJobsAwaitingPickup,
 } from '../lib/riderState';
 import {
+  pickupPlaceText,
   startTrip,
   markPickedUp,
   cancelAcceptedOrder,
@@ -735,7 +736,8 @@ export default function ActiveJobScreen() {
     matchedNode?.name ||
     state.currentNode?.name ||
     'Service Node';
-  const pickupAddress = pickupNodeName;
+  // The sender's pickup point; the node name only when there's none.
+  const pickupAddress = pickupPlaceText(order) || pickupNodeName;
   const dropoffAddress =
     order?.dropoff_address ||
     order?.dropoff_label ||

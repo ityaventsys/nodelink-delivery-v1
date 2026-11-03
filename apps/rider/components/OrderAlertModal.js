@@ -17,6 +17,7 @@ import { Button } from './Button';
 import { formatKobo, formatNaira, getOrderMoney, isPaymentKnown } from '../lib/payments';
 import { CashBreakdown } from './CashBreakdown';
 import {
+  pickupPlaceText,
   formatOrderRef,
   formatTripLine,
   rejectOrder,
@@ -322,7 +323,8 @@ export function OrderAlertModal() {
 
   const orderRef = assignedOrder.ref || formatOrderRef(assignedOrder.id);
   const { isCash, earningKobo: earning } = getOrderMoney(assignedOrder);
-  const pickup = assignedOrder.pickup_node_name || assignedOrder.node_name || assignedOrder.pickup_label || 'Service Node';
+  const pickup =
+    pickupPlaceText(assignedOrder) || assignedOrder.pickup_node_name || assignedOrder.node_name || 'Service Node';
   const recipientName =
     assignedOrder.receiver_name ||
     assignedOrder.recipient_name ||
