@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder, Share, Linking } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, ScrollView, Alert, Image, RefreshControl, useWindowDimensions, Animated, PanResponder, Share, Linking, AppState } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, MarkerAnimated, Polyline, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useGlidingMarker } from '../../lib/useGlidingMarker';
@@ -93,6 +93,8 @@ const ORDER_MATCH_POLL_MS = 20000;
 // A broadcast-only rider position (before pickup) older than this is shown
 // as possibly out of date. The server uses 3 minutes for stored pings.
 const BROADCAST_STALE_MS = 120000;
+// Backstop re-read of the orders while one is active (Realtime pushes first).
+const ORDER_REFRESH_MS = 15000;
 
 // Nigeria-wide first paint, same rationale as pickup.js — never a specific
 // city, replaced the moment an order is selected and the camera fits its route.
@@ -320,10 +322,15 @@ export default function TrackOrderScreen() {
   }, [initialOrderId]);
 
   // Load the customer's orders with pull-to-refresh and network restored support
-  const loadOrders = useCallback(async (isPull = false) => {
+  // mode: undefined (first load, spinner), true (pull to refresh), or
+  // 'silent' (background refresh: no spinner, no error, and unchanged orders
+  // keep their object so nothing re-renders or re-fetches the route).
+  const loadOrders = useCallback(async (mode) => {
+    const silent = mode === 'silent';
+    const isPull = mode === true;
     if (isPull) setRefreshing(true);
-    else setLoadingOrders(true);
-    setOrdersError(null);
+    else if (!silent) setLoadingOrders(true);
+    if (!silent) setOrdersError(null);
 
     const { data, error } = await supabase
       .from('orders')
@@ -332,19 +339,55 @@ export default function TrackOrderScreen() {
       .limit(50);
 
     if (isPull) setRefreshing(false);
-    else setLoadingOrders(false);
+    else if (!silent) setLoadingOrders(false);
 
     if (error) {
-      setOrdersError('Could not load your orders.');
+      if (!silent) setOrdersError('Could not load your orders.');
       return;
     }
     const rows = data ?? [];
-    setOrders(rows);
+    if (silent) {
+      setOrders((prev) => {
+        let changed = rows.length !== prev.length;
+        const next = rows.map((row, i) => {
+          const old = prev.find((o) => o.id === row.id);
+          if (!old) {
+            changed = true;
+            return row;
+          }
+          const differs = Object.keys(row).some((k) => !PING_ONLY_COLUMNS.has(k) && !sameValue(row[k], old[k]));
+          if (differs || prev[i]?.id !== row.id) changed = true;
+          return differs ? { ...old, ...row } : old;
+        });
+        return changed ? next : prev;
+      });
+    } else {
+      setOrders(rows);
+    }
     setSelectedId((current) => current ?? rows[0]?.id ?? null);
   }, []);
 
   useEffect(() => {
     loadOrders();
+  }, [loadOrders]);
+
+  // Realtime should push every status change, but a dropped socket (the app
+  // was in the background, the network blinked) silently misses them. So
+  // while an order is still moving, re-read every 15 s, and at once when the
+  // app comes back to the foreground.
+  const hasLiveOrder = orders.some((o) => !TERMINAL_ORDER_STATUSES.includes(o.status));
+  useEffect(() => {
+    if (!hasLiveOrder) return undefined;
+    const t = setInterval(() => {
+      if (AppState.currentState === 'active') loadOrders('silent');
+    }, ORDER_REFRESH_MS);
+    return () => clearInterval(t);
+  }, [hasLiveOrder, loadOrders]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') loadOrders('silent');
+    });
+    return () => sub.remove();
   }, [loadOrders]);
 
   // Auto-refresh orders when network transitions from offline to online
