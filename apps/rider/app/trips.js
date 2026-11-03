@@ -63,6 +63,36 @@ const isRecentReturn = (iso) => Date.now() - new Date(iso || 0).getTime() < 14 *
 // Shortfall reports are filed within 24h of delivery; they are looked up for a
 // while longer so the rider can still read the decision.
 const SHORTFALL_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+// Rows drawn per list before "Show more".
+const LIST_PAGE = 30;
+const LIST_PAGE_INIT = { completed: LIST_PAGE, declined: LIST_PAGE, ignored: LIST_PAGE };
+
+function ShowMoreButton({ total, shown, onPress }) {
+  if (total <= shown) return null;
+  const next = Math.min(LIST_PAGE, total - shown);
+  return (
+    <Pressable onPress={onPress} style={showMoreStyles.button} accessibilityRole="button" hitSlop={6}>
+      <Text style={showMoreStyles.text}>
+        Show {next} more · {shown} of {total.toLocaleString('en-NG')}
+      </Text>
+    </Pressable>
+  );
+}
+
+const showMoreStyles = StyleSheet.create({
+  button: {
+    alignSelf: 'center',
+    marginTop: 4,
+    marginBottom: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: '#FFFFFF',
+  },
+  text: { color: colors.blue, fontSize: 13, fontWeight: '700' },
+});
 
 const MAIN_TABS = [
   { key: 'completed', label: 'Completed' },
@@ -110,6 +140,12 @@ export default function TripsScreen() {
   );
   // Sub-filter for completed trips: 'all' | 'cod' | 'online'
   const [completedFilter, setCompletedFilter] = useState('all');
+  // Long lists are drawn a page at a time: a busy rider's history runs to
+  // thousands of rows, and drawing them all at once is slow and memory-heavy
+  // on low-end phones. Totals still come from the full history.
+  const [shown, setShown] = useState(LIST_PAGE_INIT);
+  const showMore = (key) => setShown((s) => ({ ...s, [key]: s[key] + LIST_PAGE }));
+  useEffect(() => setShown((s) => ({ ...s, completed: LIST_PAGE })), [completedFilter]);
 
   const [confirmingMap, setConfirmingMap] = useState({});
 
@@ -818,7 +854,8 @@ export default function TripsScreen() {
                 body="Deliveries you complete will appear here with exact kobo splits."
               />
             ) : (
-              filteredCompletedTrips.map((trip) => {
+              <>
+              {filteredCompletedTrips.slice(0, shown.completed).map((trip) => {
                 const isCash =
                   trip.payment_method === 'cash' ||
                   trip.payment_mode === 'cod' ||
@@ -960,7 +997,9 @@ export default function TripsScreen() {
                     </Pressable>
                   </View>
                 );
-              })
+              })}
+              <ShowMoreButton total={filteredCompletedTrips.length} shown={shown.completed} onPress={() => showMore('completed')} />
+              </>
             )}
           </>
         ) : mainTab === 'declined' ? (
@@ -990,7 +1029,8 @@ export default function TripsScreen() {
                 body="You haven't declined offers or cancelled any accepted jobs."
               />
             ) : (
-              declinedTrips.map((dt, idx) => (
+              <>
+              {declinedTrips.slice(0, shown.declined).map((dt, idx) => (
                 <View key={dt.id || idx} style={styles.declinedCard}>
                   <View style={styles.declinedHeaderRow}>
                     <View style={styles.declinedRefCol}>
@@ -1051,7 +1091,9 @@ export default function TripsScreen() {
                     </Text>
                   </View>
                 </View>
-              ))
+              ))}
+              <ShowMoreButton total={declinedTrips.length} shown={shown.declined} onPress={() => showMore('declined')} />
+              </>
             )}
           </>
         ) : mainTab === 'ignored' ? (
@@ -1079,7 +1121,8 @@ export default function TripsScreen() {
                 body="You respond promptly to delivery offers. Great job!"
               />
             ) : (
-              ignoredTrips.map((it, idx) => (
+              <>
+              {ignoredTrips.slice(0, shown.ignored).map((it, idx) => (
                 <View key={it.order_id || idx} style={styles.declinedCard}>
                   <View style={styles.declinedHeaderRow}>
                     <View style={styles.declinedRefCol}>
@@ -1122,7 +1165,9 @@ export default function TripsScreen() {
                     </Text>
                   </View>
                 </View>
-              ))
+              ))}
+              <ShowMoreButton total={ignoredTrips.length} shown={shown.ignored} onPress={() => showMore('ignored')} />
+              </>
             )}
           </>
         ) : (
