@@ -4,7 +4,8 @@ import * as TaskManager from 'expo-task-manager';
 import * as Notifications from 'expo-notifications';
 import { pingLocation } from './presence';
 import { presenceStore } from './presenceStore';
-import { getState, subscribe, clearPresence } from './riderState';
+import { getState, subscribe, clearPresence, checkInToNode } from './riderState';
+import { fetchActiveNodes } from './nodes';
 import { requestForegroundLocation } from './location';
 import { PRESENCE_LOCATION_TASK } from './locationTasks';
 import { checkArrival, refreshArrivalTask } from './arrivalWatch';
@@ -64,12 +65,35 @@ async function sendPing(coords) {
       row?.action === 'dispatched'
     ) {
       await handleServerCheckOut(row.action);
+    } else if (row?.node_id && getState().currentNode && row.node_id !== getState().currentNode.id) {
+      // The server holds the rider at a different node from the one on
+      // screen. The server's node is the one offers come from, so show that.
+      await adoptServerNode(row.node_id);
     }
     return row;
   })().finally(() => {
     inFlight = null;
   });
   return inFlight;
+}
+
+/**
+ * Make the app's checked-in node the one the server actually checked the rider
+ * into. rider_self_check_in picks the node itself from the position, and every
+ * ping answers with that node, so the app's own pick is only a guess. Falls
+ * back to `fallback` if the node isn't in the list.
+ */
+export async function adoptServerNode(nodeId, fallback = null) {
+  let node = null;
+  if (nodeId) {
+    const nodes = await fetchActiveNodes().catch(() => []);
+    node = nodes.find((n) => n.id === nodeId) || null;
+  }
+  node = node || fallback;
+  if (!node) return null;
+  checkInToNode(node);
+  await presenceStore.set(node).catch(() => {});
+  return node;
 }
 
 async function handleServerCheckOut(action) {

@@ -66,6 +66,7 @@ import {
   markCheckedInNow,
   onAutoCheckOut,
   requestBackgroundPresencePermission,
+  adoptServerNode,
 } from '../../lib/presenceHeartbeat';
 import {
   pickupPlaceText,
@@ -869,11 +870,20 @@ export default function Home() {
         setPresenceError(`Debt limit reached (≥ ${formatNaira(debtCap.maxDebtKobo)}). Remit commission in Earnings & Remittance to continue dispatch.`);
         return;
       }
-      await checkInPresence(riderSession, nearest.node.id, location?.latitude, location?.longitude);
+      const presence = await checkInPresence(riderSession, nearest.node.id, location?.latitude, location?.longitude);
       // Check-in already stored this position server-side; next ping in 30s.
       markCheckedInNow();
-      checkInToNode(nearest.node);
-      presenceStore.set(nearest.node).catch(() => {});
+      // The server picks the node from the position. Show the node it chose,
+      // not our own guess, so the screen names the node offers come from.
+      const serverNodeId = (Array.isArray(presence) ? presence[0] : presence)?.node_id;
+      const serverNode = serverNodeId && nodes.find((n) => n.id === serverNodeId);
+      if (serverNode || !serverNodeId) {
+        checkInToNode(serverNode || nearest.node);
+        presenceStore.set(serverNode || nearest.node).catch(() => {});
+      } else {
+        checkInToNode(nearest.node);
+        adoptServerNode(serverNodeId, nearest.node).catch(() => {});
+      }
       requestBackgroundPresencePermission().catch(() => {});
     } catch (error) {
       if (isRiderBlockedError(error)) {
