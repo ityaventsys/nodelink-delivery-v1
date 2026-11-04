@@ -61,6 +61,7 @@ import {
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
 import { cashToCollectKobo, formatKobo, getOrderMoney } from '../lib/payments';
 import { CashBreakdown } from '../components/CashBreakdown';
+import { CashReceivedCheck } from '../components/CashReceivedCheck';
 import { JobActionsSheet, SheetAction, SheetDivider } from '../components/JobActionsSheet';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
 import { session } from '../lib/session';
@@ -804,7 +805,8 @@ export default function ActiveJobScreen() {
     : status === 'in_transit'
     ? { label: 'End trip', icon: 'flag', sheetTitle: 'End trip' }
     : status === 'picked_up'
-    ? { label: 'Start trip', icon: 'navigate', sheetTitle: 'Start the trip' }
+    ? // One tap: starts the trip straight away, no sheet.
+      { label: 'Start trip', icon: 'navigate', sheetTitle: 'Before the trip', onPress: () => handleStartTripAction() }
     : { label: 'Pick up', icon: 'cube', sheetTitle: 'Pick up the parcel' };
   // Already paid to NodeLink (card or POS): a return collects no cash. Nor
   // does one where the rider recorded that the sender paid them up front.
@@ -1796,7 +1798,12 @@ export default function ActiveJobScreen() {
 
             {/* Cash to collect and how it splits; who paid is confirmed at delivery */}
             {isCash ? (
-              <CashBreakdown order={order} />
+              <>
+                <CashBreakdown order={order} />
+                {/* On a return, record who paid: if the sender paid up front,
+                    the rider gives that cash back (see the return notice). */}
+                {returning ? <CashReceivedCheck order={order} /> : null}
+              </>
             ) : (
               // Card trip (portal 0096): it must be paid before pickup.
               <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
@@ -1887,9 +1894,10 @@ export default function ActiveJobScreen() {
             <Button
               onPress={() => {
                 Haptics.selectionAsync().catch(() => {});
-                setActionsSheetVisible(true);
+                if (stageButton.onPress) stageButton.onPress();
+                else setActionsSheetVisible(true);
               }}
-              disabled={updatingStatus}
+              disabled={updatingStatus || (status === 'picked_up' && rejecting)}
               loading={updatingStatus}
               variant="primary"
               size="md"
@@ -1898,6 +1906,21 @@ export default function ActiveJobScreen() {
             >
               {stageButton.label}
             </Button>
+            {/* Start trip starts straight away; Return / Cancel live behind ⋯ */}
+            {stageButton.onPress ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setActionsSheetVisible(true);
+                }}
+                disabled={updatingStatus}
+                style={({ pressed }) => [styles.footerIconBtn, styles.footerMoreBtn, pressed && styles.btnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="More actions: return to sender or cancel trip"
+              >
+                <Ionicons name="ellipsis-horizontal" size={20} color="#475569" />
+              </Pressable>
+            ) : null}
           </View>
         </View>
         )}
@@ -2009,19 +2032,6 @@ export default function ActiveJobScreen() {
                   </View>
                 ) : status === 'picked_up' ? (
                   <View style={styles.assignedActionCol}>
-                    <Button
-                      onPress={() => fromSheet(handleStartTripAction)}
-                      loading={updatingStatus}
-                      disabled={updatingStatus || rejecting}
-                      variant="primary"
-                      size="md"
-                      block
-                      style={styles.primaryActionBtn}
-                      icon={<Ionicons name="navigate" size={17} color="#FFF" />}
-                    >
-                      Start Trip
-                    </Button>
-
                     {/* Once picked up an order can't be cancelled, only returned (portal 0094) */}
                     <Pressable
                       onPress={() => fromSheet(() => setReturnModalVisible(true))}
@@ -3002,6 +3012,7 @@ const styles = StyleSheet.create({
   footerChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
   footerChatBtnUnread: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
   footerNavBtn: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
+  footerMoreBtn: { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' },
   footerBadge: {
     position: 'absolute',
     top: -5,
