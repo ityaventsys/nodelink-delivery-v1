@@ -1851,7 +1851,7 @@ export default function ActiveJobScreen() {
             </View>
           </ScrollView>
 
-          {/* Call · Chat · Maps, and the one stage button that opens the actions sheet */}
+          {/* Call · Chat · Google Maps · More on one row, the stage button full width below */}
           <View style={styles.cardFooterRow}>
             <Pressable
               onPress={handleCallCustomer}
@@ -1860,6 +1860,7 @@ export default function ActiveJobScreen() {
               accessibilityLabel={isAssigned ? 'Call sender' : 'Call'}
             >
               <Ionicons name="call" size={18} color="#10B981" />
+              <Text style={[styles.footerBtnLabel, { color: '#047857' }]}>Call</Text>
             </Pressable>
             <Pressable
               onPress={handleChatCustomer}
@@ -1873,6 +1874,7 @@ export default function ActiveJobScreen() {
               accessibilityLabel={unreadChatCount > 0 ? `${unreadChatCount} new messages` : 'Chat'}
             >
               <Ionicons name="chatbubble-ellipses" size={18} color={unreadChatCount > 0 ? '#FFFFFF' : '#0284C7'} />
+              <Text style={[styles.footerBtnLabel, { color: unreadChatCount > 0 ? '#FFFFFF' : '#0369A1' }]}>Chat</Text>
               {unreadChatCount > 0 ? (
                 <View style={styles.footerBadge}>
                   <Text style={styles.footerBadgeText}>{unreadChatCount > 9 ? '9+' : unreadChatCount}</Text>
@@ -1887,41 +1889,40 @@ export default function ActiveJobScreen() {
               }}
               style={({ pressed }) => [styles.footerIconBtn, styles.footerNavBtn, pressed && styles.btnPressed]}
               accessibilityRole="button"
-              accessibilityLabel="Open Google Maps"
+              accessibilityLabel="Open in Google Maps"
             >
-              <Ionicons name="navigate" size={18} color="#15803D" />
+              <Ionicons name="logo-google" size={17} color="#4285F4" />
+              <Text style={[styles.footerBtnLabel, { color: '#1D4ED8' }]} numberOfLines={1}>Google Maps</Text>
             </Pressable>
-            <Button
+            <Pressable
               onPress={() => {
                 Haptics.selectionAsync().catch(() => {});
-                if (stageButton.onPress) stageButton.onPress();
-                else setActionsSheetVisible(true);
+                setActionsSheetVisible(true);
               }}
-              disabled={updatingStatus || (status === 'picked_up' && rejecting)}
-              loading={updatingStatus}
-              variant="primary"
-              size="md"
-              style={styles.footerStageBtn}
-              icon={<Ionicons name={stageButton.icon} size={17} color="#FFF" />}
+              disabled={updatingStatus}
+              style={({ pressed }) => [styles.footerIconBtn, styles.footerMoreBtn, pressed && styles.btnPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="More actions"
             >
-              {stageButton.label}
-            </Button>
-            {/* Start trip starts straight away; Return / Cancel live behind ⋯ */}
-            {stageButton.onPress ? (
-              <Pressable
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setActionsSheetVisible(true);
-                }}
-                disabled={updatingStatus}
-                style={({ pressed }) => [styles.footerIconBtn, styles.footerMoreBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="More actions: return to sender or cancel trip"
-              >
-                <Ionicons name="ellipsis-horizontal" size={20} color="#475569" />
-              </Pressable>
-            ) : null}
+              <Ionicons name="ellipsis-horizontal" size={18} color="#475569" />
+              <Text style={[styles.footerBtnLabel, { color: '#475569' }]}>More</Text>
+            </Pressable>
           </View>
+          <Button
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              if (stageButton.onPress) stageButton.onPress();
+              else setActionsSheetVisible(true);
+            }}
+            disabled={updatingStatus || (status === 'picked_up' && rejecting)}
+            loading={updatingStatus}
+            variant="primary"
+            size="md"
+            style={styles.footerStageBtn}
+            icon={<Ionicons name={stageButton.icon} size={17} color="#FFF" />}
+          >
+            {stageButton.label}
+          </Button>
         </View>
         )}
       </KeyboardAvoider>
@@ -3001,17 +3002,19 @@ const styles = StyleSheet.create({
   expandedRouteSub: { fontSize: 11, color: colors.muted, marginTop: 1 },
   cardFooterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   footerIconBtn: {
-    width: 46,
-    height: 46,
+    flex: 1,
+    height: 52,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 3,
     borderWidth: 1,
   },
+  footerBtnLabel: { fontSize: 10.5, fontWeight: '700' },
   footerCallBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
   footerChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
   footerChatBtnUnread: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
-  footerNavBtn: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
+  footerNavBtn: { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
   footerMoreBtn: { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' },
   footerBadge: {
     position: 'absolute',
@@ -3028,7 +3031,7 @@ const styles = StyleSheet.create({
     borderColor: '#FFFFFF',
   },
   footerBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
-  footerStageBtn: { flex: 1, borderRadius: 14, minHeight: 46 },
+  footerStageBtn: { alignSelf: 'stretch', borderRadius: 14, minHeight: 50, marginTop: 8 },
   sheetActionsCol: { gap: 6 },
   offerBtnRow: { flexDirection: 'row', gap: 10 },
   assignedActionCol: { gap: 6 },
