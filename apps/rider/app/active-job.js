@@ -1838,10 +1838,14 @@ export default function ActiveJobScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.expandedRouteLabel}>Drop-off</Text>
                   <ExpandableAddress key={`${order.id}-dropoffAddress`} text={dropoffAddress} />
-                  <Text style={styles.expandedRouteSub} numberOfLines={1}>
-                    {recipientName}
-                    {receiverPhone ? ` · ${receiverPhone}` : ''}
-                  </Text>
+                  {/* Who to hand it to: stands out from the address */}
+                  <View style={styles.recipientRow}>
+                    <Ionicons name="person" size={12} color="#9A3412" />
+                    <Text style={styles.recipientText} numberOfLines={1}>
+                      {recipientName}
+                      {receiverPhone ? <Text style={styles.recipientPhone}>{`  ·  ${receiverPhone}`}</Text> : null}
+                    </Text>
+                  </View>
                 </View>
               </View>
             </View>
@@ -2993,6 +2997,22 @@ const styles = StyleSheet.create({
   addressMeasure: { position: 'absolute', left: 0, right: 0, opacity: 0 },
   readMoreBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginTop: 2 },
   readMoreText: { fontSize: 11, fontWeight: '700', color: '#0284C7' },
+  recipientRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    marginTop: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+  },
+  recipientText: { flexShrink: 1, fontSize: 12.5, fontWeight: '800', color: '#9A3412' },
+  recipientPhone: { fontWeight: '700', color: '#C2410C' },
   expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
 
   metaRow: {
