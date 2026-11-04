@@ -61,7 +61,7 @@ import {
 import { requestForegroundLocation, watchForegroundLocation } from '../lib/location';
 import { cashToCollectKobo, formatKobo, getOrderMoney } from '../lib/payments';
 import { CashBreakdown } from '../components/CashBreakdown';
-import { CashReceivedCheck } from '../components/CashReceivedCheck';
+import { JobActionsSheet, SheetAction, SheetDivider } from '../components/JobActionsSheet';
 import { resolveVehicleHeading, getVehiclePin } from '../lib/bearing';
 import { session } from '../lib/session';
 import { getDirectionsRoute } from '../lib/directions';
@@ -175,6 +175,11 @@ export default function ActiveJobScreen() {
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showFullAddresses, setShowFullAddresses] = useState(false);
   const [isJobCardMinimized, setIsJobCardMinimized] = useState(false);
+  // The actions sheet (verify delivery, return, cancel, pickup photo …).
+  const [actionsSheetVisible, setActionsSheetVisible] = useState(false);
+  // Set when the pickup photo was opened from the sheet, so the sheet comes
+  // back afterwards for "Confirm pickup".
+  const reopenSheetAfterPhoto = useRef(false);
 
   // Modals
   const [callModalVisible, setCallModalVisible] = useState(false);
@@ -189,6 +194,12 @@ export default function ActiveJobScreen() {
   const [pickupPhotoUri, setPickupPhotoUri] = useState(null);
   const [pickupPhotoModalVisible, setPickupPhotoModalVisible] = useState(false);
   const [pickupPhotoError, setPickupPhotoError] = useState('');
+  useEffect(() => {
+    if (pickupPhotoModalVisible || !reopenSheetAfterPhoto.current) return undefined;
+    reopenSheetAfterPhoto.current = false;
+    const t = setTimeout(() => setActionsSheetVisible(true), 350);
+    return () => clearTimeout(t);
+  }, [pickupPhotoModalVisible]);
   // In-state Standard re-weigh row (portal 0177), from StandardRecheckCard.
   const [recheckRow, setRecheckRow] = useState(null);
   const [receiverIssueModalVisible, setReceiverIssueModalVisible] = useState(false);
@@ -776,6 +787,25 @@ export default function ActiveJobScreen() {
   // A card trip the customer hasn't paid for yet — pickup is refused until
   // they pay or switch to cash (portal 0096).
   const cardUnpaid = isAssigned && order?.payment_method === 'online' && !order?.customer_paid_at;
+
+  // Close the actions sheet, then run what was tapped once it has slid away
+  // (a second modal can't open while the sheet is still on screen).
+  const fromSheet = (fn) => {
+    setActionsSheetVisible(false);
+    setTimeout(() => fn?.(), 320);
+  };
+  const openPhotoFromSheet = () => {
+    reopenSheetAfterPhoto.current = true;
+    fromSheet(() => setPickupPhotoModalVisible(true));
+  };
+  // The card's one button: names the next step and opens the sheet with it.
+  const stageButton = returning
+    ? { label: 'Return', icon: 'return-up-back', sheetTitle: 'Returning to sender' }
+    : status === 'in_transit'
+    ? { label: 'End trip', icon: 'flag', sheetTitle: 'End trip' }
+    : status === 'picked_up'
+    ? { label: 'Start trip', icon: 'navigate', sheetTitle: 'Start the trip' }
+    : { label: 'Pick up', icon: 'cube', sheetTitle: 'Pick up the parcel' };
   // Already paid to NodeLink (card or POS): a return collects no cash. Nor
   // does one where the rider recorded that the sender paid them up front.
   const senderPaidCash = !order?.customer_paid_at && cashPaidBy === 'sender';
@@ -1674,7 +1704,7 @@ export default function ActiveJobScreen() {
               </View>
               <Text style={styles.minimizedDestText} numberOfLines={1}>
                 {status === 'assigned'
-                  ? `To: ${pickupNodeName}`
+                  ? `To: ${pickupAddress}`
                   : `To: ${recipientName || dropoffAddress}`}
               </Text>
             </View>
@@ -1691,29 +1721,7 @@ export default function ActiveJobScreen() {
           </Pressable>
         ) : (
         <View style={styles.activeDeliveryCard}>
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setIsJobCardMinimized(true);
-            }}
-            style={styles.cardDragHandleArea}
-            accessibilityRole="button"
-            accessibilityLabel="Minimize active delivery card"
-          >
-            <View style={styles.cardDragHandle} />
-          </Pressable>
-
-          <JobSwitcher
-            jobs={state.activeJobs}
-            selectedId={order?.id}
-            onSelect={(id) => {
-              selectJob(id);
-              const next = getState().activeJobs.find((j) => j.id === id);
-              if (next) setLocalOrder(next);
-            }}
-          />
-
-          {/* Header Row: Stage Pill + Order Ref + Rider Net Earning */}
+          {/* Header Row: Stage Pill + Order Ref + Rider Net Earning + Minimize */}
           <View style={styles.activeCardHeaderRow}>
             <View style={styles.activeBadgeGroup}>
               <View
@@ -1728,10 +1736,12 @@ export default function ActiveJobScreen() {
               >
                 <View style={styles.pulseDot} />
                 <Text style={styles.stagePillText}>
-                  {status === 'in_transit'
+                  {returning
+                    ? 'RETURNING'
+                    : status === 'in_transit'
                     ? 'IN TRANSIT'
                     : status === 'picked_up'
-                    ? 'PACKAGE PICKED UP'
+                    ? 'PICKED UP'
                     : 'HEADING TO PICKUP'}
                 </Text>
               </View>
@@ -1740,11 +1750,33 @@ export default function ActiveJobScreen() {
 
             <View style={styles.activeCardHeaderRight}>
               <View style={styles.earningBadge}>
-                <Text style={styles.earningSub}>Rider Earning</Text>
+                <Text style={styles.earningSub}>Earning</Text>
                 <Text style={styles.earningAmount}>{formatNaira(rawEarning)}</Text>
               </View>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setIsJobCardMinimized(true);
+                }}
+                style={({ pressed }) => [styles.headerMinimizeBtn, pressed && styles.btnPressed]}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Minimize card to see full map"
+              >
+                <Ionicons name="chevron-down" size={18} color="#475569" />
+              </Pressable>
             </View>
           </View>
+
+          <JobSwitcher
+            jobs={state.activeJobs}
+            selectedId={order?.id}
+            onSelect={(id) => {
+              selectJob(id);
+              const next = getState().activeJobs.find((j) => j.id === id);
+              if (next) setLocalOrder(next);
+            }}
+          />
 
           {order?.handed_over ? (
             <View style={styles.handoverBanner}>
@@ -1753,427 +1785,406 @@ export default function ActiveJobScreen() {
             </View>
           ) : null}
 
+          {/* Only what the rider needs at a glance; actions live in the sheet.
+              Scrolls only on very small screens. */}
           <ScrollView
             style={styles.cardDetailsScroll}
             showsVerticalScrollIndicator={false}
             nestedScrollEnabled
           >
-          {/* 3-Stage Milestone Stepper */}
-          <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
+            <OrderStepper currentStatus={status} style={{ marginVertical: 6 }} />
 
-          {/* Payment: COD shows the full amount to collect and how it splits */}
-          {isCash ? (
-            <>
+            {/* Cash to collect and how it splits; who paid is confirmed at delivery */}
+            {isCash ? (
               <CashBreakdown order={order} />
-              {/* The sender may pay up front, so this is offered for the whole trip. */}
-              {returning ? null : <CashReceivedCheck order={order} />}
-            </>
-          ) : (
-            // Card trip (portal 0096): it must be paid before pickup.
-            <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
-              <Ionicons name="card-outline" size={13} color={cardUnpaid ? '#B45309' : '#0369A1'} />
-              <Text style={[styles.paymentText, { color: cardUnpaid ? '#B45309' : '#0369A1' }]}>
-                {order.customer_paid_at
-                  ? 'Card, paid • No cash collection'
-                  : cardUnpaid
-                  ? 'Card, not paid yet • Customer must pay before pickup'
-                  : 'Card • No cash collection'}
-              </Text>
-            </View>
-          )}
-
-          {/* Route Details: Pickup Node (Order Origin), Sender/Merchant, Recipient */}
-          <View style={styles.expandedRouteBox}>
-            <View style={styles.expandedRouteItem}>
-              <Ionicons name="business" size={15} color="#10B981" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.expandedRouteLabel}>Pickup Node (Order Origin):</Text>
-                <Text style={styles.expandedRouteText}>{pickupNodeName}</Text>
-              </View>
-            </View>
-            <View style={styles.expandedRouteDivider} />
-            <View style={styles.expandedRouteItem}>
-              <Ionicons name="person" size={15} color="#059669" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.expandedRouteLabel}>Sender / Merchant:</Text>
-                <Text style={styles.expandedRouteText}>
-                  {senderName}{senderPhone ? ` (📞 ${senderPhone})` : ''}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.expandedRouteDivider} />
-            <View style={styles.expandedRouteItem}>
-              <Ionicons name="flag" size={15} color="#EA580C" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.expandedRouteLabel}>Recipient & Delivery Destination:</Text>
-                <Text style={[styles.expandedRouteText, { fontWeight: '800', color: '#0F172A' }]}>
-                  👤 {recipientName}{receiverPhone ? ` (📞 ${receiverPhone})` : ''}
-                </Text>
-                <Text style={styles.expandedRouteText}>📍 {dropoffAddress}</Text>
-              </View>
-            </View>
-          </View>
-
-
-          {/* Package Specs & Photo Thumbnail */}
-          <View style={styles.metaRow}>
-            <View style={[styles.packageBadge, isFragile && styles.pkgFragile]}>
-              <Ionicons
-                name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
-                size={12}
-                color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
-              />
-              <Text style={[styles.packageBadgeText, isFragile && { color: '#B45309' }]}>
-                {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
-                {order.package_weight_kg ? ` • ${order.package_weight_kg}kg` : ''}
-              </Text>
-            </View>
-
-            {/* The sender's booking photo: any in-state order (portal 0179). */}
-            {order.booking_photo_path && order.interstate !== true ? (
-              <BookingPhotoPill
-                path={order.booking_photo_path}
-                style={styles.packagePhotoPill}
-                textStyle={styles.packagePhotoPillText}
-              />
-            ) : null}
-
-            {order.package_photo_url ? (
-              <Pressable
-                onPress={() => setPhotoViewerVisible(true)}
-                style={styles.packagePhotoPill}
-                hitSlop={6}
-              >
-                <Ionicons name="image-outline" size={12} color="#4F46E5" />
-                <Text style={styles.packagePhotoPillText}>View Photo</Text>
-              </Pressable>
-            ) : null}
-
-            {/* Quick Contact Buttons */}
-            <View style={styles.quickContactGroup}>
-              <Pressable
-                onPress={handleCallCustomer}
-                style={({ pressed }) => [styles.quickContactBtn, styles.quickCallBtn, pressed && styles.btnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel="Call contact"
-              >
-                <Ionicons name="call" size={13} color="#10B981" />
-                <Text style={styles.quickCallText}>{isAssigned ? 'Call Sender' : 'Call'}</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={handleChatCustomer}
-                style={({ pressed }) => [
-                  styles.quickContactBtn,
-                  styles.quickChatBtn,
-                  unreadChatCount > 0 && styles.quickChatHighlight,
-                  pressed && styles.btnPressed,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Chat with customer"
-              >
-                <Ionicons
-                  name="chatbubble-ellipses"
-                  size={13}
-                  color={unreadChatCount > 0 ? '#FFF' : '#0284C7'}
-                />
-                <Text
-                  style={[
-                    styles.quickChatText,
-                    unreadChatCount > 0 && { color: '#FFF' },
-                  ]}
-                >
-                  {unreadChatCount > 0 ? `${unreadChatCount} New` : 'Chat'}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => {
-                  if (routeTarget) {
-                    openExternalNavigation(
-                      routeTarget.latitude,
-                      routeTarget.longitude,
-                      targetAddress || targetLabel
-                    );
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.quickContactBtn,
-                  styles.quickNavBtn,
-                  pressed && styles.btnPressed,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel="Open external Google Maps"
-              >
-                <Ionicons name="navigate-outline" size={13} color="#15803D" />
-                <Text style={styles.quickNavText}>Maps</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          {/* Report the customer to NodeLink support (portal 0118) */}
-          <Pressable
-            onPress={() => setReportVisible(true)}
-            style={({ pressed }) => [styles.reportLink, pressed && styles.btnPressed]}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Report customer"
-          >
-            <Ionicons name="flag-outline" size={13} color={colors.muted} />
-            <Text style={styles.reportLinkText}>Report customer</Text>
-          </Pressable>
-          </ScrollView>
-
-          {/* Primary Action Buttons: Identical to Home screen active job card */}
-          <View style={styles.actionArea}>
-            {returning ? (
-              <View style={styles.assignedActionCol}>
-                <View style={[styles.returnNotice, returnStatus === 'rejected' && styles.returnNoticeRejected]}>
-                  <View style={styles.returnNoticeHeader}>
-                    <Ionicons
-                      name={returnStatus === 'rejected' ? 'alert-circle' : 'return-up-back'}
-                      size={16}
-                      color={returnStatus === 'rejected' ? '#DC2626' : '#B45309'}
-                    />
-                    <Text style={styles.returnNoticeTitle}>
-                      {returnStatus === 'rejected'
-                        ? 'Sender did not accept the package'
-                        : tripCancelled
-                        ? 'You cancelled this trip'
-                        : 'Returning to sender'}
-                    </Text>
-                  </View>
-                  <Text style={styles.returnNoticeBody}>
-                    {returnStatus === 'rejected'
-                      ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
-                      : tripCancelled
-                      ? senderPaidCash
-                        ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(cashToCollectKobo(order))} they paid you. You are not paid for this trip.`
-                        : 'Take the package back to the pickup address and have the sender confirm they have it. Collect nothing from the sender. You are not paid for this trip.'
-                      : order.customer_paid_at
-                      ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
-                      : `Take the package back to the pickup address. When the sender confirms they have it, ${returnCashNote}`}
-                  </Text>
-                </View>
-
-                {returnStatus === 'rejected' ? (
-                  <ReturnClaimCard orderId={order.id} />
-                ) : tripCancelled ? null : (
-                  <Pressable
-                    onPress={handleWithdrawReturn}
-                    disabled={returnBusy}
-                    style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Receiver is now available, resume delivery"
-                  >
-                    <Ionicons name="arrow-undo-outline" size={14} color="#0284C7" />
-                    <Text style={[styles.issueLinkText, { color: '#0284C7' }]}>
-                      {returnBusy ? 'Resuming…' : 'Receiver turned up? Resume delivery'}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            ) : status === 'in_transit' ? (
-              <View style={styles.assignedActionCol}>
-                <Button
-                  onPress={() => setDeliveryOtpModalVisible(true)}
-                  loading={updatingStatus}
-                  disabled={updatingStatus}
-                  variant="primary"
-                  size="md"
-                  block
-                  style={styles.primaryActionBtn}
-                  icon={<Ionicons name="key" size={17} color="#FFF" />}
-                >
-                  Verify Delivery Code
-                </Button>
-
-                <Pressable
-                  onPress={() => setReceiverIssueModalVisible(true)}
-                  disabled={updatingStatus}
-                  style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Receiver unreachable or no show"
-                >
-                  <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
-                  <Text style={styles.issueLinkText}>Can't meet receiver? Report issue</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => setReturnModalVisible(true)}
-                  disabled={updatingStatus || returnBusy}
-                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Return package to sender"
-                >
-                  <Ionicons name="return-up-back" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Return to sender</Text>
-                </Pressable>
-
-                {/* The rider's own choice: he pays the commission (portal 0113) */}
-                <Pressable
-                  onPress={() => setCancelTripVisible(true)}
-                  disabled={updatingStatus || returnBusy}
-                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cancel this trip"
-                >
-                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Cancel trip</Text>
-                </Pressable>
-              </View>
-            ) : status === 'picked_up' ? (
-              <View style={styles.assignedActionCol}>
-                <Button
-                  onPress={handleStartTripAction}
-                  loading={updatingStatus}
-                  disabled={updatingStatus || rejecting}
-                  variant="primary"
-                  size="md"
-                  block
-                  style={styles.primaryActionBtn}
-                  icon={<Ionicons name="navigate" size={17} color="#FFF" />}
-                >
-                  Start Trip
-                </Button>
-
-                {/* Once picked up an order can't be cancelled, only returned (portal 0094) */}
-                <Pressable
-                  onPress={() => setReturnModalVisible(true)}
-                  disabled={updatingStatus || returnBusy}
-                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Return package to sender"
-                >
-                  <Ionicons name="return-up-back" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Return to sender</Text>
-                </Pressable>
-
-                {/* The rider's own choice: he pays the commission (portal 0113) */}
-                <Pressable
-                  onPress={() => setCancelTripVisible(true)}
-                  disabled={updatingStatus || returnBusy}
-                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cancel this trip"
-                >
-                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Cancel trip</Text>
-                </Pressable>
-              </View>
             ) : (
-              <View style={styles.assignedActionCol}>
-                {order?.id ? <ArrivedButton orderId={order.id} /> : null}
-
-                {order?.id && order?.accepted_by_rider_at && isInStateStandard(order) ? (
-                  <StandardRecheckCard order={order} onChange={handleRecheckChange} />
-                ) : null}
-
-                {/* First State of Item Photo Card (Pickup Stage) */}
-                <View style={styles.pickupPhotoCard}>
-                  <View style={styles.pickupPhotoCardHeader}>
-                    <Ionicons name="camera" size={14} color={pickupPhotoUri ? '#059669' : '#D97706'} />
-                    <Text style={[styles.pickupPhotoCardTitle, pickupPhotoUri && { color: '#065F46' }]}>
-                      FIRST STATE OF ITEM {pickupPhotoUri ? '(ATTACHED)' : '(PHOTO REQUIRED)'}
-                    </Text>
-                  </View>
-
-                  {pickupPhotoUri ? (
-                    <View style={styles.pickupPhotoPreviewRow}>
-                      <Image source={{ uri: pickupPhotoUri }} style={styles.pickupPhotoThumb} resizeMode="cover" />
-                      <View style={{ flex: 1 }}>
-                        <View style={styles.photoReadyBadge}>
-                          <Ionicons name="checkmark-circle" size={12} color="#10B981" />
-                          <Text style={styles.photoReadyText}>Item Photo Ready</Text>
-                        </View>
-                        <Text style={styles.photoHintText}>Documented before pickup</Text>
-                      </View>
-                      <Pressable
-                        onPress={() => setPickupPhotoModalVisible(true)}
-                        style={styles.retakePhotoBtn}
-                        hitSlop={8}
-                      >
-                        <Ionicons name="camera-reverse" size={13} color="#334155" />
-                        <Text style={styles.retakePhotoBtnText}>Retake</Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <Pressable
-                      onPress={() => {
-                        setPickupPhotoError('');
-                        setPickupPhotoModalVisible(true);
-                      }}
-                      style={[
-                        styles.snapPhotoPromptBtn,
-                        pickupPhotoError ? styles.snapPhotoPromptBtnError : null,
-                      ]}
-                    >
-                      <View style={styles.snapPhotoPromptLeft}>
-                        <View style={[styles.snapPhotoIconBox, pickupPhotoError ? { backgroundColor: '#FEE2E2' } : null]}>
-                          <Ionicons
-                            name="camera"
-                            size={18}
-                            color={pickupPhotoError ? '#DC2626' : '#059669'}
-                          />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.snapPhotoPromptTitle, pickupPhotoError ? { color: '#DC2626' } : null]}>
-                            {pickupPhotoError || 'Snap photo of sealed parcel'}
-                          </Text>
-                          <Text style={styles.snapPhotoPromptSub}>
-                            Photograph item condition before loading
-                          </Text>
-                        </View>
-                      </View>
-                      <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
-                    </Pressable>
-                  )}
-                </View>
-
-                <Button
-                  onPress={handleMarkPickedUpAction}
-                  loading={updatingStatus}
-                  disabled={updatingStatus || rejecting || !pickupPhotoUri}
-                  variant={!pickupPhotoUri ? 'secondary' : 'primary'}
-                  size="md"
-                  block
-                  style={[styles.primaryActionBtn, !pickupPhotoUri && { opacity: 0.6 }]}
-                  icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={17} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
-                >
-                  {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
-                </Button>
-
-                <Pressable
-                  onPress={() => setCancelModalVisible(true)}
-                  disabled={updatingStatus || rejecting}
-                  style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cancel order"
-                >
-                  <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
-                  <Text style={styles.cancelLinkText}>Cancel Order</Text>
-                </Pressable>
+              // Card trip (portal 0096): it must be paid before pickup.
+              <View style={[styles.paymentBadge, styles.payOnlineBadge, cardUnpaid && styles.payUnpaidBadge]}>
+                <Ionicons name="card-outline" size={13} color={cardUnpaid ? '#B45309' : '#0369A1'} />
+                <Text style={[styles.paymentText, { color: cardUnpaid ? '#B45309' : '#0369A1' }]}>
+                  {order.customer_paid_at
+                    ? 'Card, paid • No cash collection'
+                    : cardUnpaid
+                    ? 'Card, not paid yet • Customer must pay before pickup'
+                    : 'Card • No cash collection'}
+                </Text>
               </View>
             )}
-          </View>
 
-          {/* Minimize control moved to bottom of card so it can't be covered by the floating SOS button */}
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setIsJobCardMinimized(true);
-            }}
-            style={({ pressed }) => [styles.bottomMinimizeBtn, pressed && styles.btnPressed]}
-            accessibilityRole="button"
-            accessibilityLabel="Minimize card to see full map"
-            hitSlop={8}
-          >
-            <Ionicons name="chevron-down" size={16} color="#64748B" />
-            <Text style={styles.bottomMinimizeBtnText}>Minimize</Text>
-          </Pressable>
+            {/* Addresses */}
+            <View style={styles.expandedRouteBox}>
+              <View style={styles.expandedRouteItem}>
+                <Ionicons name="location" size={15} color="#10B981" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.expandedRouteLabel}>Pickup</Text>
+                  <Text style={styles.expandedRouteText} numberOfLines={2}>
+                    {pickupAddress}
+                  </Text>
+                  <Text style={styles.expandedRouteSub} numberOfLines={1}>
+                    {senderName}
+                    {senderPhone ? ` · ${senderPhone}` : ''}
+                    {pickupAddress !== pickupNodeName ? ` · ${pickupNodeName} node` : ''}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.expandedRouteDivider} />
+              <View style={styles.expandedRouteItem}>
+                <Ionicons name="flag" size={15} color="#EA580C" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.expandedRouteLabel}>Drop-off</Text>
+                  <Text style={styles.expandedRouteText} numberOfLines={2}>
+                    {dropoffAddress}
+                  </Text>
+                  <Text style={styles.expandedRouteSub} numberOfLines={1}>
+                    {recipientName}
+                    {receiverPhone ? ` · ${receiverPhone}` : ''}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          </ScrollView>
+
+          {/* Call · Chat · Maps, and the one stage button that opens the actions sheet */}
+          <View style={styles.cardFooterRow}>
+            <Pressable
+              onPress={handleCallCustomer}
+              style={({ pressed }) => [styles.footerIconBtn, styles.footerCallBtn, pressed && styles.btnPressed]}
+              accessibilityRole="button"
+              accessibilityLabel={isAssigned ? 'Call sender' : 'Call'}
+            >
+              <Ionicons name="call" size={18} color="#10B981" />
+            </Pressable>
+            <Pressable
+              onPress={handleChatCustomer}
+              style={({ pressed }) => [
+                styles.footerIconBtn,
+                styles.footerChatBtn,
+                unreadChatCount > 0 && styles.footerChatBtnUnread,
+                pressed && styles.btnPressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={unreadChatCount > 0 ? `${unreadChatCount} new messages` : 'Chat'}
+            >
+              <Ionicons name="chatbubble-ellipses" size={18} color={unreadChatCount > 0 ? '#FFFFFF' : '#0284C7'} />
+              {unreadChatCount > 0 ? (
+                <View style={styles.footerBadge}>
+                  <Text style={styles.footerBadgeText}>{unreadChatCount > 9 ? '9+' : unreadChatCount}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                if (routeTarget) {
+                  openExternalNavigation(routeTarget.latitude, routeTarget.longitude, targetAddress || targetLabel);
+                }
+              }}
+              style={({ pressed }) => [styles.footerIconBtn, styles.footerNavBtn, pressed && styles.btnPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Open Google Maps"
+            >
+              <Ionicons name="navigate" size={18} color="#15803D" />
+            </Pressable>
+            <Button
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setActionsSheetVisible(true);
+              }}
+              disabled={updatingStatus}
+              loading={updatingStatus}
+              variant="primary"
+              size="md"
+              style={styles.footerStageBtn}
+              icon={<Ionicons name={stageButton.icon} size={17} color="#FFF" />}
+            >
+              {stageButton.label}
+            </Button>
+          </View>
         </View>
         )}
       </KeyboardAvoider>
+
+      {/* Job actions: everything that isn't needed at a glance */}
+      <JobActionsSheet
+        visible={actionsSheetVisible}
+        onClose={() => setActionsSheetVisible(false)}
+        title={stageButton.sheetTitle}
+        subtitle={`${orderRef} · ${returning || status !== 'assigned' ? recipientName : senderName}`}
+      >
+        <View style={styles.sheetActionsCol}>
+                {returning ? (
+                  <View style={styles.assignedActionCol}>
+                    <View style={[styles.returnNotice, returnStatus === 'rejected' && styles.returnNoticeRejected]}>
+                      <View style={styles.returnNoticeHeader}>
+                        <Ionicons
+                          name={returnStatus === 'rejected' ? 'alert-circle' : 'return-up-back'}
+                          size={16}
+                          color={returnStatus === 'rejected' ? '#DC2626' : '#B45309'}
+                        />
+                        <Text style={styles.returnNoticeTitle}>
+                          {returnStatus === 'rejected'
+                            ? 'Sender did not accept the package'
+                            : tripCancelled
+                            ? 'You cancelled this trip'
+                            : 'Returning to sender'}
+                        </Text>
+                      </View>
+                      <Text style={styles.returnNoticeBody}>
+                        {returnStatus === 'rejected'
+                          ? 'The sender did not accept the package back. NodeLink support will contact you. Hand the package to the node agent at the pickup node.'
+                          : tripCancelled
+                          ? senderPaidCash
+                            ? `Take the package back to the pickup address and have the sender confirm they have it. Give the sender back the ${formatNaira(cashToCollectKobo(order))} they paid you. You are not paid for this trip.`
+                            : 'Take the package back to the pickup address and have the sender confirm they have it. Collect nothing from the sender. You are not paid for this trip.'
+                          : order.customer_paid_at
+                          ? `Take the package back to the pickup address and have the sender confirm they have it. ${returnCashNote}`
+                          : `Take the package back to the pickup address. When the sender confirms they have it, ${returnCashNote}`}
+                      </Text>
+                    </View>
+
+                    {returnStatus === 'rejected' ? (
+                      <ReturnClaimCard orderId={order.id} />
+                    ) : tripCancelled ? null : (
+                      <Pressable
+                        onPress={() => fromSheet(handleWithdrawReturn)}
+                        disabled={returnBusy}
+                        style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Receiver is now available, resume delivery"
+                      >
+                        <Ionicons name="arrow-undo-outline" size={14} color="#0284C7" />
+                        <Text style={[styles.issueLinkText, { color: '#0284C7' }]}>
+                          {returnBusy ? 'Resuming…' : 'Receiver turned up? Resume delivery'}
+                        </Text>
+                      </Pressable>
+                    )}
+                  </View>
+                ) : status === 'in_transit' ? (
+                  <View style={styles.assignedActionCol}>
+                    <Button
+                      onPress={() => fromSheet(() => setDeliveryOtpModalVisible(true))}
+                      loading={updatingStatus}
+                      disabled={updatingStatus}
+                      variant="primary"
+                      size="md"
+                      block
+                      style={styles.primaryActionBtn}
+                      icon={<Ionicons name="key" size={17} color="#FFF" />}
+                    >
+                      Verify Delivery Code
+                    </Button>
+
+                    <Pressable
+                      onPress={() => fromSheet(() => setReceiverIssueModalVisible(true))}
+                      disabled={updatingStatus}
+                      style={({ pressed }) => [styles.issueLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Receiver unreachable or no show"
+                    >
+                      <Ionicons name="alert-circle-outline" size={14} color="#D97706" />
+                      <Text style={styles.issueLinkText}>Can't meet receiver? Report issue</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => fromSheet(() => setReturnModalVisible(true))}
+                      disabled={updatingStatus || returnBusy}
+                      style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Return package to sender"
+                    >
+                      <Ionicons name="return-up-back" size={14} color="#EF4444" />
+                      <Text style={styles.cancelLinkText}>Return to sender</Text>
+                    </Pressable>
+
+                    {/* The rider's own choice: he pays the commission (portal 0113) */}
+                    <Pressable
+                      onPress={() => fromSheet(() => setCancelTripVisible(true))}
+                      disabled={updatingStatus || returnBusy}
+                      style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel this trip"
+                    >
+                      <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                      <Text style={styles.cancelLinkText}>Cancel trip</Text>
+                    </Pressable>
+                  </View>
+                ) : status === 'picked_up' ? (
+                  <View style={styles.assignedActionCol}>
+                    <Button
+                      onPress={() => fromSheet(handleStartTripAction)}
+                      loading={updatingStatus}
+                      disabled={updatingStatus || rejecting}
+                      variant="primary"
+                      size="md"
+                      block
+                      style={styles.primaryActionBtn}
+                      icon={<Ionicons name="navigate" size={17} color="#FFF" />}
+                    >
+                      Start Trip
+                    </Button>
+
+                    {/* Once picked up an order can't be cancelled, only returned (portal 0094) */}
+                    <Pressable
+                      onPress={() => fromSheet(() => setReturnModalVisible(true))}
+                      disabled={updatingStatus || returnBusy}
+                      style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Return package to sender"
+                    >
+                      <Ionicons name="return-up-back" size={14} color="#EF4444" />
+                      <Text style={styles.cancelLinkText}>Return to sender</Text>
+                    </Pressable>
+
+                    {/* The rider's own choice: he pays the commission (portal 0113) */}
+                    <Pressable
+                      onPress={() => fromSheet(() => setCancelTripVisible(true))}
+                      disabled={updatingStatus || returnBusy}
+                      style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel this trip"
+                    >
+                      <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                      <Text style={styles.cancelLinkText}>Cancel trip</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={styles.assignedActionCol}>
+                    {order?.id ? <ArrivedButton orderId={order.id} /> : null}
+
+                    {order?.id && order?.accepted_by_rider_at && isInStateStandard(order) ? (
+                      <StandardRecheckCard order={order} onChange={handleRecheckChange} />
+                    ) : null}
+
+                    {/* First State of Item Photo Card (Pickup Stage) */}
+                    <View style={styles.pickupPhotoCard}>
+                      <View style={styles.pickupPhotoCardHeader}>
+                        <Ionicons name="camera" size={14} color={pickupPhotoUri ? '#059669' : '#D97706'} />
+                        <Text style={[styles.pickupPhotoCardTitle, pickupPhotoUri && { color: '#065F46' }]}>
+                          FIRST STATE OF ITEM {pickupPhotoUri ? '(ATTACHED)' : '(PHOTO REQUIRED)'}
+                        </Text>
+                      </View>
+
+                      {pickupPhotoUri ? (
+                        <View style={styles.pickupPhotoPreviewRow}>
+                          <Image source={{ uri: pickupPhotoUri }} style={styles.pickupPhotoThumb} resizeMode="cover" />
+                          <View style={{ flex: 1 }}>
+                            <View style={styles.photoReadyBadge}>
+                              <Ionicons name="checkmark-circle" size={12} color="#10B981" />
+                              <Text style={styles.photoReadyText}>Item Photo Ready</Text>
+                            </View>
+                            <Text style={styles.photoHintText}>Documented before pickup</Text>
+                          </View>
+                          <Pressable
+                            onPress={() => openPhotoFromSheet()}
+                            style={styles.retakePhotoBtn}
+                            hitSlop={8}
+                          >
+                            <Ionicons name="camera-reverse" size={13} color="#334155" />
+                            <Text style={styles.retakePhotoBtnText}>Retake</Text>
+                          </Pressable>
+                        </View>
+                      ) : (
+                        <Pressable
+                          onPress={() => {
+                            setPickupPhotoError('');
+                            openPhotoFromSheet();
+                          }}
+                          style={[
+                            styles.snapPhotoPromptBtn,
+                            pickupPhotoError ? styles.snapPhotoPromptBtnError : null,
+                          ]}
+                        >
+                          <View style={styles.snapPhotoPromptLeft}>
+                            <View style={[styles.snapPhotoIconBox, pickupPhotoError ? { backgroundColor: '#FEE2E2' } : null]}>
+                              <Ionicons
+                                name="camera"
+                                size={18}
+                                color={pickupPhotoError ? '#DC2626' : '#059669'}
+                              />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.snapPhotoPromptTitle, pickupPhotoError ? { color: '#DC2626' } : null]}>
+                                {pickupPhotoError || 'Snap photo of sealed parcel'}
+                              </Text>
+                              <Text style={styles.snapPhotoPromptSub}>
+                                Photograph item condition before loading
+                              </Text>
+                            </View>
+                          </View>
+                          <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                        </Pressable>
+                      )}
+                    </View>
+
+                    <Button
+                      onPress={() => fromSheet(handleMarkPickedUpAction)}
+                      loading={updatingStatus}
+                      disabled={updatingStatus || rejecting || !pickupPhotoUri}
+                      variant={!pickupPhotoUri ? 'secondary' : 'primary'}
+                      size="md"
+                      block
+                      style={[styles.primaryActionBtn, !pickupPhotoUri && { opacity: 0.6 }]}
+                      icon={<Ionicons name={!pickupPhotoUri ? 'camera-outline' : 'cube'} size={17} color={!pickupPhotoUri ? '#94A3B8' : '#FFF'} />}
+                    >
+                      {!pickupPhotoUri ? 'Photo Required to Confirm Pickup' : 'Confirm Pickup'}
+                    </Button>
+
+                    <Pressable
+                      onPress={() => fromSheet(() => setCancelModalVisible(true))}
+                      disabled={updatingStatus || rejecting}
+                      style={({ pressed }) => [styles.cancelLinkPress, pressed && styles.btnPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel order"
+                    >
+                      <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                      <Text style={styles.cancelLinkText}>Cancel Order</Text>
+                    </Pressable>
+                  </View>
+                )}
+        </View>
+
+        <SheetDivider />
+
+        {/* Package, photos */}
+        <View style={styles.metaRow}>
+          <View style={[styles.packageBadge, isFragile && styles.pkgFragile]}>
+            <Ionicons
+              name={isFragile ? 'shield-outline' : isWet ? 'water-outline' : 'cube-outline'}
+              size={12}
+              color={isFragile ? '#B45309' : isWet ? colors.blue : colors.charcoal}
+            />
+            <Text style={[styles.packageBadgeText, isFragile && { color: '#B45309' }]}>
+              {isFragile ? 'Fragile' : isWet ? 'Wet' : 'Dry'}
+              {order.package_weight_kg ? ` • ${order.package_weight_kg}kg` : ''}
+            </Text>
+          </View>
+          {/* The sender's booking photo: any in-state order (portal 0179). */}
+          {order.booking_photo_path && order.interstate !== true ? (
+            <BookingPhotoPill
+              path={order.booking_photo_path}
+              style={styles.packagePhotoPill}
+              textStyle={styles.packagePhotoPillText}
+            />
+          ) : null}
+          {order.package_photo_url ? (
+            <Pressable
+              onPress={() => fromSheet(() => setPhotoViewerVisible(true))}
+              style={styles.packagePhotoPill}
+              hitSlop={6}
+            >
+              <Ionicons name="image-outline" size={12} color="#4F46E5" />
+              <Text style={styles.packagePhotoPillText}>View Photo</Text>
+            </Pressable>
+          ) : null}
+        </View>
+
+        {/* Report the customer to NodeLink support (portal 0118) */}
+        <SheetAction
+          icon="flag-outline"
+          label="Report customer"
+          hint="Abuse, fraud or anything NodeLink should know"
+          onPress={() => fromSheet(() => setReportVisible(true))}
+        />
+      </JobActionsSheet>
 
       {/* Uniform Contact Call Modal */}
       <ContactCallModal
@@ -2807,34 +2818,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  bottomMinimizeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    marginTop: 10,
-    borderRadius: 12,
-    backgroundColor: '#F1F5F9',
-  },
-  bottomMinimizeBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-  cardDragHandleArea: {
-    width: '100%',
-    alignItems: 'center',
-    paddingVertical: 4,
-    marginTop: -6,
-    marginBottom: 6,
-  },
-  cardDragHandle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#CBD5E1',
-  },
 
   // Minimized Active Job Card styles (Full Screen Map View)
   minimizedJobCard: {
@@ -2965,16 +2948,6 @@ const styles = StyleSheet.create({
   expandedRouteText: { fontSize: 12, fontWeight: '600', color: colors.charcoal, marginTop: 1 },
   expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
 
-  reportLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
-    marginTop: 4,
-    marginBottom: 6,
-    paddingVertical: 2,
-  },
-  reportLinkText: { fontSize: 12, fontWeight: '600', color: colors.muted },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3006,30 +2979,46 @@ const styles = StyleSheet.create({
   },
   packagePhotoPillText: { fontSize: 10.5, fontWeight: '700', color: '#4338CA' },
 
-  quickContactGroup: {
-    flexDirection: 'row',
+
+  headerMinimizeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
-    gap: 6,
-    marginLeft: 'auto',
+    justifyContent: 'center',
   },
-  quickContactBtn: {
-    flexDirection: 'row',
+  expandedRouteSub: { fontSize: 11, color: colors.muted, marginTop: 1 },
+  cardFooterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  footerIconBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
+    justifyContent: 'center',
     borderWidth: 1,
   },
-  quickCallBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
-  quickCallText: { fontSize: 11, fontWeight: '700', color: '#065F46' },
-  quickChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
-  quickChatText: { fontSize: 11, fontWeight: '700', color: '#0369A1' },
-  quickChatHighlight: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
-  quickNavBtn: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
-  quickNavText: { fontSize: 11, fontWeight: '700', color: '#15803D' },
-
-  actionArea: { marginTop: 6 },
+  footerCallBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  footerChatBtn: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
+  footerChatBtnUnread: { backgroundColor: '#0284C7', borderColor: '#0284C7' },
+  footerNavBtn: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
+  footerBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  footerBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  footerStageBtn: { flex: 1, borderRadius: 14, minHeight: 46 },
+  sheetActionsCol: { gap: 6 },
   offerBtnRow: { flexDirection: 'row', gap: 10 },
   assignedActionCol: { gap: 6 },
   primaryActionBtn: { borderRadius: 12 },
