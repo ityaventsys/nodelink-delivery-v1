@@ -800,14 +800,16 @@ export default function ActiveJobScreen() {
     fromSheet(() => setPickupPhotoModalVisible(true));
   };
   // The card's one button: names the next step and opens the sheet with it.
+  // Its colour follows the stop: green pickup, blue on the way, orange drop-off
+  // (the card's pin colours), slate for a return.
   const stageButton = returning
-    ? { label: 'Return', icon: 'return-up-back', sheetTitle: 'Returning to sender' }
+    ? { label: 'Return', icon: 'return-up-back', sheetTitle: 'Returning to sender', variant: 'slate' }
     : status === 'in_transit'
-    ? { label: 'End trip', icon: 'flag', sheetTitle: 'End trip' }
+    ? { label: 'End trip', icon: 'flag', sheetTitle: 'End trip', variant: 'orange' }
     : status === 'picked_up'
     ? // One tap: starts the trip straight away, no sheet.
-      { label: 'Start trip', icon: 'navigate', sheetTitle: 'Before the trip', onPress: () => handleStartTripAction() }
-    : { label: 'Pick up', icon: 'cube', sheetTitle: 'Pick up the parcel' };
+      { label: 'Start trip', icon: 'navigate', sheetTitle: 'Before the trip', variant: 'blue', onPress: () => handleStartTripAction() }
+    : { label: 'Pick up', icon: 'cube', sheetTitle: 'Pick up the parcel', variant: 'primary' };
   // Already paid to NodeLink (card or POS): a return collects no cash. Nor
   // does one where the rider recorded that the sender paid them up front.
   const senderPaidCash = !order?.customer_paid_at && cashPaidBy === 'sender';
@@ -1916,7 +1918,7 @@ export default function ActiveJobScreen() {
             }}
             disabled={updatingStatus || (status === 'picked_up' && rejecting)}
             loading={updatingStatus}
-            variant="primary"
+            variant={stageButton.variant}
             size="md"
             style={styles.footerStageBtn}
             icon={<Ionicons name={stageButton.icon} size={17} color="#FFF" />}

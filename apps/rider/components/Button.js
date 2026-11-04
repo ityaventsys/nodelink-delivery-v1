@@ -34,6 +34,14 @@ const VARIANTS = {
     disabledFg: colors.muted,
     shadowed: false,
   },
+  slate: {
+    bg: '#334155',
+    fg: colors.white,
+    border: '#334155',
+    disabledBg: colors.border,
+    disabledFg: colors.muted,
+    shadowed: false,
+  },
   soft: {
     bg: colors.softGreen,
     fg: colors.green,
