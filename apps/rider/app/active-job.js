@@ -1824,9 +1824,7 @@ export default function ActiveJobScreen() {
                 <Ionicons name="location" size={15} color="#10B981" />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.expandedRouteLabel}>Pickup</Text>
-                  <Text style={styles.expandedRouteText} numberOfLines={2}>
-                    {pickupAddress}
-                  </Text>
+                  <ExpandableAddress key={`${order.id}-pickupAddress`} text={pickupAddress} />
                   <Text style={styles.expandedRouteSub} numberOfLines={1}>
                     {senderName}
                     {senderPhone ? ` · ${senderPhone}` : ''}
@@ -1839,9 +1837,7 @@ export default function ActiveJobScreen() {
                 <Ionicons name="flag" size={15} color="#EA580C" />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.expandedRouteLabel}>Drop-off</Text>
-                  <Text style={styles.expandedRouteText} numberOfLines={2}>
-                    {dropoffAddress}
-                  </Text>
+                  <ExpandableAddress key={`${order.id}-dropoffAddress`} text={dropoffAddress} />
                   <Text style={styles.expandedRouteSub} numberOfLines={1}>
                     {recipientName}
                     {receiverPhone ? ` · ${receiverPhone}` : ''}
@@ -2685,6 +2681,43 @@ export default function ActiveJobScreen() {
   );
 }
 
+/**
+ * An address shown on two lines, with Read more / Read less when it's longer.
+ * A hidden full-length copy measures the text, so the toggle only appears
+ * when something is actually cut off.
+ */
+function ExpandableAddress({ text, lines = 2 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  return (
+    <View>
+      <Text
+        style={[styles.expandedRouteText, styles.addressMeasure]}
+        onTextLayout={(e) => setOverflows(e.nativeEvent.lines.length > lines)}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        {text}
+      </Text>
+      <Text style={styles.expandedRouteText} numberOfLines={expanded ? undefined : lines}>
+        {text}
+      </Text>
+      {overflows ? (
+        <Pressable
+          onPress={() => setExpanded((v) => !v)}
+          hitSlop={8}
+          style={styles.readMoreBtn}
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? 'Show less of the address' : 'Show the full address'}
+        >
+          <Text style={styles.readMoreText}>{expanded ? 'Read less' : 'Read more'}</Text>
+          <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={12} color={'#0284C7'} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0B132B' },
   center: { justifyContent: 'center', alignItems: 'center', padding: spacing.xl },
@@ -2957,6 +2990,9 @@ const styles = StyleSheet.create({
   expandedRouteItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   expandedRouteLabel: { fontSize: 10, fontWeight: '700', color: colors.muted },
   expandedRouteText: { fontSize: 12, fontWeight: '600', color: colors.charcoal, marginTop: 1 },
+  addressMeasure: { position: 'absolute', left: 0, right: 0, opacity: 0 },
+  readMoreBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginTop: 2 },
+  readMoreText: { fontSize: 11, fontWeight: '700', color: '#0284C7' },
   expandedRouteDivider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 6 },
 
   metaRow: {
