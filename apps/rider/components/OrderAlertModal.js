@@ -210,6 +210,11 @@ export function OrderAlertModal() {
     if (presentingIdRef.current === order.id) return;
     if (queueRef.current.some((o) => o.id === order.id)) return;
 
+    // The server's 2-minute clock starts when the offer is made, not when its
+    // popup reaches the front of the queue, so start ours on arrival too. A
+    // queued offer then shows the time it really has left.
+    if (!offerFirstSeen.has(order.id)) offerFirstSeen.set(order.id, Date.now());
+
     if (presentingIdRef.current) {
       queueRef.current.push(order);
       setQueuedCount(queueRef.current.length);
